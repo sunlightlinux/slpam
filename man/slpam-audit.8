@@ -1,0 +1,189 @@
+.\" SPDX-License-Identifier: Apache-2.0
+.Dd November 27, 2026
+.Dt SLPAM-AUDIT 8
+.Os Sunlight Linux
+.Sh NAME
+.Nm slpam-audit
+.Nd check PAM and sshd configuration for pam_slinit.so
+.Sh SYNOPSIS
+.Nm
+.Op Fl -root Ar dir
+.Op Fl -strict
+.Op Fl -quiet
+.Sh DESCRIPTION
+.Nm
+reads every service in
+.Pa /etc/pam.d
+.Pq and the vendor directories Pa /usr/lib/pam.d No and Pa /usr/share/pam.d ,
+which
+.Pa /etc
+overrides
+and
+.Pa /etc/ssh/sshd_config ,
+and reports what would make
+.Xr pam_slinit 8
+unsafe or ineffective there.
+It follows
+.Cm include ,
+.Cm substack
+and
+.Cm @include
+the way Linux-PAM does, so a finding in a shared file such as
+.Pa system-login
+is reported once, with the services that reach it.
+.Pp
+It only reads.
+It loads no PAM module and opens no bus, so it is safe to run against a
+system that is not running, such as an installer's target.
+.Pp
+The options are:
+.Bl -tag -width Ds
+.It Fl -root Ar dir
+Audit the system whose root directory is
+.Ar dir ,
+for example
+.Pa /mnt
+from an installer.
+Paths in the report are shown as that system sees them.
+.It Fl -strict
+Exit with status 1 on a warning as well as on an error.
+.It Fl -quiet
+Print errors and warnings only: no notes and no summary.
+.It Fl -help
+Print a summary of the options.
+.El
+.Ss What is checked
+In a service that loads
+.Nm pam_slinit.so
+in its session stack:
+.Bl -bullet
+.It
+.Sy error :
+.Sy pam_env.so user_readenv=1
+in the auth stack, or in the session stack before
+.Nm pam_slinit.so .
+It copies the user's own
+.Pa ~/.pam_environment
+into the PAM environment, where the module reads
+.Ev XDG_SEAT ,
+.Ev XDG_VTNR
+and
+.Ev XDG_SESSION_CLASS .
+.It
+.Sy warning :
+.Sy pam_elogind.so
+or
+.Sy pam_systemd.so
+in the same stack; both would register the session.
+.It
+.Sy warning :
+.Nm pam_slinit.so
+twice in one stack.
+.It
+.Sy warning :
+an argument the module does not know, or cannot parse, which it ignores.
+The check uses the module's own argument parser.
+.It
+.Sy note :
+the module's control is
+.Cm required
+or
+.Cm requisite ,
+which refuses the login when slinit-logind cannot be reached.
+.It
+.Sy note :
+.Sy pam_dumb_runtime_dir.so
+or
+.Sy pam_turnstile.so
+also manage
+.Ev XDG_RUNTIME_DIR .
+.It
+.Sy warning
+or
+.Sy error :
+an
+.Cm include
+of a file that does not exist, or includes that nest too deeply.
+.El
+.Pp
+In a service that still loads
+.Sy pam_elogind.so
+or
+.Sy pam_systemd.so ,
+a note says so, and the
+.Sy pam_env.so
+check runs against that line as a
+.Sy warning :
+what the module would meet once it replaces it.
+.Pp
+In
+.Pa sshd_config
+and the files it includes:
+.Bl -bullet
+.It
+.Sy error :
+an
+.Cm AcceptEnv
+pattern that matches one of the
+.Ev XDG_*
+variables the module reads.
+.It
+.Sy error :
+.Cm PermitUserEnvironment
+set to
+.Cm yes ,
+or to a pattern list that matches one of them.
+.El
+.Sh OUTPUT
+Each finding is one line,
+.Bd -literal -offset indent
+FILE:LINE: LEVEL: MESSAGE [SERVICES]
+.Ed
+.Pp
+in file and line order, as a compiler reports, so that an editor can jump
+to each.
+A summary line follows unless
+.Fl -quiet
+is given.
+.Sh EXIT STATUS
+.Bl -tag -width Ds
+.It 0
+No error (and, with
+.Fl -strict ,
+no warning).
+.It 1
+At least one error (or, with
+.Fl -strict ,
+warning).
+.It 2
+There was nothing to audit: no PAM services under the root, or the program
+was used wrongly.
+.El
+.Sh EXAMPLES
+Before changing
+.Pa system-login
+to use the module:
+.Bd -literal -offset indent
+$ slpam-audit
+/etc/pam.d/system-login:18: note: pam_elogind.so registers this
+    service's sessions; pam_slinit.so replaces it [login, sshd, ...]
+.Ed
+.Pp
+From an installer, failing the step on anything worth a look:
+.Bd -literal -offset indent
+slpam-audit --root /mnt --strict --quiet || exit 1
+.Ed
+.Sh SEE ALSO
+.Xr pam.conf 5 ,
+.Xr sshd_config 5 ,
+.Xr pam_env 8 ,
+.Xr pam_slinit 8
+.Sh CAVEATS
+.Nm
+cannot see what an application puts in its own environment before calling
+PAM, nor what a display manager's configuration allows; it checks only the
+files it reads.
+.Cm Match
+blocks in
+.Pa sshd_config
+are checked as if they always applied.

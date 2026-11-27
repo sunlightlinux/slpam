@@ -1,0 +1,2 @@
+session optional pam_slinit.so
+session required pam_env.so user_readenv=1

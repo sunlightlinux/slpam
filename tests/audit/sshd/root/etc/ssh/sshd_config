@@ -1,0 +1,7 @@
+# The defaults, and what Debian adds
+AcceptEnv LANG LC_*
+AcceptEnv COLORTERM NO_COLOR
+PermitUserEnvironment no
+Include sshd_config.d/*.conf
+Match User build
+    AcceptEnv "XDG_SEAT"

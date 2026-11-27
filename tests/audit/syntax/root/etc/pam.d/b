@@ -1,0 +1,1 @@
+-session optional /usr/lib/security/pam_slinit.so

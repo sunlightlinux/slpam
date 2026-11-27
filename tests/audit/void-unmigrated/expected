@@ -1,0 +1,3 @@
+/etc/pam.d/system-login:18: note: pam_elogind.so registers this service's sessions; pam_slinit.so replaces it [login, sshd, system-local-login, system-login, system-remote-login]
+slpam-audit: 7 services, 0 with pam_slinit.so: 0 errors, 0 warnings, 1 note
+slpam-audit: no service loads pam_slinit.so yet; 5 would, in place of pam_elogind.so or pam_systemd.so, and were checked for that

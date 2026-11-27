@@ -1,0 +1,7 @@
+/etc/pam.d/svc:1: note: pam_slinit.so is required: when slinit-logind cannot be reached nobody logs in through 'svc'; 'optional' lets the login go on unregistered [svc]
+/etc/pam.d/svc:1: warning: pam_slinit.so: cannot parse 'debug=maybe', which the module ignores [svc]
+/etc/pam.d/svc:1: warning: pam_slinit.so: unknown capability 'CAP_NOPE', which the module ignores [svc]
+/etc/pam.d/svc:1: warning: pam_slinit.so: unknown option 'bogus', which the module ignores [svc]
+/etc/pam.d/svc:2: warning: pam_elogind.so and pam_slinit.so both register sessions; keep one [svc]
+/etc/pam.d/svc:3: warning: pam_slinit.so a second time in one stack: the second finds a session open and registers nothing [svc]
+slpam-audit: 1 service, 1 with pam_slinit.so: 0 errors, 5 warnings, 1 note

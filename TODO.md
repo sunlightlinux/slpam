@@ -34,9 +34,10 @@ mock `org.freedesktop.login1`; README.md, "Testing", says what is in it.
 Still not covered anywhere: the real slinit-logind, a real login, and the
 X display path against a server that is in fact on a VT.
 
-Before the module goes into `system-login`: check that nothing in
-Sunlight's `/etc/pam.d` or `sshd_config` lets a user set `XDG_*`
-(README.md, "The environment is input").
+Before the module goes into `system-login`: run `slpam-audit` on a
+Sunlight install (or `--root` on an installer's target). On Void's stock
+`/etc/pam.d` and `sshd_config` (tests/audit/void-unmigrated) it finds
+nothing that would make the module unsafe.
 
 ## 6. Distro side — a separate piece of work
 

@@ -1,0 +1,3 @@
+session required pam_slinit.so class=greeter debug=maybe bogus default-capability-bounding-set=~CAP_NOPE
+session optional pam_elogind.so
+session optional pam_slinit.so

@@ -1,0 +1,1 @@
+/etc/pam.d/before:1: error: pam_env.so user_readenv=1 before pam_slinit.so lets the user set XDG_SEAT, XDG_VTNR and XDG_SESSION_CLASS [before]

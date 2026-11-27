@@ -1,0 +1,2 @@
+session include nowhere
+session optional pam_slinit.so

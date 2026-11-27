@@ -20,6 +20,12 @@ the larger decisions (C, libdbus-1, the session lifetime) are in
 | `src/osc.c` | The OSC 3008 sequences, as strings. | libc only |
 | `src/pamutil.c` | Reading items and variables, exporting variables, keeping data in the handle. | PAM, libdbus-1 (UTF-8 check) |
 
+Beside the module, `tools/slpam-audit.c` is a separate program that
+checks `/etc/pam.d` and `sshd_config` for what would make the module
+unsafe. It links `options.c` and `caps.c`, so that an argument it reports
+as ignored is exactly one the module ignores; it links nothing that talks
+to PAM or the bus.
+
 ## The line between them
 
 **Pure where it can be.** `options.c`, `context.c`, `osc.c` and `area.c`

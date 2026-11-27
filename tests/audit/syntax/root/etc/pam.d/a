@@ -1,0 +1,5 @@
+# a comment
+session [success=ok default=bad] \
+        pam_env.so user_readenv=1   # trailing comment
+session substack b
+@include c

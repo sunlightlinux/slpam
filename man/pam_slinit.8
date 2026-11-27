@@ -404,7 +404,8 @@ every call and its answer is logged.
 .Xr capabilities 7 ,
 .Xr pam 8 ,
 .Xr pam_systemd 8 ,
-.Xr slinit-logind 8
+.Xr slinit-logind 8 ,
+.Xr slpam-audit 8
 .Sh STANDARDS
 The D-Bus calls are those of the
 .Sy org.freedesktop.login1.Manager
@@ -446,6 +447,9 @@ and no
 in
 .Xr sshd_config 5 .
 .El
+.Pp
+.Xr slpam-audit 8
+checks both, and more.
 .Pp
 Strings from outside \(em a remote host name, an X display, the
 .Ev XDG_*

@@ -1,0 +1,2 @@
+session include loop
+session optional pam_slinit.so

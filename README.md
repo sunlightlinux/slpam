@@ -210,9 +210,16 @@ So, in the stack that loads this module:
   passes them on: that is the feature, so it must be the service's
   intent.
 
-This has to be checked in Sunlight's `/etc/pam.d` and `sshd_config` when
-the module is wired in; the module cannot tell a display manager's
-variable from a user's.
+The module cannot tell a display manager's variable from a user's, so
+this has to be checked in `/etc/pam.d` and `sshd_config` wherever it is
+wired in. `slpam-audit` does that: it follows each service's stack
+through its includes, and reports `pam_env.so user_readenv=1` ahead of
+the module, `AcceptEnv` or `PermitUserEnvironment` that reach `XDG_*`,
+a second session module in the same stack, and arguments the module
+would ignore, as `FILE:LINE: LEVEL: MESSAGE`. On a system not migrated
+yet it checks the stacks that load `pam_elogind.so`, as they would be.
+`--root /mnt` audits an installer's target; `man slpam-audit` has the
+rest.
 
 ## What the module does not trust
 
@@ -283,7 +290,8 @@ make check           # the built object: two symbols, NODELETE, three libraries
 make test            # session rules, OSC sequences, area directories: no PAM, no bus
 make test-san        # the same under ASan and UBSan
 make e2e             # the module in a real PAM application, against a mock daemon
-make lint-man        # man/pam_slinit.8 through mandoc -Tlint, warnings fatal
+make test-audit      # slpam-audit against the trees in tests/audit
+make lint-man        # the manual pages through mandoc -Tlint, warnings fatal
 ```
 
 `man pam_slinit` (from `man/pam_slinit.8`, installed by `make install`)

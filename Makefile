@@ -40,10 +40,14 @@ override LDLIBS  += $(shell $(PKGCONF) --libs dbus-1) -lpam
 DESTDIR    ?=
 PREFIX     ?= /usr
 SECURITYDIR ?= $(PREFIX)/lib/security
+BINDIR     ?= $(PREFIX)/bin
 MAN8DIR    ?= $(PREFIX)/share/man/man8
-MAN8        = man/pam_slinit.8
+MAN8        = man/pam_slinit.8 man/slpam-audit.8
 
 MODULE = src/pam_slinit.so
+AUDIT  = tools/slpam-audit
+AUDIT_SRCS = tools/slpam-audit.c src/options.c src/caps.c
+AUDIT_SAN  = tools/slpam-audit-san
 # pam_slinit.c is the order of things; each other file is one concern.
 # docs/ARCHITECTURE.md says which and why the line falls where it does.
 SRCS   = src/pam_slinit.c src/pamutil.c src/options.c src/login1.c src/display.c \
@@ -51,11 +55,24 @@ SRCS   = src/pam_slinit.c src/pamutil.c src/options.c src/login1.c src/display.c
 HDRS   = src/pamutil.h src/options.h src/login1.h src/display.h src/environment.h \
          src/marker.h src/caps.h src/resources.h src/context.h src/osc.h src/area.h
 
-all: $(MODULE)
+all: $(MODULE) $(AUDIT)
 
 # The Makefile too: a changed link flag must not leave the old object in place.
 $(MODULE): $(SRCS) $(HDRS) src/pam_slinit.sym Makefile
 	$(CC) $(CFLAGS) $(SRCS) -o $@ $(LDFLAGS) $(LDLIBS)
+
+# slpam-audit: checks /etc/pam.d and sshd_config for what makes the module
+# unsafe or ineffective. It shares the argument parser with the module, so
+# an argument it calls unknown is one the module ignores.
+
+$(AUDIT): $(AUDIT_SRCS) src/options.h src/caps.h Makefile
+	$(CC) $(filter-out -fPIC -fvisibility=hidden,$(CFLAGS)) -fPIE $(AUDIT_SRCS) -o $@ -pie
+
+audit: $(AUDIT)
+
+# Fixture trees under tests/audit, each with the findings it must produce.
+test-audit: $(AUDIT)
+	tests/audit/run.sh $(AUDIT)
 
 # The rules that decide what a session is registered as, without PAM or a
 # bus: they are the part most easily got subtly wrong.
@@ -81,8 +98,15 @@ $(TEST_SAN): $(TEST_SRCS) $(HDRS)
 	$(CC) -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all \
 		-fno-omit-frame-pointer -Isrc $(TEST_SRCS) -o $@
 
-test-san: $(TEST_SAN)
+test-san: $(TEST_SAN) $(AUDIT_SAN)
 	./$(TEST_SAN)
+	tests/audit/run.sh $(AUDIT_SAN)
+
+# slpam-audit parses files an administrator wrote, with includes and
+# continuation lines: the same sanitizers, over the same fixtures.
+$(AUDIT_SAN): $(AUDIT_SRCS) src/options.h src/caps.h
+	$(CC) -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all \
+		-fno-omit-frame-pointer $(AUDIT_SRCS) -o $@
 
 # The module inside a real PAM application, against a mock slinit-logind on
 # a private bus. Needs dbus-daemon and python3 with dbus and gi; see
@@ -121,8 +145,9 @@ check: $(MODULE)
 	fi; \
 	echo "needs exactly: $$got"
 
-install: $(MODULE)
+install: $(MODULE) $(AUDIT)
 	install -Dm755 $(MODULE) $(DESTDIR)$(SECURITYDIR)/pam_slinit.so
+	install -Dm755 $(AUDIT) $(DESTDIR)$(BINDIR)/slpam-audit
 	install -d $(DESTDIR)$(MAN8DIR)
 	install -m644 $(MAN8) $(DESTDIR)$(MAN8DIR)/
 
@@ -132,7 +157,7 @@ lint-man:
 	mandoc -Tlint -W warning $(MAN8)
 
 clean:
-	rm -f $(MODULE) $(TEST) $(TEST_SAN)
+	rm -f $(MODULE) $(AUDIT) $(AUDIT_SAN) $(TEST) $(TEST_SAN)
 	rm -rf tests/e2e/_build
 
-.PHONY: all check test test-san e2e install lint-man clean
+.PHONY: all audit check test test-san test-audit e2e install lint-man clean

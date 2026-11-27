@@ -1,0 +1,2 @@
+/etc/pam.d/system-login:19: note: pam_dumb_runtime_dir.so also manages XDG_RUNTIME_DIR, after pam_slinit.so; check that the two agree [login, sshd, system-local-login, system-login, system-remote-login]
+slpam-audit: 7 services, 5 with pam_slinit.so: 0 errors, 0 warnings, 1 note

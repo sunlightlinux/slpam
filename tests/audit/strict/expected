@@ -1,0 +1,1 @@
+/etc/pam.d/svc:1: warning: pam_slinit.so: unknown option 'bogus', which the module ignores [svc]
