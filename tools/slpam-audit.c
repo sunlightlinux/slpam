@@ -37,7 +37,7 @@
 #include "../src/options.h"
 
 #define MAX_DEPTH 16       /* include nesting, as Linux-PAM's own limit is about */
-#define MAX_TOKENS 64
+#define MAX_TOKENS 256      /* words on one line; more is reported, not dropped silently */
 
 enum level { NOTE, WARNING, ERROR };
 
@@ -229,14 +229,19 @@ static char *service_path(const char *name)
  * the matching ']', spaces and all, as Linux-PAM reads a control or an
  * argument in brackets; "\]" inside one is a literal ']'.
  */
-static int tokenize(char *s, char **tok, int max)
+static int tokenize(char *s, char **tok, int max, bool *more)
 {
         int n = 0;
 
-        while (*s != '\0' && n < max) {
+        *more = false;
+        for (;;) {
                 s += strspn(s, " \t");
                 if (*s == '\0')
                         break;
+                if (n == max) {
+                        *more = true;
+                        break;
+                }
                 tok[n++] = s;
                 if (*s == '[') {
                         char *p = s + 1;
@@ -252,6 +257,29 @@ static int tokenize(char *s, char **tok, int max)
                         *s++ = '\0';
         }
         return n;
+}
+
+/*
+ * A module argument as Linux-PAM hands it to the module: "[...]" loses its
+ * brackets and "\]" inside becomes "]". pam_env reads "[user_readenv=1]"
+ * exactly as it reads "user_readenv=1", so the audit must too.
+ */
+static char *pam_argument(const char *tok)
+{
+        size_t len = strlen(tok);
+        char *a, *w;
+
+        if (len < 2 || tok[0] != '[' || tok[len - 1] != ']')
+                return xstrdup(tok);
+        a = xstrdup(tok + 1);
+        a[len - 2] = '\0';
+        for (char *r = w = a; *r != '\0'; r++) {
+                if (r[0] == '\\' && r[1] == ']')
+                        r++;
+                *w++ = *r;
+        }
+        *w = '\0';
+        return a;
 }
 
 static const char *basename_of(const char *path)
@@ -331,7 +359,7 @@ static void add_line(struct stack *out, const char *file, int lineno, bool dash,
         l->control = xstrdup(tok[1]);
         l->module = xstrdup(basename_of(tok[2]));
         for (int k = 3; k < n && l->nargs < MAX_TOKENS; k++)
-                l->args[l->nargs++] = xstrdup(tok[k]);
+                l->args[l->nargs++] = pam_argument(tok[k]);
 }
 
 /*
@@ -366,7 +394,7 @@ static void load(const char *name, const char *type, const char *service, int de
         while (getline(&buf, &cap, f) >= 0) {
                 size_t len;
                 char *tok[MAX_TOKENS], *hash;
-                bool dash = false;
+                bool dash = false, more;
                 int n;
 
                 lineno++;
@@ -397,7 +425,10 @@ static void load(const char *name, const char *type, const char *service, int de
                 hash = strchr(logical, '#');
                 if (hash != NULL)
                         *hash = '\0';
-                n = tokenize(logical, tok, MAX_TOKENS);
+                n = tokenize(logical, tok, MAX_TOKENS, &more);
+                if (more)
+                        report(path, start, service, WARNING,
+                               "more than %d words on one line; the rest was not checked", MAX_TOKENS);
                 if (n == 0) {
                         logical[0] = '\0';
                         continue;
@@ -577,9 +608,13 @@ static void sshd_file(const char *path, int depth);
 static void sshd_line(const char *path, int lineno, char *line, int depth)
 {
         char *tok[MAX_TOKENS];
+        bool more;
         int n;
 
-        n = tokenize(line, tok, MAX_TOKENS);
+        n = tokenize(line, tok, MAX_TOKENS - 1, &more);
+        if (more)
+                report(path, lineno, NULL, WARNING,
+                       "more than %d words on one line; the rest was not checked", MAX_TOKENS - 1);
         if (n == 0)
                 return;
         /* A quoted argument: the quotes are not part of the pattern. */
@@ -592,7 +627,7 @@ static void sshd_line(const char *path, int lineno, char *line, int depth)
                 }
         }
         /* "Keyword=value" is allowed too. */
-        if (strchr(tok[0], '=') != NULL && n < MAX_TOKENS) {
+        if (strchr(tok[0], '=') != NULL) {
                 char *eq = strchr(tok[0], '=');
 
                 *eq = '\0';

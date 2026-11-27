@@ -13,6 +13,8 @@
 
 #include <security/pam_ext.h>
 
+#include <dbus/dbus.h>
+
 #include "area.h"
 #include "environment.h"
 #include "pamutil.h"
@@ -46,12 +48,20 @@ static int put_user_bus(pam_handle_t *handle, const char *runtime)
         if (asprintf(&sock, "%s/bus", runtime) < 0)
                 return PAM_BUF_ERR;
         if (lstat(sock, &st) == 0 && S_ISSOCK(st.st_mode)) {
-                if (asprintf(&addr, "unix:path=%s", sock) < 0)
+                /*
+                 * Escaped as a D-Bus address value: an area name may hold
+                 * ';', ',' or '=', which would otherwise end the path and
+                 * start another address or key.
+                 */
+                char *escaped = dbus_address_escape_value(sock);
+
+                if (escaped == NULL || asprintf(&addr, "unix:path=%s", escaped) < 0)
                         r = PAM_BUF_ERR;
                 else {
                         r = slpam_put(handle, "DBUS_SESSION_BUS_ADDRESS", addr);
                         free(addr);
                 }
+                dbus_free(escaped);
         }
         free(sock);
         return r;
@@ -73,12 +83,26 @@ int slpam_import_shell_credentials(pam_handle_t *handle, const struct slpam_opti
         if (dirfd < 0)
                 return PAM_SUCCESS;
         for (size_t i = 0; r == PAM_SUCCESS && i < SLPAM_ELEMENTSOF(names); i++) {
-                int fd = openat(dirfd, names[i][0], O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NOCTTY);
+                /*
+                 * Non-blocking and a regular file only: a FIFO left in the
+                 * directory would otherwise hold the login at open() for as
+                 * long as nobody writes to it.
+                 */
+                int fd = openat(dirfd, names[i][0],
+                                O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NOCTTY | O_NONBLOCK);
+                struct stat st;
                 char *value;
                 ssize_t n = 0, got;
 
                 if (fd < 0)
                         continue;
+                if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) {
+                        close(fd);
+                        if (o->debug)
+                                pam_syslog(handle, LOG_DEBUG, "ignoring credential %s: not a file",
+                                           names[i][0]);
+                        continue;
+                }
                 value = malloc(CREDENTIAL_MAX + 1);
                 if (value == NULL) {
                         close(fd);

@@ -123,7 +123,13 @@ int slpam_parse_size(const char *s, uint64_t *ret)
                                 break;
                 if (i >= n_iec)
                         return -EINVAL;
-                if (whole + (frac > 0) > UINT64_MAX / iec[i].factor)
+                /*
+                 * whole * factor, plus less than one factor for the fraction,
+                 * must fit. Written so that whole + 1 cannot wrap, which
+                 * systemd's "l + (frac > 0)" does for a whole of UINT64_MAX.
+                 */
+                if (whole > UINT64_MAX / iec[i].factor ||
+                    (frac > 0 && whole >= UINT64_MAX / iec[i].factor))
                         return -ERANGE;
                 part = whole * iec[i].factor + (uint64_t) (frac * (double) iec[i].factor);
                 if (part > UINT64_MAX - total)

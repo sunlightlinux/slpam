@@ -431,6 +431,30 @@ class Areas(Case):
         self.assertEqual((st.st_mode & 0o7777, st.st_uid), (0o755, os.getuid()))
         self.assertEqual([n for n in os.listdir(self.runtime) if n.startswith(".#")], [])
 
+    def test_the_bus_address_of_an_area_is_escaped(self):
+        # An area name may hold ';' and ','; unescaped, they would end the
+        # path and start another address in DBUS_SESSION_BUS_ADDRESS.
+        area = "a;b,c=d"
+        os.makedirs(os.path.join(self.home, "Areas", area))
+        area_runtime = os.path.join(self.runtime, "Areas", area)
+        os.makedirs(area_runtime)
+        s = socket.socket(socket.AF_UNIX)
+        here = os.getcwd()
+        os.chdir(area_runtime)
+        try:
+            s.bind("bus")
+        finally:
+            os.chdir(here)
+        try:
+            r = self.login(options="area=" + area, fake_home=True)
+        finally:
+            s.close()
+        self.assertEqual(r.env["XDG_AREA"], area)
+        address = r.env["DBUS_SESSION_BUS_ADDRESS"]
+        self.assertNotIn(";", address)
+        self.assertNotIn(",", address)
+        self.assertTrue(address.endswith("/Areas/a%3bb%2cc%3dd/bus"), address)
+
     def test_a_missing_area_falls_back_to_the_home_directory(self):
         r = self.login(options="area=work", fake_home=True)
         self.assertEqual(r.opened, PAM_SUCCESS)
@@ -867,6 +891,18 @@ class Credentials(Case):
         self.assertEqual(r.env["SHELL_PROMPT_PREFIX"], "[box] ")
         self.assertNotIn("SHELL_WELCOME", r.env)
         self.assertNotIn("SHELL_PROMPT_SUFFIX", r.env, "a symlink in the credentials directory was followed")
+
+    def test_a_fifo_among_the_credentials_does_not_hold_the_login(self):
+        creds = os.path.join(self.dir, "creds")
+        os.makedirs(creds)
+        os.mkfifo(os.path.join(creds, "shell.welcome"))
+        with open(os.path.join(creds, "shell.prompt.prefix"), "w") as f:
+            f.write("[box] ")
+        r = self.login(environ={"CREDENTIALS_DIRECTORY": creds})
+        self.assertEqual(r.opened, PAM_SUCCESS)
+        self.assertLess(r.seconds, 10, "the login waited on a FIFO")
+        self.assertNotIn("SHELL_WELCOME", r.env)
+        self.assertEqual(r.env["SHELL_PROMPT_PREFIX"], "[box] ")
 
     def test_no_credentials_directory(self):
         r = self.login()
