@@ -914,6 +914,23 @@ class RealDaemon:
 class SlinitLogind(RealDaemon, Case):
     COMMAND = [LOGIND, "--debug"]
 
+    # A daemon bug, not the module's, recorded here so that it is noticed
+    # when it is fixed: releaseSession() rmdirs the session's cgroup while
+    # the leader that called ReleaseSession is still in it, gets EBUSY,
+    # stops watching the leader, and nothing removes the directory once
+    # it empties — one empty /sys/fs/cgroup/c<N> per logout (a "reaper"
+    # its comment mentions does not exist). Seen in v4.0.5 and on main at
+    # 16ccb17. When it passes, drop the decorator.
+    @unittest.expectedFailure
+    def test_the_session_cgroup_is_removed_after_logout(self):
+        r = self.login(mode="real", tty="tty6")
+        self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+        scope = "/sys/fs/cgroup/" + r.env["XDG_SESSION_ID"]
+        deadline = time.monotonic() + 5
+        while os.path.exists(scope) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertFalse(os.path.exists(scope), "%s outlived the session" % scope)
+
 
 @unittest.skipIf(real_daemon_missing(ELOGIND, "SLPAM_E2E_ELOGIND"),
                  real_daemon_missing(ELOGIND, "SLPAM_E2E_ELOGIND") or "")
