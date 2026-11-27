@@ -272,6 +272,7 @@ struct pamline {
 struct stack {
         struct pamline *lines;
         size_t n, cap;
+        size_t seen;    /* lines of the type read, skipped "-" lines included */
 };
 
 static void stack_free(struct stack *s)
@@ -285,7 +286,7 @@ static void stack_free(struct stack *s)
         }
         free(s->lines);
         s->lines = NULL;
-        s->n = s->cap = 0;
+        s->n = s->cap = s->seen = 0;
 }
 
 /*
@@ -348,29 +349,6 @@ static int tokenize(char *s, char **tok, int max, bool *more)
                         *s++ = '\0';
         }
         return n;
-}
-
-/*
- * A module argument as Linux-PAM hands it to the module: "[...]" loses its
- * brackets and "\]" inside becomes "]". pam_env reads "[user_readenv=1]"
- * exactly as it reads "user_readenv=1", so the audit must too.
- */
-static char *pam_argument(const char *tok)
-{
-        size_t len = strlen(tok);
-        char *a, *w;
-
-        if (len < 2 || tok[0] != '[' || tok[len - 1] != ']')
-                return xstrdup(tok);
-        a = xstrdup(tok + 1);
-        a[len - 2] = '\0';
-        for (char *r = w = a; *r != '\0'; r++) {
-                if (r[0] == '\\' && r[1] == ']')
-                        r++;
-                *w++ = *r;
-        }
-        *w = '\0';
-        return a;
 }
 
 static const char *basename_of(const char *path)
@@ -436,7 +414,8 @@ static int module_installed(const char *module)
         return any_dir ? 0 : -1;
 }
 
-static void add_line(struct stack *out, const char *file, int lineno, bool dash, char **tok, int n)
+static void add_line(struct stack *out, const char *file, int lineno, bool dash, const char *control,
+                     const char *module, char **args, int nargs)
 {
         struct pamline *l;
 
@@ -447,10 +426,10 @@ static void add_line(struct stack *out, const char *file, int lineno, bool dash,
         l->file = xstrdup(file);
         l->lineno = lineno;
         l->dash = dash;
-        l->control = xstrdup(tok[1]);
-        l->module = xstrdup(basename_of(tok[2]));
-        for (int k = 3; k < n && l->nargs < MAX_TOKENS; k++)
-                l->args[l->nargs++] = pam_argument(tok[k]);
+        l->control = xstrdup(control);
+        l->module = xstrdup(basename_of(module));
+        for (int k = 0; k < nargs && l->nargs < MAX_TOKENS; k++)
+                l->args[l->nargs++] = xstrdup(args[k]);
 }
 
 /*
@@ -458,12 +437,110 @@ static void add_line(struct stack *out, const char *file, int lineno, bool dash,
  * `include` and `substack` (and Debian's `@include`) followed. A loop or
  * a missing file is reported where it is named.
  */
+/*
+ * How libpam reads its configuration, ported from Linux-PAM 1.5.3 rather
+ * than imitated: an imitation was wrong in a dozen ways a differential
+ * test against libpam found, each of which hid a line libpam reads.
+ *
+ * pam_assemble_line is _pam_assemble_line (libpam/pam_handlers.c): lines
+ * read with fgets into one buffer of PAM_BUF_SIZE, so a physical line
+ * longer than that comes back as two; a line that is blank or starts with
+ * '#' is skipped even in the middle of a continuation; on a line with
+ * content, everything from the first '#' goes and ends the logical line,
+ * a backslash before it included; otherwise a trailing backslash (after
+ * trailing blanks) becomes a blank and the next line joins. -1 when the
+ * buffer fills or the file ends inside a continuation, where libpam
+ * stops reading the file.
+ *
+ * *first is the physical line the logical one started on, for reports.
+ */
+#define PAM_BUF_SIZE 1024
+
+static int pam_assemble_line(FILE *f, char *buffer, int buf_len, int *phys, int *first, int *split)
+{
+        char *p = buffer, *endp = buffer + buf_len, *s, *os;
+        int used = 0;
+
+        for (;;) {
+                int this_line = *phys + 1;
+
+                if (p >= endp)
+                        return -1;
+                if (fgets(p, (int) (endp - p), f) == NULL)
+                        return used ? -1 : 0;
+                if (strchr(p, '\n') != NULL)
+                        (*phys)++;
+                else if (!feof(f) && *split == 0)
+                        *split = this_line;     /* longer than the buffer: libpam reads on as a new line */
+                s = p + strspn(p, " \n\t");
+                if (*s && *s != '#') {
+                        if (used == 0)
+                                *first = this_line;
+                        os = s;
+                        while (*s && *s != '#')
+                                ++s;
+                        if (*s == '#') {
+                                *s = '\0';
+                                used += (int) strlen(os);
+                                break;
+                        }
+                        s = os;
+                        s += strlen(s);
+                        while (s > os && ((*--s == ' ') || (*s == '\t') || (*s == '\n')))
+                                ;
+                        if (*s == '\\') {
+                                *s++ = ' ';
+                                *s = '\0';
+                                used += (int) strlen(os);
+                                p = s;
+                        } else {
+                                used += (int) strlen(os);
+                                break;
+                        }
+                }
+        }
+        return used;
+}
+
+/*
+ * _pam_StrTok (libpam/pam_misc.c): the next token of *next, separated by
+ * blanks and newlines, where a token that starts with '[' runs to the
+ * first ']' — which ends it whatever follows — loses its brackets, and has
+ * "\]" inside turned into "]". NULL at the end.
+ */
+static char *pam_strtok(char *from, char **next)
+{
+        char *end;
+
+        if (from == NULL && (from = *next) == NULL)
+                return NULL;
+        from += strspn(from, " \n\t");
+        if (*from == '[') {
+                char *to;
+
+                for (to = end = ++from; *end && *end != ']'; ++to, ++end) {
+                        if (*end == '\\' && end[1] == ']')
+                                ++end;
+                        if (to != end)
+                                *to = *end;
+                }
+                if (to != end)
+                        *to = '\0';
+        } else if (*from) {
+                end = from + strcspn(from, " \n\t");
+        } else
+                return (*next = NULL);
+        if (*end)
+                *end++ = '\0';
+        *next = *end ? end : NULL;
+        return from;
+}
+
 static void load(const char *name, const char *type, const char *service, int depth,
                  struct stack *out, const char *from, int from_line)
 {
-        char *path, *buf = NULL, *logical = NULL;
-        size_t cap = 0, lcap = 0;
-        int lineno = 0, start = 0;
+        char buf[PAM_BUF_SIZE], *path;
+        int phys = 0, first = 0, split = 0, x;
         FILE *f;
 
         if (depth > MAX_DEPTH) {
@@ -489,99 +566,84 @@ static void load(const char *name, const char *type, const char *service, int de
                 free(path);
                 return;
         }
-        while (getline(&buf, &cap, f) >= 0) {
-                size_t len;
-                char *tok[MAX_TOKENS], *hash;
-                bool dash = false, more;
-                int n;
+        while ((x = pam_assemble_line(f, buf, sizeof(buf), &phys, &first, &split)) > 0) {
+                char *next = NULL, *t, *control, *module, *args[MAX_TOKENS];
+                bool dash = false;
+                int nargs = 0;
 
-                lineno++;
                 if (budget == 0) {
                         if (!budget_spent)
-                                report(path, lineno, service, ERROR,
+                                report(path, first, service, ERROR,
                                        "includes expand past %d lines: a loop?", MAX_LINES);
                         budget_spent = true;
                         break;
                 }
                 budget--;
-                buf[strcspn(buf, "\n")] = '\0';
-                /*
-                 * As libpam reads a line: the comment goes first, from each
-                 * physical line, so a backslash inside a comment continues
-                 * nothing; then trailing blanks; then a trailing backslash
-                 * joins the next line.
-                 */
-                hash = strchr(buf, '#');
-                if (hash != NULL)
-                        *hash = '\0';
-                len = strlen(buf);
-                while (len > 0 && (buf[len - 1] == ' ' || buf[len - 1] == '\t'))
-                        buf[--len] = '\0';
-                if (logical == NULL || *logical == '\0')
-                        start = lineno;
-                if (logical == NULL || lcap < strlen(logical) + len + 2) {
-                        size_t want = (logical != NULL ? strlen(logical) : 0) + len + 2;
-                        char *grown = realloc(logical, want);
 
-                        if (grown == NULL) {
-                                oom = true;
-                                break;
-                        }
-                        if (logical == NULL)
-                                grown[0] = '\0';
-                        logical = grown;
-                        lcap = want;
-                }
-                if (len > 0 && buf[len - 1] == '\\') {
-                        buf[len - 1] = ' ';
-                        strcat(logical, buf);
+                /* _pam_parse_conf_file: type, control, module, arguments. */
+                t = pam_strtok(buf, &next);
+                if (t == NULL)
                         continue;
-                }
-                strcat(logical, buf);
-                n = tokenize(logical, tok, MAX_TOKENS, &more);
-                if (more)
-                        report(path, start, service, WARNING,
-                               "more than %d words on one line; the rest was not checked", MAX_TOKENS);
-                if (n == 0) {
-                        logical[0] = '\0';
-                        continue;
-                }
-                if (strcmp(tok[0], "@include") == 0) {
-                        if (n >= 2)
-                                load(tok[1], type, service, depth + 1, out, path, start);
-                        logical[0] = '\0';
-                        continue;
-                }
-                if (tok[0][0] == '-') {
+                if (t[0] == '-') {
                         dash = true;
-                        tok[0]++;
+                        t++;
                 }
-                if (strcasecmp(tok[0], type) != 0 || n < 3) {
-                        logical[0] = '\0';
+                /* Debian's 031_pam_include: "@include FILE" is a type, in any case. */
+                if (strcasecmp(t, "@include") == 0) {
+                        char *target = pam_strtok(NULL, &next);
+
+                        if (target != NULL)
+                                load(target, type, service, depth + 1, out, path, first);
                         continue;
                 }
-                /* libpam takes these in any case. */
-                if (strcasecmp(tok[1], "include") == 0 || strcasecmp(tok[1], "substack") == 0)
-                        load(tok[2], type, service, depth + 1, out, path, start);
+                if (strcasecmp(t, type) != 0)
+                        continue;
+                control = pam_strtok(NULL, &next);
+                if (control == NULL)
+                        continue;
+                if (strcasecmp(control, "include") == 0 || strcasecmp(control, "substack") == 0) {
+                        char *target = pam_strtok(NULL, &next);
+
+                        if (target != NULL)
+                                load(target, type, service, depth + 1, out, path, first);
+                        continue;
+                }
+                module = pam_strtok(NULL, &next);
+                if (module == NULL)
+                        continue;
+                out->seen++;
+                while (nargs < MAX_TOKENS && (args[nargs] = pam_strtok(NULL, &next)) != NULL)
+                        nargs++;
+                if (next != NULL && pam_strtok(NULL, &next) != NULL)
+                        report(path, first, service, WARNING,
+                               "more than %d arguments on one line; the rest were not checked", MAX_TOKENS);
                 /* "-session optional pam_systemd.so" on a system without it: a no-op. */
-                else if (!dash || module_installed(tok[2]) != 0)
-                        add_line(out, path, start, dash, tok, n);
-                logical[0] = '\0';
+                if (!dash || module_installed(module) != 0)
+                        add_line(out, path, first, dash, control, module, args, nargs);
         }
-        free(logical);
-        free(buf);
+        if (split > 0)
+                report(path, split, service, WARNING,
+                       "a line longer than %d bytes: libpam reads what follows as a line of its own",
+                       PAM_BUF_SIZE - 1);
+        if (x < 0)
+                report(path, first, service, ERROR,
+                       "a line here runs past libpam's %d-byte buffer, or the file ends inside a "
+                       "continuation: libpam stops reading the file here and the stack fails",
+                       PAM_BUF_SIZE);
         fclose(f);
         free(path);
 }
 
+/* The value of the last key=... argument: modules apply them in order, so the last wins. */
 static const char *arg_value(const struct pamline *l, const char *key)
 {
         size_t n = strlen(key);
+        const char *v = NULL;
 
         for (int i = 0; i < l->nargs; i++)
                 if (strncmp(l->args[i], key, n) == 0 && l->args[i][n] == '=')
-                        return l->args[i] + n + 1;
-        return NULL;
+                        v = l->args[i] + n + 1;
+        return v;
 }
 
 static bool is_module(const struct pamline *l, const char *module)
@@ -641,6 +703,17 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
 
         load(service, "session", service, 0, &session, NULL, 0);
         load(service, "auth", service, 0, &auth, NULL, 0);
+        /*
+         * libpam runs "other"'s stack for a type the service's own file
+         * does not define (pam_dispatch.c): a service with only an auth
+         * line gets other's session stack, pam_slinit.so and all.
+         */
+        if (strcmp(service, "other") != 0) {
+                if (session.seen == 0)
+                        load("other", "session", service, 0, &session, NULL, 0);
+                if (auth.seen == 0)
+                        load("other", "auth", service, 0, &auth, NULL, 0);
+        }
         for (size_t i = 0; i < session.n; i++)
                 if (is_module(&session.lines[i], "pam_slinit.so")) {
                         slinit = &session.lines[i];

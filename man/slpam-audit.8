@@ -160,6 +160,17 @@ skips it: it registers nothing and conflicts with nothing.
 When the root has no module directory at all, as in a copy of
 .Pa /etc
 alone, every module is taken to be installed.
+.Pp
+Files are read the way Linux-PAM 1.5.3 reads them, ported from its
+source: lines through a 1024-byte buffer, comments and continuation
+lines, bracketed fields in any position,
+.Cm @include
+in any case and with a leading
+.Ql - ,
+and the
+.Pa other
+service's stack for a type a service's file does not define.
+A line longer than the buffer, which libpam splits, is reported.
 .Sh OUTPUT
 Each finding is one line,
 .Bd -literal -offset indent

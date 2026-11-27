@@ -1,3 +1,4 @@
-/etc/pam.d/long:1: warning: more than 256 words on one line; the rest was not checked [long]
+/etc/pam.d/long:1: warning: a line longer than 1023 bytes: libpam reads what follows as a line of its own [long]
+/etc/pam.d/long:1: warning: pam_slinit.so: unknown option 'de', which the module ignores [long]
 /etc/pam.d/svc:1: error: pam_env.so user_readenv=1 before pam_slinit.so lets the user set XDG_SEAT, XDG_VTNR and XDG_SESSION_CLASS [svc]
 /etc/pam.d/svc:2: warning: pam_slinit.so: unknown option 'odd]one', which the module ignores [svc]

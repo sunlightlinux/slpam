@@ -1,0 +1,3 @@
+session [include] envstack
+-session optional pam_slinit.so
+session required pam_permit.so

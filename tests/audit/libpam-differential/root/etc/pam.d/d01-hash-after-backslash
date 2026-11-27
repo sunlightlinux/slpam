@@ -1,0 +1,4 @@
+session optional pam_permit.so \ # see below
+session required pam_env.so user_readenv=1
+-session optional pam_slinit.so
+session required pam_permit.so

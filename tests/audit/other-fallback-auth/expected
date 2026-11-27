@@ -1,0 +1,1 @@
+/etc/pam.d/svc:1: error: pam_env.so user_readenv=1 lets the user set XDG_SEAT, XDG_VTNR and XDG_SESSION_CLASS before pam_slinit.so reads them [svc]
