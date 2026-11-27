@@ -8,3 +8,5 @@ tests/fuzz/corpus/
 tests/fuzz/fuzz_parsers
 tools/slpam-audit
 tools/slpam-audit-san
+# slpam-audit fixtures: empty stand-ins for installed modules
+!/tests/audit/*/root/usr/lib/security/*.so
