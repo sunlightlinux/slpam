@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 
 #include "area.h"
+#include "caps.h"
 #include "context.h"
 #include "options.h"
 #include "osc.h"
@@ -89,7 +90,7 @@ static void test_options(void)
                 struct slpam_options o = { 0 };
                 struct warned w = { 0 };
 
-                slpam_options_parse(&o, 7, argv, count_warning, &w);
+                slpam_options_parse(&o, 7, argv, 0, count_warning, &w);
                 expect_str("options", "class", o.session_class, "greeter");
                 expect_str("options", "type", o.type, "wayland");
                 expect_str("options", "desktop", o.desktop, "GNOME");
@@ -106,7 +107,7 @@ static void test_options(void)
                 struct slpam_options o = { 0 };
                 struct warned w = { 0 };
 
-                slpam_options_parse(&o, 7, argv, count_warning, &w);
+                slpam_options_parse(&o, 7, argv, 0, count_warning, &w);
                 expect_str("options unknown", "class", o.session_class, NULL);
                 expect_str("options unknown", "inhibit", o.inhibit, NULL);
                 expect_str("options unknown", "type", o.type, "tty");
@@ -120,11 +121,124 @@ static void test_options(void)
                                        "desktop=b" };
                 struct slpam_options o = { 0 };
 
-                slpam_options_parse(&o, 6, argv, NULL, NULL);
+                slpam_options_parse(&o, 6, argv, 0, NULL, NULL);
                 expect_int("options later debug", o.debug, 0);
                 expect_str("options later", "class", o.session_class, "");
                 expect_str("options later", "desktop", o.desktop, "b");
         }
+}
+
+static void count_cap_warning(void *userdata, const char *word)
+{
+        struct warned *w = userdata;
+
+        w->n++;
+        snprintf(w->last, sizeof(w->last), "%s", word);
+}
+
+static void expect_mask(const char *name, uint64_t got, uint64_t want)
+{
+        if (got != want) {
+                printf("FAIL %s: %#llx, want %#llx\n", name, (unsigned long long) got,
+                       (unsigned long long) want);
+                failures++;
+        }
+}
+
+#define BIT(n) (UINT64_C(1) << (n))
+
+static void test_caps(void)
+{
+        const uint64_t all = (UINT64_C(1) << 41) - 1;
+
+        expect_int("cap CAP_CHOWN", slpam_cap_from_name("CAP_CHOWN"), 0);
+        expect_int("cap cap_wake_alarm", slpam_cap_from_name("cap_wake_alarm"), 35);
+        expect_int("cap Cap_Checkpoint_Restore", slpam_cap_from_name("Cap_Checkpoint_Restore"), 40);
+        expect_int("cap 62", slpam_cap_from_name("62"), 62);
+        expect_int("cap 63", slpam_cap_from_name("63"), -1);
+        expect_int("cap 99999999999999999999", slpam_cap_from_name("99999999999999999999"), -1);
+        expect_int("cap WAKE_ALARM", slpam_cap_from_name("WAKE_ALARM"), -1);
+        expect_int("cap -1", slpam_cap_from_name("-1"), -1);
+        expect_int("cap empty", slpam_cap_from_name(""), -1);
+        expect_str("cap name 35", "name", slpam_cap_to_name(35), "CAP_WAKE_ALARM");
+        expect_str("cap name 41", "name", slpam_cap_to_name(41), NULL);
+        for (int i = 0; i <= 40; i++)
+                expect_int(slpam_cap_to_name(i), slpam_cap_from_name(slpam_cap_to_name(i)), i);
+
+        {
+                uint64_t c = SLPAM_CAPS_UNSET;
+                struct warned w = { 0 };
+
+                slpam_caps_parse("CAP_WAKE_ALARM,CAP_BLOCK_SUSPEND", all, &c, count_cap_warning, &w);
+                expect_mask("caps add", c, BIT(35) | BIT(36));
+                expect_int("caps add warnings", w.n, 0);
+                /* A later argument works on the earlier result. */
+                slpam_caps_parse("~CAP_WAKE_ALARM", all, &c, count_cap_warning, &w);
+                expect_mask("caps then subtract", c, BIT(36));
+        }
+        {
+                uint64_t c = SLPAM_CAPS_UNSET;
+
+                slpam_caps_parse("~CAP_SYS_ADMIN,cap_sys_module", all, &c, NULL, NULL);
+                expect_mask("caps subtract from all", c, all & ~BIT(21) & ~BIT(16));
+        }
+        {
+                uint64_t c = SLPAM_CAPS_UNSET;
+                struct warned w = { 0 };
+
+                /* Nothing known: still unset, which is not the empty set. */
+                slpam_caps_parse("CAP_NOPE,,~x,", all, &c, count_cap_warning, &w);
+                expect_mask("caps unknown", c, SLPAM_CAPS_UNSET);
+                expect_int("caps unknown warnings", w.n, 2);
+                expect_str("caps unknown", "last warning", w.last, "~x");
+                slpam_caps_parse("", all, &c, count_cap_warning, &w);
+                slpam_caps_parse("~", all, &c, count_cap_warning, &w);
+                expect_mask("caps empty", c, SLPAM_CAPS_UNSET);
+        }
+        {
+                uint64_t c = SLPAM_CAPS_UNSET;
+                struct warned w = { 0 };
+                char longword[200];
+
+                memset(longword, 'A', sizeof(longword) - 1);
+                longword[sizeof(longword) - 1] = '\0';
+                slpam_caps_parse(longword, all, &c, count_cap_warning, &w);
+                expect_int("caps long word warned", w.n, 1);
+                expect_mask("caps long word", c, SLPAM_CAPS_UNSET);
+        }
+        {
+                const char *argv[] = { "default-capability-ambient-set=CAP_WAKE_ALARM",
+                                       "default-capability-bounding-set=~CAP_SYS_ADMIN,CAP_FOO",
+                                       "default-capability-ambient-set=CAP_BPF" };
+                struct slpam_options o;
+                struct warned w = { 0 };
+
+                slpam_options_parse(&o, 3, argv, all, count_warning, &w);
+                expect_mask("options ambient", o.capability_ambient_set, BIT(35) | BIT(39));
+                expect_mask("options bounding", o.capability_bounding_set, all & ~BIT(21));
+                expect_int("options caps warnings", w.n, 1);
+                expect_str("options caps", "warning", w.last, "unknown capability: CAP_FOO");
+        }
+        {
+                struct slpam_options o;
+
+                slpam_options_parse(&o, 0, NULL, all, NULL, NULL);
+                expect_mask("options no caps ambient", o.capability_ambient_set, SLPAM_CAPS_UNSET);
+                expect_mask("options no caps bounding", o.capability_bounding_set, SLPAM_CAPS_UNSET);
+        }
+
+        static const struct { unsigned uid; int regular; } uids[] = {
+                { 0, 0 }, { 1, 0 }, { 999, 0 }, { 1000, 1 }, { 60000, 1 }, { 60577, 1 },
+                { 60578, 0 }, { 60705, 0 }, { 60706, 1 }, { 61184, 0 }, { 65519, 0 },
+                { 65520, 1 }, { 65534, 0 }, { 65535, 0 }, { 65536, 1 }, { 0x80000, 0 },
+                { 0x6FFFFFFF, 0 }, { 0x70000000, 1 }, { 0x7FFE0000, 0 }, { 0x7FFEFFFF, 0 },
+                { 0x7FFF0000, 1 }, { 0x80000000u, 0 }, { 0xFFFFFFFFu, 0 },
+        };
+        for (size_t i = 0; i < sizeof(uids) / sizeof(uids[0]); i++)
+                if (slpam_uid_is_regular((uid_t) uids[i].uid) != (uids[i].regular != 0)) {
+                        printf("FAIL uid_is_regular(%u), want %d\n", uids[i].uid, uids[i].regular);
+                        failures++;
+                }
 }
 
 static void test_osc(void)
@@ -306,11 +420,12 @@ int main(void)
                 }
 
         test_options();
+        test_caps();
         test_osc();
         test_area();
 
         if (failures == 0)
-                printf("ok: %zu table cases, options, osc and area\n", sizeof(cases) / sizeof(cases[0]) +
+                printf("ok: %zu table cases, options, capabilities, osc and area\n", sizeof(cases) / sizeof(cases[0]) +
                        sizeof(vtnrs) / sizeof(vtnrs[0]) + sizeof(stats) / sizeof(stats[0]));
         return failures != 0;
 }

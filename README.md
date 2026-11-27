@@ -163,9 +163,19 @@ happens when no session was registered.
   `shell.welcome` from `$CREDENTIALS_DIRECTORY`, if the service has one,
   become `SHELL_PROMPT_PREFIX`, `SHELL_PROMPT_SUFFIX` and `SHELL_WELCOME`.
 - **`XDG_SESSION_EXTRA_DEVICE_ACCESS`** is carried into the session.
+- **Capabilities.** `default-capability-bounding-set=` and
+  `default-capability-ambient-set=` take a comma-separated list of
+  capabilities (`CAP_WAKE_ALARM,CAP_BLOCK_SUSPEND`, any case, or numbers);
+  a leading `~` removes the listed ones from the full set instead. The
+  bounding set limits what anything in the session can ever gain, setuid
+  programs included; the ambient set is raised in the login process and
+  added to its inheritable set. Applied after the environment, as
+  `pam_systemd` applies them; a failure is logged and the login goes on.
+  `src/caps.c`, with no libcap.
 
 Options: `debug` (also `debug=yes|no`), `class=`, `type=`, `desktop=`,
-`area=`, `inhibit=`, `inhibit-why=`.
+`area=`, `inhibit=`, `inhibit-why=`, `default-capability-bounding-set=`,
+`default-capability-ambient-set=`.
 
 ## The environment is input, so guard it
 
@@ -231,6 +241,15 @@ variable from a user's.
 - **Varlink.** `pam_systemd` tries `io.systemd.Login` first; slinit-logind
   speaks D-Bus only, so the list in `XDG_SESSION_EXTRA_DEVICE_ACCESS`,
   which travels only over Varlink, is exported but not sent.
+- **No default ambient set.** `pam_systemd` gives a regular user on a
+  seat `CAP_WAKE_ALARM` when `default-capability-ambient-set=` is not
+  given. An ambient capability survives the switch from root to the user
+  only where the service manager keeps capabilities across it (systemd's
+  `user@.service`); `login`, `sshd` and a display manager's worker do not,
+  and Sunlight has no `user@.service`. The default would do nothing there
+  except replace what `pam_cap` put in the inheritable set, so there is
+  none. For the same reason an ambient set given here is *added* to the
+  inheritable set rather than replacing it.
 - **User records.** No umask, nice level, rlimits, capability sets, `TZ`,
   `LANG` or default area from systemd's JSON user records.
 - **Resource limits.** `systemd.memory_max` and its siblings are not sent

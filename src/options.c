@@ -4,6 +4,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "caps.h"
 #include "options.h"
 
 int slpam_parse_bool(const char *v)
@@ -30,9 +31,24 @@ static const char *value_of(const char *arg, const char *name)
         return strncmp(arg, name, n) == 0 && arg[n] == '=' ? arg + n + 1 : NULL;
 }
 
-void slpam_options_parse(struct slpam_options *o, int argc, const char *const *argv,
-                         slpam_options_warn_fn warn, void *userdata)
+struct cap_warning {
+        slpam_options_warn_fn warn;
+        void *userdata;
+};
+
+static void warn_capability(void *userdata, const char *word)
 {
+        const struct cap_warning *w = userdata;
+
+        if (w->warn != NULL)
+                w->warn(w->userdata, word, "unknown capability");
+}
+
+void slpam_options_parse(struct slpam_options *o, int argc, const char *const *argv,
+                         uint64_t all_caps, slpam_options_warn_fn warn, void *userdata)
+{
+        struct cap_warning cw = { warn, userdata };
+
         static const struct {
                 const char *name;
                 size_t offset;
@@ -44,6 +60,10 @@ void slpam_options_parse(struct slpam_options *o, int argc, const char *const *a
                 { "inhibit", offsetof(struct slpam_options, inhibit) },
                 { "inhibit-why", offsetof(struct slpam_options, inhibit_why) },
         };
+
+        memset(o, 0, sizeof(*o));
+        o->capability_bounding_set = SLPAM_CAPS_UNSET;
+        o->capability_ambient_set = SLPAM_CAPS_UNSET;
 
         for (int i = 0; i < argc; i++) {
                 const char *arg = argv[i], *v;
@@ -63,6 +83,14 @@ void slpam_options_parse(struct slpam_options *o, int argc, const char *const *a
                                         warn(userdata, arg, "cannot parse");
                         } else
                                 o->debug = b;
+                        continue;
+                }
+                if ((v = value_of(arg, "default-capability-bounding-set")) != NULL) {
+                        slpam_caps_parse(v, all_caps, &o->capability_bounding_set, warn_capability, &cw);
+                        continue;
+                }
+                if ((v = value_of(arg, "default-capability-ambient-set")) != NULL) {
+                        slpam_caps_parse(v, all_caps, &o->capability_ambient_set, warn_capability, &cw);
                         continue;
                 }
                 for (size_t k = 0; k < sizeof(strings) / sizeof(strings[0]); k++)

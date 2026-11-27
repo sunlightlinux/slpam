@@ -37,6 +37,22 @@ static int conv(int n, const struct pam_message **msg, struct pam_response **res
         return *resp != NULL ? PAM_SUCCESS : PAM_BUF_ERR;
 }
 
+/* The capability lines of /proc/self/status, as the session would inherit them. */
+static void report_caps(void)
+{
+        FILE *f = fopen("/proc/self/status", "r");
+        char line[256];
+
+        if (f == NULL)
+                return;
+        while (fgets(line, sizeof(line), f) != NULL)
+                if (strncmp(line, "Cap", 3) == 0) {
+                        line[strcspn(line, "\n")] = '\0';
+                        fprintf(report, "cap %s\n", line);
+                }
+        fclose(f);
+}
+
 static int open_fds(void)
 {
         DIR *d = opendir("/proc/self/fd");
@@ -85,6 +101,7 @@ static int one_login(const struct args *a, int verbose)
                 char **env = pam_getenvlist(h);
 
                 fprintf(report, "open %d\n", r);
+                report_caps();
                 for (char **p = env; p != NULL && *p != NULL; p++) {
                         fprintf(report, "env %s\n", *p);
                         free(*p);

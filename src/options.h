@@ -4,6 +4,7 @@
 #define SLPAM_OPTIONS_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
 /*
  * The module's arguments, as they appear on its line in /etc/pam.d. No
@@ -21,6 +22,9 @@ struct slpam_options {
         const char *area;
         const char *inhibit;
         const char *inhibit_why;
+        /* SLPAM_CAPS_UNSET (caps.h) when not given. */
+        uint64_t capability_bounding_set;
+        uint64_t capability_ambient_set;
 };
 
 /*
@@ -30,13 +34,16 @@ struct slpam_options {
 typedef void (*slpam_options_warn_fn)(void *userdata, const char *arg, const char *why);
 
 /*
- * Fills o from argv. Nothing here fails: an argument that cannot be used
- * is reported to warn (which may be NULL) and ignored, so a pam.d line
- * written for a newer module does not lock anybody out. Later arguments
- * win over earlier ones.
+ * Fills o from argv, starting from the defaults (everything unset). Nothing
+ * here fails: an argument that cannot be used is reported to warn (which
+ * may be NULL) and ignored, so a pam.d line written for a newer module
+ * does not lock anybody out. Later arguments win over earlier ones; the
+ * two capability options build on what earlier ones left, as in
+ * pam_systemd. all_caps is every capability the kernel knows
+ * (slpam_caps_all()), what a '~' list starts from.
  */
 void slpam_options_parse(struct slpam_options *o, int argc, const char *const *argv,
-                         slpam_options_warn_fn warn, void *userdata);
+                         uint64_t all_caps, slpam_options_warn_fn warn, void *userdata);
 
 /*
  * yes/no in the spellings pam_systemd and pam_elogind take — 1, yes, y,

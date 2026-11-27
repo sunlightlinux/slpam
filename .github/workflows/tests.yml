@@ -138,6 +138,13 @@ jobs:
       - name: End-to-end tests
         run: make e2e
 
+      # The capability cases change the bounding and ambient sets, which
+      # only root may do; as the runner's user they are skipped, and the
+      # case that a refusal does not fail the login runs instead. Both
+      # halves are worth running.
+      - name: End-to-end tests as root
+        run: sudo make e2e
+
   # Void, where Sunlight's packaging comes from, ships a musl flavour, and
   # musl is where a GNU extension used without noticing stops compiling.
   # The first run of this job found one: renameat2() has no wrapper in

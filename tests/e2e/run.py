@@ -101,7 +101,7 @@ class Login:
         self.terminal = terminal      # bytes the terminal received, if there was one
         self.seconds = seconds
         self.opened = self.closed = None
-        self.env, self.conv, self.fds, self.heap = {}, [], None, {}
+        self.env, self.conv, self.fds, self.heap, self.caps = {}, [], None, {}, {}
         for line in report.splitlines():
             word, _, rest = line.partition(" ")
             if word == "open":
@@ -111,6 +111,9 @@ class Login:
             elif word == "env":
                 key, _, value = rest.partition("=")
                 self.env[key] = value
+            elif word == "cap":
+                key, _, value = rest.partition(":")
+                self.caps[key] = int(value.strip(), 16)
             elif word == "conv":
                 self.conv.append(rest)
             elif word == "fds":
@@ -500,6 +503,64 @@ class Terminal(Case):
         # sshd's case. The login must simply work.
         r = self.login()
         self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+
+
+CAP_NAMES = {0: "CAP_CHOWN", 5: "CAP_KILL", 6: "CAP_SETGID", 7: "CAP_SETUID",
+             10: "CAP_NET_BIND_SERVICE", 13: "CAP_NET_RAW", 16: "CAP_SYS_MODULE",
+             18: "CAP_SYS_CHROOT", 21: "CAP_SYS_ADMIN", 27: "CAP_MKNOD",
+             29: "CAP_AUDIT_WRITE", 35: "CAP_WAKE_ALARM", 36: "CAP_BLOCK_SUSPEND"}
+
+
+class Capabilities(Case):
+    def bounded(self, need):
+        """Capabilities the login starts with in its bounding set, by bit.
+
+        Taken from a login with no options rather than assumed: a container
+        runtime hands out a much smaller set than a machine boots with.
+        """
+        if os.geteuid() != 0:
+            self.skipTest("changing capability sets needs root")
+        bnd = self.login().caps["CapBnd"]
+        have = [b for b in sorted(CAP_NAMES) if bnd >> b & 1]
+        if len(have) < need:
+            self.skipTest("fewer than %d known capabilities to work with" % need)
+        return bnd, have
+
+    def test_none_given_changes_nothing(self):
+        before = self.login().caps
+        self.assertTrue(before, "pamapp reported no capability sets")
+        r = self.login(options="debug")
+        self.assertEqual(r.caps, before)
+
+    def test_bounding_and_ambient_as_root(self):
+        bnd, have = self.bounded(2)
+        drop, keep = have[0], have[1]
+        r = self.login(options="default-capability-bounding-set=~%s "
+                               "default-capability-ambient-set=%s,%s"
+                               % (CAP_NAMES[drop], CAP_NAMES[keep], CAP_NAMES[drop]))
+        self.assertEqual((r.status, r.opened, r.closed), (0, PAM_SUCCESS, PAM_SUCCESS))
+        self.assertEqual(r.caps["CapBnd"], bnd & ~(1 << drop))
+        # Ambient is limited to the bounding set, and needs inheritable.
+        self.assertEqual(r.caps["CapAmb"], 1 << keep)
+        self.assertTrue(r.caps["CapInh"] >> keep & 1)
+        self.assertFalse(r.caps["CapInh"] >> drop & 1)
+        # The process's own sets are left alone.
+        self.assertTrue(r.caps["CapEff"] >> drop & 1)
+
+    def test_a_bounding_set_given_as_a_list_keeps_only_that(self):
+        bnd, have = self.bounded(2)
+        r = self.login(options="default-capability-bounding-set=%s,%d"
+                               % (CAP_NAMES[have[0]], have[1]))
+        self.assertEqual(r.caps["CapBnd"], (1 << have[0]) | (1 << have[1]))
+
+    def test_a_failure_does_not_fail_the_login(self):
+        # Without root the kernel refuses both; the login goes on.
+        if os.geteuid() == 0:
+            self.skipTest("as root the kernel does not refuse")
+        r = self.login(options="default-capability-bounding-set=~CAP_SYS_MODULE "
+                               "default-capability-ambient-set=CAP_WAKE_ALARM")
+        self.assertEqual((r.status, r.opened, r.closed), (0, PAM_SUCCESS, PAM_SUCCESS))
+        self.assertEqual(r.caps["CapAmb"], 0)
 
 
 class Credentials(Case):

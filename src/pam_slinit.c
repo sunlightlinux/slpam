@@ -30,6 +30,7 @@
 #include <security/pam_modutil.h>
 
 #include "area.h"
+#include "caps.h"
 #include "context.h"
 #include "display.h"
 #include "environment.h"
@@ -45,7 +46,55 @@ static void warn_option(void *userdata, const char *arg, const char *why)
 
 static void parse_args(pam_handle_t *handle, int argc, const char **argv, struct slpam_options *o)
 {
-        slpam_options_parse(o, argc, argv, warn_option, handle);
+        uint64_t all = 0;
+
+        /* /proc is read only for a line that has a capability list on it. */
+        for (int i = 0; i < argc; i++)
+                if (argv[i] != NULL && strncmp(argv[i], "default-capability-", 19) == 0) {
+                        all = slpam_caps_all();
+                        break;
+                }
+        slpam_options_parse(o, argc, argv, all, warn_option, handle);
+}
+
+/*
+ * default-capability-ambient-set= and default-capability-bounding-set=,
+ * applied to the login process so that the session inherits them, in the
+ * order pam_systemd applies them. A failure is logged and the login goes
+ * on, as there.
+ *
+ * Unlike pam_systemd there is no default: pam_systemd gives a regular
+ * user on a seat CAP_WAKE_ALARM in the ambient set, which only survives
+ * into the session where the service manager keeps capabilities across
+ * the switch to the user (systemd's user@.service does; login, sshd and
+ * a display manager's worker do not), and which replaces whatever pam_cap
+ * put in the inheritable set. Sunlight has no user@.service, so the
+ * default would be a no-op at best.
+ */
+static void apply_capabilities(pam_handle_t *handle, const struct slpam_options *o)
+{
+        uint64_t ambient = o->capability_ambient_set, bounding = o->capability_bounding_set;
+        int e;
+
+        if (ambient != SLPAM_CAPS_UNSET && ambient != 0) {
+                ambient &= bounding;
+                e = slpam_caps_apply_ambient(ambient);
+                if (e < 0)
+                        pam_syslog(handle, LOG_ERR, "cannot set the ambient capabilities, ignoring: %s",
+                                   strerror(-e));
+                else if (o->debug)
+                        pam_syslog(handle, LOG_DEBUG, "ambient capabilities set to %#llx",
+                                   (unsigned long long) ambient);
+        }
+        if (bounding != SLPAM_CAPS_UNSET && (bounding & slpam_caps_all()) != slpam_caps_all()) {
+                e = slpam_caps_drop_bounding(bounding);
+                if (e < 0)
+                        pam_syslog(handle, LOG_ERR, "cannot set the bounding capabilities, ignoring: %s",
+                                   strerror(-e));
+                else if (o->debug)
+                        pam_syslog(handle, LOG_DEBUG, "bounding capabilities limited to %#llx",
+                                   (unsigned long long) bounding);
+        }
 }
 
 /*
@@ -309,6 +358,8 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
                 r = slpam_import_shell_credentials(handle, &o);
         if (r == PAM_SUCCESS)
                 r = slpam_setup_environment(handle, &o, pw, runtime, area);
+        if (r == PAM_SUCCESS)
+                apply_capabilities(handle, &o);
         if (r == PAM_SUCCESS && on_tty)
                 slpam_marker_open(handle, &o, pw, session_id);
 out:
