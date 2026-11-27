@@ -40,6 +40,7 @@
 #include "../src/options.h"
 
 #define MAX_DEPTH 16       /* include nesting, as Linux-PAM's own limit is about */
+#define MAX_LINES 100000    /* lines read for one stack, includes and all */
 #define MAX_TOKENS 256      /* words on one line; more is reported, not dropped silently */
 
 enum level { NOTE, WARNING, ERROR };
@@ -55,6 +56,8 @@ struct finding {
         char *services; /* the services it was reached from, comma-separated */
 };
 
+static unsigned budget;   /* lines left for the stack being loaded */
+static bool budget_spent; /* and whether they ran out, reported once */
 static struct finding *findings;
 static size_t n_findings, cap_findings;
 static const char *root = "/";
@@ -467,6 +470,13 @@ static void load(const char *name, const char *type, const char *service, int de
                 report(from, from_line, service, ERROR, "includes nest deeper than %d: a loop?", MAX_DEPTH);
                 return;
         }
+        /* Nesting is bounded above; a file that includes itself many times is bounded here. */
+        if (depth == 0) {
+                budget = MAX_LINES;
+                budget_spent = false;
+        }
+        if (budget_spent)
+                return;
         path = service_path(name);
         if (path == NULL) {
                 if (from != NULL)
@@ -486,9 +496,27 @@ static void load(const char *name, const char *type, const char *service, int de
                 int n;
 
                 lineno++;
+                if (budget == 0) {
+                        if (!budget_spent)
+                                report(path, lineno, service, ERROR,
+                                       "includes expand past %d lines: a loop?", MAX_LINES);
+                        budget_spent = true;
+                        break;
+                }
+                budget--;
                 buf[strcspn(buf, "\n")] = '\0';
-                /* A trailing backslash continues the line. */
+                /*
+                 * As libpam reads a line: the comment goes first, from each
+                 * physical line, so a backslash inside a comment continues
+                 * nothing; then trailing blanks; then a trailing backslash
+                 * joins the next line.
+                 */
+                hash = strchr(buf, '#');
+                if (hash != NULL)
+                        *hash = '\0';
                 len = strlen(buf);
+                while (len > 0 && (buf[len - 1] == ' ' || buf[len - 1] == '\t'))
+                        buf[--len] = '\0';
                 if (logical == NULL || *logical == '\0')
                         start = lineno;
                 if (logical == NULL || lcap < strlen(logical) + len + 2) {
@@ -510,9 +538,6 @@ static void load(const char *name, const char *type, const char *service, int de
                         continue;
                 }
                 strcat(logical, buf);
-                hash = strchr(logical, '#');
-                if (hash != NULL)
-                        *hash = '\0';
                 n = tokenize(logical, tok, MAX_TOKENS, &more);
                 if (more)
                         report(path, start, service, WARNING,
@@ -535,7 +560,8 @@ static void load(const char *name, const char *type, const char *service, int de
                         logical[0] = '\0';
                         continue;
                 }
-                if (strcmp(tok[1], "include") == 0 || strcmp(tok[1], "substack") == 0)
+                /* libpam takes these in any case. */
+                if (strcasecmp(tok[1], "include") == 0 || strcasecmp(tok[1], "substack") == 0)
                         load(tok[2], type, service, depth + 1, out, path, start);
                 /* "-session optional pam_systemd.so" on a system without it: a no-op. */
                 else if (!dash || module_installed(tok[2]) != 0)
@@ -728,15 +754,30 @@ static void sshd_line(const char *path, int lineno, char *line, int depth)
                         tok[i]++;
                 }
         }
-        /* "Keyword=value" is allowed too. */
+        /*
+         * sshd takes the keyword and its value separated by blanks and at
+         * most one '=' ("Key=v", "Key = v", "Key =v", "Key= v"): bring all
+         * of them to "Key v".
+         */
         if (strchr(tok[0], '=') != NULL) {
                 char *eq = strchr(tok[0], '=');
 
                 *eq = '\0';
-                memmove(&tok[2], &tok[1], (size_t) (n - 1) * sizeof(tok[0]));
-                tok[1] = eq + 1;
-                n++;
+                if (eq[1] != '\0') {
+                        memmove(&tok[2], &tok[1], (size_t) (n - 1) * sizeof(tok[0]));
+                        tok[1] = eq + 1;
+                        n++;
+                }
+        } else if (n >= 2 && tok[1][0] == '=') {
+                if (tok[1][1] != '\0')
+                        tok[1]++;
+                else {
+                        memmove(&tok[1], &tok[2], (size_t) (n - 2) * sizeof(tok[0]));
+                        n--;
+                }
         }
+        if (n < 2)
+                return;
         if (strcasecmp(tok[0], "Include") == 0) {
                 for (int i = 1; i < n; i++) {
                         char *pattern;

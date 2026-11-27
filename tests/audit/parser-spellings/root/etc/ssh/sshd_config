@@ -1,0 +1,3 @@
+PermitUserEnvironment = yes
+AcceptEnv =XDG_VTNR
+AcceptEnv= XDG_SEAT

@@ -1,0 +1,2 @@
+session Substack evil
+session optional pam_slinit.so

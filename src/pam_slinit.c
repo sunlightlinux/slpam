@@ -350,7 +350,7 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
         const char *user = NULL, *inhibit, *inhibit_why, *extra;
         const struct passwd *pw;
         char *area = NULL, *runtime = NULL, *session_id = NULL;
-        bool on_tty;
+        bool on_tty, environment_set = false;
         int r;
 
         parse_args(handle, argc, argv, &o);
@@ -450,8 +450,10 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
                 r = slpam_put(handle, "XDG_SESSION_EXTRA_DEVICE_ACCESS", extra);
         if (r == PAM_SUCCESS)
                 r = slpam_import_shell_credentials(handle, &o);
-        if (r == PAM_SUCCESS)
+        if (r == PAM_SUCCESS) {
+                environment_set = true;
                 r = slpam_setup_environment(handle, flags, &o, pw, runtime, area);
+        }
         if (r == PAM_SUCCESS)
                 apply_capabilities(handle, &o);
         if (r == PAM_SUCCESS && on_tty)
@@ -472,9 +474,15 @@ out:
                  * and desktop stay too: they describe what was asked for,
                  * and a display manager sets them before the module runs.
                  */
-                if (pam_get_data(handle, SLPAM_DATA_SESSION_ID, &created) == PAM_SUCCESS && created != NULL)
+                if (pam_get_data(handle, SLPAM_DATA_SESSION_ID, &created) == PAM_SUCCESS && created != NULL) {
                         for (size_t i = 0; i < SLPAM_ELEMENTSOF(of_the_session); i++)
                                 (void) slpam_put(handle, of_the_session[i], NULL);
+                        /* An area this login chose: back to the home it would otherwise have. */
+                        if (area != NULL && environment_set) {
+                                (void) slpam_put(handle, "XDG_AREA", NULL);
+                                (void) slpam_put(handle, "HOME", pw->pw_dir);
+                        }
+                }
                 (void) release_created(handle, &o);
                 close_session_fifo(handle);
                 (void) pam_set_data(handle, SLPAM_DATA_INHIBIT_FD, NULL, NULL);

@@ -1,0 +1,4 @@
+/etc/pam.d/svc:1: error: includes expand past 100000 lines: a loop? [svc]
+/etc/pam.d/svc:1: error: includes nest deeper than 16: a loop? [svc]
+/etc/pam.d/svc:2: error: includes nest deeper than 16: a loop? [svc]
+/etc/pam.d/svc:3: error: includes nest deeper than 16: a loop? [svc]

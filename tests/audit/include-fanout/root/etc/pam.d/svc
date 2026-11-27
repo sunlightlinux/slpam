@@ -1,0 +1,4 @@
+session include svc
+session include svc
+session include svc
+session optional pam_slinit.so

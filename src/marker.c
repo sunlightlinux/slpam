@@ -169,4 +169,7 @@ void slpam_marker_close(pam_handle_t *handle, const struct slpam_options *o)
                 }
         }
         close(fd);
+        /* One end per start: a second close (or a second module line) writes nothing. */
+        (void) pam_set_data(handle, SLPAM_DATA_OSC_FD, NULL, NULL);
+        (void) pam_set_data(handle, SLPAM_DATA_OSC_ID, NULL, NULL);
 }

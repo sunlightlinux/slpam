@@ -140,12 +140,13 @@ class Case(unittest.TestCase):
         os.makedirs(os.path.join(self.dir, "pam.d"))
 
     def login(self, mode="ok", options="", tty="tty3", pamenv=(), environ=None, args=(),
-              fake_home=False, on_pty=False, data=(), stop_bus=False):
+              fake_home=False, on_pty=False, data=(), stop_bus=False, repeat=1):
         with open(os.path.join(self.dir, "pam.d", "svc"), "w") as f:
             if data:
                 # What a module earlier in the stack leaves for this one.
                 f.write("session required %s %s\n" % (os.path.join(BUILD, "setdata.so"), " ".join(data)))
-            f.write("session required %s %s\n" % (BUS.module, options))
+            for _ in range(repeat):
+                f.write("session required %s %s\n" % (BUS.module, options))
         log = os.path.join(self.dir, "calls")
         report = os.path.join(self.dir, "report")
         for path in (log, report):
@@ -513,6 +514,9 @@ class Areas(Case):
         before, opened, _ = r.fds
         self.assertEqual(opened, before, "the inhibitor lock outlived the failed login")
         self.assertFalse(os.path.exists("/nonexistent"))
+        # Nor an area home from a session that no longer exists.
+        self.assertNotIn("XDG_AREA", r.env)
+        self.assertEqual(r.env.get("HOME"), self.home)
 
 
 class NotTrusted(Case):
@@ -631,6 +635,13 @@ class Terminal(Case):
         self.assertEqual(fields[b"targetuser"], USER.encode())
         self.assertEqual(fields[b"type"], b"session")
         self.assertEqual(fields[b"comm"], b"pamapp")
+
+    def test_one_end_marker_however_often_close_runs(self):
+        # The module named twice in a stack (slpam-audit warns about it)
+        # runs close twice: the terminal gets one start and one end.
+        r = self.login(on_pty=True, repeat=2)
+        self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+        self.assertEqual([m[0] for m in OSC.findall(r.terminal)], [b"start", b"end"])
 
     def test_no_markers_for_a_dumb_terminal(self):
         r = self.login(on_pty=True, environ={"TERM": "dumb"})
