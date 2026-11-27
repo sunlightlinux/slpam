@@ -34,7 +34,7 @@ slpam-audit
 ```
 
 On a stock Void stack it prints one note — the line that registers
-sessions today — and nothing else:
+sessions today — and the summary, nothing else:
 
 ```
 /etc/pam.d/system-login:18: note: pam_elogind.so registers this service's sessions; pam_slinit.so replaces it [login, sshd, system-local-login, system-login, system-remote-login]
@@ -77,6 +77,11 @@ and follow the change there:
 ```sh
 grep -rl pam_elogind /etc/pam.d
 ```
+
+`gdm-launch-environment` names the module twice, upstream; change both,
+or drop the second. With both changed, `slpam-audit` warns that the
+module appears a second time in one stack: harmless (the second finds
+the session open and does nothing), and the one warning to expect.
 
 `examples/pam.d/` in this repository has a migrated `system-login` and a
 greeter stack to compare against.

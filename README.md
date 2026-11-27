@@ -413,5 +413,8 @@ musl.
 
 ## Status
 
-Opens and releases sessions. Not yet in any `/etc/pam.d` file on Sunlight,
-and elogind is still installed: `TODO.md` lists what remains.
+Opens and releases sessions. Sunlight's pam-base 0.4 names it in
+`system-login`, so console and ssh logins on Sunlight go through it; a
+display manager's greeter stack may still name `pam_elogind.so` (on
+sl-demo1, `sddm-greeter`), and the elogind package is still installed:
+`TODO.md` lists what remains.

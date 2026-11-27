@@ -37,10 +37,11 @@ and sshd (`make integration`). Still not covered anywhere: a display
 manager, a console login on a real VT, and the X display path against a
 server that is in fact on a VT.
 
-Before the module goes into `system-login`: run `slpam-audit` on a
-Sunlight install (or `--root` on an installer's target). On Void's stock
-`/etc/pam.d` and `sshd_config` (tests/audit/void-unmigrated) it finds
-nothing that would make the module unsafe.
+The module is in pam-base 0.4's `system-login`. `slpam-audit` on
+sl-demo1 (November 2026) found no error or warning; what is left there is
+`sddm-greeter` still naming `pam_elogind.so`, and pam-base's
+`pam_dumb_runtime_dir.so` line after the module, which undoes an area's
+runtime directory where that module is installed (slpkgs work, both).
 
 ## 6. Distro side — a separate piece of work
 

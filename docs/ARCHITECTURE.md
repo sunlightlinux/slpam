@@ -10,7 +10,7 @@ the larger decisions (C, libdbus-1, the session lifetime) are in
 | File | Owns | Depends on |
 |---|---|---|
 | `src/pam_slinit.c` | The two entry points and the *order* of a login: what is done, in what sequence, and what is undone when a step fails. Nothing else. | everything below |
-| `src/options.c` | The module's arguments, parsed into `struct slpam_options`. | libc only |
+| `src/options.c` | The module's arguments, parsed into `struct slpam_options`. | libc, `caps.c` |
 | `src/context.c` | What a session is registered as: the rules `pam_systemd` applies to PAM items before `CreateSession` (cron, ssh, X displays in `PAM_TTY`, defaults for type and class). | libc only |
 | `src/login1.c` | The D-Bus client: the bus connection, `CreateSession[WithPIDFD]`, `ReleaseSession`, `Inhibit`. | libdbus-1, PAM (for logging) |
 | `src/display.c` | Which VT an X display is on, asked of the X server's socket. | libc only |
@@ -65,8 +65,9 @@ that start `slinit.` so that a stack loading both this module and
 |---|---|---|
 | `slinit.session-id` | The id of a session *this handle created* (never an existing one) | `release_created()`, at close or on a failed open |
 | `slinit.inhibit-fd` | The inhibitor lock | Replacing the entry closes it |
-| `slinit.osc-context-fd` | An `O_PATH` fd of the terminal the start marker went to | PAM, at `pam_end` |
-| `slinit.osc-context-id` | The 128-bit id that marker carried | PAM, at `pam_end` |
+| `slinit.osc-context-fd` | An `O_PATH` fd of the terminal the start marker went to | `slpam_marker_close()`, or PAM at `pam_end` |
+| `slinit.osc-context-id` | The 128-bit id that marker carried | `slpam_marker_close()`, or PAM at `pam_end` |
+| `slinit.session-fd` | An old logind's session FIFO (elogind, logind before v258), kept because closing it ends the session | `close_session_fifo()`, after the release at close or on a failed open; never at `pam_end` |
 
 Nothing is kept in a static variable: the module may serve several
 handles in one process (a display manager does), and is linked `-z

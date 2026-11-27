@@ -23,7 +23,8 @@ or `logread`, depending on the syslog daemon).
 
 ## What each message means
 
-Errors make `pam_open_session` fail. With `optional` on the module's line
+Most errors make `pam_open_session` fail (the table says where one does
+not). With `optional` on the module's line
 the login goes on without a session; with `required` it is refused.
 
 | Message | Level | Means | Do |
@@ -36,6 +37,9 @@ the login goes on without a session; with `required` it is refused.
 | `not creating a session: …` | notice | `SessionBusy`: the caller already sits in a session (`su`, `sudo`), or the VT is taken by another session. The login goes on, unregistered. | Nothing, for `su`/`sudo`. On a console: who holds that VT? List the sessions (below). |
 | `cannot parse the CreateSession reply: …` | err | The daemon answered with a different signature. | slinit-logind and the module disagree on the interface: report it. |
 | `CreateSession with resource limits failed (…), registering the session without them` | warning | The daemon refused the session's `systemd.*` limits — elogind refuses all of them. The session is opened without. | Remove the limits, or run slinit-logind. |
+| `cannot keep the session FIFO, an old logind will end the session now: …` | warning | An old logind (elogind) handed out a session FIFO and it could not be duplicated: that logind ends the session as soon as the module lets go. | Out of file descriptors, in practice. |
+| `cannot keep the session FIFO: …` | err | The FIFO could not be stored in the handle; the login fails and the session is released. | Out of memory, in practice. |
+| `out of memory building CreateSession` / `… reading the CreateSession reply` / `… registering on the system bus` | err | What it says; the login fails, and a session that was created is released. | — |
 | `ReleaseSession … failed: …` | err | Logout could not release the session; it ends when its leader exits instead. | Usually slinit-logind restarted during the session. |
 | `no user name` / `no such user: …` | err | PAM has no user, or the password database has no such user. | The application's or NSS's problem, not the module's. |
 | `cannot set …: …` | err | libpam refused an environment variable. | Out of memory, in practice. |
@@ -64,7 +68,12 @@ dbus-send --system --print-reply --dest=org.freedesktop.login1 \
 
 ## With `debug`
 
-The debug lines tell the story of one login in order:
+Besides what the table lists, `debug` adds lines at `LOG_DEBUG` for each
+step that happened: the session class being `none`, each resource-limit
+property sent, the inhibitor lock taken, the capability sets applied,
+the area chosen, a credential ignored, and what happened to the
+terminal's session-end marker. The main ones tell the story of one login
+in order:
 
 ```
 CreateSession uid=1000 service=login type=tty class=user desktop= seat= vtnr=0 tty=tty2 …
