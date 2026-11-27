@@ -1,3 +1,3 @@
-/etc/ssh/sshd_config:7: error: AcceptEnv XDG_SEAT lets a client send XDG_SEAT
+/etc/ssh/sshd_config:6: error: AcceptEnv XDG_SEAT lets a client send XDG_SEAT
 /etc/ssh/sshd_config.d/10-wide.conf:1: error: AcceptEnv * lets a client send XDG_SESSION_CLASS and others
 /etc/ssh/sshd_config.d/20-env.conf:1: error: PermitUserEnvironment XDG_VTNR,LANG lets ~/.ssh/environment set XDG_* variables

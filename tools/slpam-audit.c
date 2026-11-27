@@ -22,7 +22,6 @@
 
 #include <dirent.h>
 #include <errno.h>
-#include <fnmatch.h>
 #include <getopt.h>
 #include <glob.h>
 #include <stdarg.h>
@@ -39,6 +38,7 @@
 
 #include "../src/options.h"
 #include "pamconf.h"
+#include "sshconf.h"
 
 #define MAX_DEPTH 16       /* include nesting, as Linux-PAM's own limit is about */
 #define MAX_LINES 100000    /* lines read for one stack, includes and all */
@@ -315,41 +315,6 @@ static char *service_path(const char *name)
                         break;
         }
         return NULL;
-}
-
-/*
- * Splits a logical line into tokens. A token that starts with '[' runs to
- * the matching ']', spaces and all, as Linux-PAM reads a control or an
- * argument in brackets; "\]" inside one is a literal ']'.
- */
-static int tokenize(char *s, char **tok, int max, bool *more)
-{
-        int n = 0;
-
-        *more = false;
-        for (;;) {
-                s += strspn(s, " \t");
-                if (*s == '\0')
-                        break;
-                if (n == max) {
-                        *more = true;
-                        break;
-                }
-                tok[n++] = s;
-                if (*s == '[') {
-                        char *p = s + 1;
-
-                        while (*p != '\0' && !(*p == ']' && p[-1] != '\\'))
-                                p++;
-                        if (*p == ']')
-                                p++;
-                        s = p;
-                } else
-                        s += strcspn(s, " \t");
-                if (*s != '\0')
-                        *s++ = '\0';
-        }
-        return n;
 }
 
 static const char *basename_of(const char *path)
@@ -710,60 +675,61 @@ static const char *const guarded[] = {
 
 static void sshd_file(const char *path, int depth);
 
+/* PermitUserEnvironment: sshd keeps the first value it reads (servconf.c). */
+static bool pue_seen;
+
+/*
+ * One line, as process_server_config_line_depth() takes it: trailing
+ * whitespace and form feeds go, the keyword comes from strdelim(), the
+ * arguments from argv_split() with '#' starting a comment only at the
+ * start of a word. Keywords in any case. Match blocks are treated as if
+ * they always applied (the manual says so).
+ */
 static void sshd_line(const char *path, int lineno, char *line, int depth)
 {
-        char *tok[MAX_TOKENS];
-        bool more;
-        int n;
+        char *str, *keyword, **av = NULL;
+        size_t len = strlen(line);
+        int ac = 0;
 
-        n = tokenize(line, tok, MAX_TOKENS - 1, &more);
-        if (more)
-                report(path, lineno, NULL, WARNING,
-                       "more than %d words on one line; the rest was not checked", MAX_TOKENS - 1);
-        if (n == 0)
+        if (len == 0)
                 return;
-        /* A quoted argument: the quotes are not part of the pattern. */
-        for (int i = 0; i < n; i++) {
-                size_t len = strlen(tok[i]);
-
-                if (len >= 2 && tok[i][0] == '"' && tok[i][len - 1] == '"') {
-                        tok[i][len - 1] = '\0';
-                        tok[i]++;
-                }
+        for (len--; len > 0; len--) {
+                if (strchr(SSHCONF_WHITESPACE "\f", line[len]) == NULL)
+                        break;
+                line[len] = '\0';
         }
-        /*
-         * sshd takes the keyword and its value separated by blanks and at
-         * most one '=' ("Key=v", "Key = v", "Key =v", "Key= v"): bring all
-         * of them to "Key v".
-         */
-        if (strchr(tok[0], '=') != NULL) {
-                char *eq = strchr(tok[0], '=');
-
-                *eq = '\0';
-                if (eq[1] != '\0') {
-                        memmove(&tok[2], &tok[1], (size_t) (n - 1) * sizeof(tok[0]));
-                        tok[1] = eq + 1;
-                        n++;
-                }
-        } else if (n >= 2 && tok[1][0] == '=') {
-                if (tok[1][1] != '\0')
-                        tok[1]++;
-                else {
-                        memmove(&tok[1], &tok[2], (size_t) (n - 2) * sizeof(tok[0]));
-                        n--;
-                }
-        }
-        if (n < 2)
+        str = line;
+        if ((keyword = sshconf_strdelim(&str)) == NULL)
                 return;
-        if (strcasecmp(tok[0], "Include") == 0) {
-                for (int i = 1; i < n; i++) {
+        if (*keyword == '\0')
+                keyword = sshconf_strdelim(&str);
+        if (keyword == NULL || *keyword == '\0' || *keyword == '#')
+                return;
+        if (str == NULL || *str == '\0')
+                return;         /* sshd: no argument after keyword, a fatal error */
+        if (sshconf_argv_split(str, &ac, &av, 1) != 0) {
+                report(path, lineno, NULL, WARNING, "unmatched quote: sshd refuses to start with this file");
+                return;
+        }
+
+        if (strcasecmp(keyword, "Include") == 0) {
+                for (int i = 0; i < ac; i++) {
                         char *pattern;
                         glob_t g;
 
+                        if (av[i][0] == '\0')
+                                continue;
+                        if (av[i][0] == '~') {
+                                report(path, lineno, NULL, WARNING,
+                                       "Include %s is resolved against sshd's working directory; not followed",
+                                       av[i]);
+                                continue;
+                        }
+                        /* Relative to SSHDIR, as sshd does, under the root. */
                         if (asprintf(&pattern, "%s%s%s", strcmp(root, "/") == 0 ? "" : root,
-                                     tok[i][0] == '/' ? "" : "/etc/ssh/", tok[i]) < 0) {
+                                     av[i][0] == '/' ? "" : "/etc/ssh/", av[i]) < 0) {
                                 oom = true;
-                                return;
+                                break;
                         }
                         if (glob(pattern, 0, NULL, &g) == 0) {
                                 for (size_t k = 0; k < g.gl_pathc; k++)
@@ -772,37 +738,46 @@ static void sshd_line(const char *path, int lineno, char *line, int depth)
                         }
                         free(pattern);
                 }
-        } else if (strcasecmp(tok[0], "AcceptEnv") == 0) {
-                for (int i = 1; i < n; i++)
+        } else if (strcasecmp(keyword, "AcceptEnv") == 0) {
+                /* session.c: each name the client sends, against each pattern with match_pattern(). */
+                for (int i = 0; i < ac; i++)
                         for (size_t k = 0; k < sizeof(guarded) / sizeof(guarded[0]); k++)
-                                if (fnmatch(tok[i], guarded[k], 0) == 0) {
-                                        report(path, lineno, NULL, ERROR,
-                                               "AcceptEnv %s lets a client send %s%s", tok[i], guarded[k],
-                                               strcmp(tok[i], guarded[k]) == 0 ? "" : " and others");
+                                if (av[i][0] != '\0' && strchr(av[i], '=') == NULL &&
+                                    sshconf_match_pattern(guarded[k], av[i])) {
+                                        report(path, lineno, NULL, ERROR, "AcceptEnv %s lets a client send %s%s",
+                                               av[i], guarded[k],
+                                               strcmp(av[i], guarded[k]) == 0 ? "" : " and others");
                                         break;
                                 }
-        } else if (strcasecmp(tok[0], "PermitUserEnvironment") == 0 && n >= 2 &&
-                   strcasecmp(tok[1], "no") != 0) {
-                bool any = strcasecmp(tok[1], "yes") == 0;
-                char *list = xstrdup(tok[1]), *save = NULL;
+        } else if (strcasecmp(keyword, "PermitUserEnvironment") == 0 && ac >= 1 && !pue_seen) {
+                /*
+                 * The first value sshd reads is the one it keeps. "yes" and
+                 * "no" compared exactly; anything else is an allowlist that
+                 * session.c checks with match_pattern_list().
+                 */
+                bool any = strcmp(av[0], "yes") == 0;
 
-                /* Otherwise a comma-separated list of patterns (OpenSSH 7.8). */
-                for (char *pat = strtok_r(list, ",", &save); !any && pat != NULL;
-                     pat = strtok_r(NULL, ",", &save))
+                pue_seen = true;
+                if (!any && strcmp(av[0], "no") != 0)
                         for (size_t k = 0; !any && k < sizeof(guarded) / sizeof(guarded[0]); k++)
-                                any = fnmatch(pat, guarded[k], 0) == 0;
-                free(list);
+                                any = sshconf_match_pattern_list(guarded[k], av[0], 0) == 1;
                 if (any)
                         report(path, lineno, NULL, ERROR,
                                "PermitUserEnvironment %s lets ~/.ssh/environment set XDG_* variables",
-                               tok[1]);
+                               av[0]);
         }
+        sshconf_argv_free(av, ac);
 }
 
+/*
+ * A file as load_server_config() reads it — each line with leading
+ * " \t\r" removed and cut at its first NUL (which drops its newline, so
+ * the next line joins it) — then split at newlines.
+ */
 static void sshd_file(const char *path, int depth)
 {
-        char *buf = NULL;
-        size_t cap = 0;
+        char *buf = NULL, *all = NULL, *cursor, *line;
+        size_t cap = 0, used = 0, room = 0;
         int lineno = 0;
         FILE *f;
 
@@ -812,17 +787,34 @@ static void sshd_file(const char *path, int depth)
         if (f == NULL)
                 return;
         while (getline(&buf, &cap, f) >= 0) {
-                char *hash;
+                char *cp = buf + strspn(buf, " \t\r");
+                size_t n = strlen(cp);
 
-                lineno++;
-                buf[strcspn(buf, "\r\n")] = '\0';
-                hash = strchr(buf, '#');
-                if (hash != NULL)
-                        *hash = '\0';
-                sshd_line(path, lineno, buf, depth);
+                if (used + n + 1 > room) {
+                        size_t want = (used + n + 1) * 2;
+                        char *grown = realloc(all, want);
+
+                        if (grown == NULL) {
+                                oom = true;
+                                break;
+                        }
+                        all = grown;
+                        room = want;
+                }
+                if (all == NULL)        /* not reachable: the first line grows it; for the analyser */
+                        break;
+                memcpy(all + used, cp, n);
+                used += n;
         }
         free(buf);
         fclose(f);
+        if (all == NULL)
+                return;
+        all[used] = '\0';
+        cursor = all;
+        while ((line = strsep(&cursor, "\n")) != NULL)
+                sshd_line(path, ++lineno, line, depth);
+        free(all);
 }
 
 /* --- main ---------------------------------------------------------------- */

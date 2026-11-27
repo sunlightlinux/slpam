@@ -27,7 +27,9 @@ as ignored is exactly one the module ignores; it links nothing that talks
 to PAM or the bus. How it reads `/etc/pam.d` is `tools/pamconf.c`, two
 functions ported from Linux-PAM 1.5.3 under Linux-PAM's licence (see
 `NOTICE`), because every imitation of that parser was wrong somewhere a
-differential test could find.
+differential test could find. `sshd_config` is read by
+`tools/sshconf.c`, four functions ported from OpenSSH 9.6p1 for the same
+reason. `tests/audit-differential` checks both against the real readers.
 
 ## The line between them
 

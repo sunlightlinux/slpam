@@ -175,6 +175,21 @@ is a continuation that fills it, where libpam 1.5.3 as distributions
 build it gives up on the file.
 That is the libpam Void and Sunlight ship; Linux-PAM 1.7 reads long lines
 whole, so on a system with 1.7 those two findings may not apply.
+.Pp
+.Pa sshd_config
+is read the way OpenSSH 9.6 reads it, also ported: keywords in any case
+with one optional
+.Ql = ,
+single and double quotes anywhere in a word,
+.Ql #
+starting a comment only at the start of a word, carriage returns and
+form feeds as sshd strips them, and the patterns matched with only
+.Ql *
+and
+.Ql ?
+special.
+.Cm PermitUserEnvironment
+takes the first value read, as sshd does.
 .Sh OUTPUT
 Each finding is one line,
 .Bd -literal -offset indent
@@ -228,3 +243,7 @@ files it reads.
 blocks in
 .Pa sshd_config
 are checked as if they always applied.
+.Cm Include
+paths starting with
+.Ql ~
+are reported, not followed.

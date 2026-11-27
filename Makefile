@@ -48,7 +48,7 @@ MAN8        = man/pam_slinit.8 man/slpam-audit.8
 
 MODULE = src/pam_slinit.so
 AUDIT  = tools/slpam-audit
-AUDIT_SRCS = tools/slpam-audit.c tools/pamconf.c src/options.c src/caps.c
+AUDIT_SRCS = tools/slpam-audit.c tools/pamconf.c tools/sshconf.c src/options.c src/caps.c
 AUDIT_SAN  = tools/slpam-audit-san
 # pam_slinit.c is the order of things; each other file is one concern.
 # docs/ARCHITECTURE.md says which and why the line falls where it does.
@@ -70,7 +70,7 @@ $(MODULE): $(SRCS) $(HDRS) src/pam_slinit.sym Makefile
 # Its own link flags: the module's LDFLAGS make a shared object. A
 # packager's LDFLAGS are not applied here, since `override` has already
 # folded -shared and the version script into them.
-$(AUDIT): $(AUDIT_SRCS) src/options.h src/caps.h tools/pamconf.h Makefile
+$(AUDIT): $(AUDIT_SRCS) src/options.h src/caps.h tools/pamconf.h tools/sshconf.h Makefile
 	$(CC) $(filter-out -fPIC -fvisibility=hidden,$(CFLAGS)) -fPIE $(AUDIT_SRCS) -o $@ \
 		-pie -Wl,-z,relro,-z,now
 
@@ -110,7 +110,7 @@ test-san: $(TEST_SAN) $(AUDIT_SAN)
 
 # slpam-audit parses files an administrator wrote, with includes and
 # continuation lines: the same sanitizers, over the same fixtures.
-$(AUDIT_SAN): $(AUDIT_SRCS) src/options.h src/caps.h tools/pamconf.h
+$(AUDIT_SAN): $(AUDIT_SRCS) src/options.h src/caps.h tools/pamconf.h tools/sshconf.h
 	$(CC) -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all \
 		-fno-omit-frame-pointer $(AUDIT_SRCS) -o $@
 
