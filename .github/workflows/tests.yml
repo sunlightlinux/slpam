@@ -190,6 +190,23 @@ jobs:
               cp -a /src /w && cd /w &&
               SLPAM_E2E_LOGIND=/usr/local/bin/slinit-logind make e2e'
 
+  # The same cases against elogind, the daemon the module replaces and the
+  # one a half-migrated system still runs. It differs where it matters: it
+  # hands out a session FIFO and ends the session when that closes, and it
+  # refuses any properties array. Alpine packages it.
+  elogind:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: End-to-end tests against elogind
+        run: |
+          docker run --rm --privileged --cgroupns=private -v "$PWD:/src:ro" alpine:3.22 sh -c '
+            apk add --no-cache build-base pkgconf dbus-dev linux-pam-dev dbus python3 \
+              py3-dbus py3-gobject3 elogind >/dev/null &&
+            cp -a /src /w && cd /w &&
+            SLPAM_E2E_ELOGIND=/usr/libexec/elogind/elogind make e2e'
+
   # libFuzzer over every parser that takes a string from outside, under
   # ASan and UBSan, with the invariants each header promises checked as it
   # goes (tests/fuzz/fuzz_parsers.c). Two minutes per push finds the

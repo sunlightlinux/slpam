@@ -381,6 +381,19 @@ class Limits(Case):
         r = self.login(mode="old", data=["systemd.tasks_max=7"])
         self.assertEqual(r.called("CreateSession")[0]["properties"], {"TasksMax": ["t", 7]})
 
+    def test_a_daemon_that_refuses_them_still_gets_the_session(self):
+        # elogind answers any properties with EBUSY.
+        r = self.login(mode="noprops", data=["systemd.tasks_max=50"])
+        self.assertEqual((r.status, r.opened, r.closed), (0, PAM_SUCCESS, PAM_SUCCESS))
+        calls = r.called("CreateSessionWithPIDFD")
+        self.assertEqual([c["properties"] for c in calls], [{"TasksMax": ["t", 50]}, {}])
+        self.assertEqual(r.env["XDG_SESSION_ID"], "c7")
+
+    def test_a_final_refusal_is_not_retried_without_them(self):
+        r = self.login(mode="denied", data=["systemd.tasks_max=50"])
+        self.assertNotEqual(r.opened, PAM_SUCCESS)
+        self.assertEqual(len(r.called("CreateSessionWithPIDFD")), 1)
+
     def test_a_value_that_cannot_be_parsed_is_left_out_not_fatal(self):
         r = self.login(data=["systemd.memory_max=lots", "systemd.tasks_max=-1",
                              "systemd.io_weight=0", "systemd.cpu_weight=20"])
@@ -636,31 +649,41 @@ class Capabilities(Case):
 
 
 LOGIND = os.environ.get("SLPAM_E2E_LOGIND")
+ELOGIND = os.environ.get("SLPAM_E2E_ELOGIND")
 
 
-def real_daemon_missing():
+def real_daemon_missing(binary, variable):
     """Why the real-daemon cases cannot run here, or None."""
-    if not LOGIND:
-        return "SLPAM_E2E_LOGIND does not name a slinit-logind binary"
+    if not binary:
+        return "%s does not name the daemon's binary" % variable
     if os.geteuid() != 0:
-        return "slinit-logind needs root"
+        return "a login daemon needs root"
     if not os.access("/sys/fs/cgroup/cgroup.procs", os.W_OK):
         return "no writable cgroup2 hierarchy (run in a privileged container)"
     return None
 
 
-@unittest.skipIf(real_daemon_missing(), real_daemon_missing() or "")
-class RealDaemon(Case):
-    """The module against slinit-logind itself, not the mock.
+class RealDaemon:
+    """The module against a real login daemon, not the mock.
 
     What the mock cannot show: that the daemon accepts what the module
     sends (signatures, the pidfd, the properties array), that the answers
     the module acts on are the ones the daemon gives, and that a session
-    ends when it should. slinit-logind changes /run and the cgroup tree it
-    runs in, so this is for a throwaway privileged container:
+    lives and ends when it should. A login daemon changes /run and the
+    cgroup tree it runs in, so this is for a throwaway privileged
+    container:
 
         SLPAM_E2E_LOGIND=/path/to/slinit-logind make e2e
+        SLPAM_E2E_ELOGIND=/usr/libexec/elogind/elogind make e2e
+
+    Two daemons, because they differ where it matters: slinit-logind
+    returns a placeholder fd and watches the leader's pidfd; elogind, like
+    every logind before systemd v258, returns a FIFO and ends the session
+    when it is closed. A mixin rather than a TestCase, so that unittest
+    collects only the per-daemon classes below.
     """
+
+    COMMAND = None  # set by each daemon's class
 
     @classmethod
     def setUpClass(cls):
@@ -668,18 +691,18 @@ class RealDaemon(Case):
         import dbus.bus
 
         env = dict(os.environ, DBUS_SYSTEM_BUS_ADDRESS=BUS.address)
-        cls.log = tempfile.NamedTemporaryFile(prefix="slinit-logind-", suffix=".log", delete=False)
-        cls.daemon = subprocess.Popen([LOGIND, "--debug"], env=env, stdout=cls.log,
-                                      stderr=subprocess.STDOUT)
+        name = os.path.basename(cls.COMMAND[0])
+        cls.log = tempfile.NamedTemporaryFile(prefix=name + "-", suffix=".log", delete=False)
+        cls.daemon = subprocess.Popen(cls.COMMAND, env=env, stdout=cls.log, stderr=subprocess.STDOUT)
         bus = dbus.bus.BusConnection(BUS.address)
-        for _ in range(100):
+        for _ in range(200):
             if bus.name_has_owner("org.freedesktop.login1"):
                 break
             if cls.daemon.poll() is not None:
-                raise RuntimeError("slinit-logind exited: see %s" % cls.log.name)
+                raise RuntimeError("%s exited: see %s" % (name, cls.log.name))
             time.sleep(0.05)
         else:
-            raise RuntimeError("slinit-logind did not take org.freedesktop.login1")
+            raise RuntimeError("%s did not take org.freedesktop.login1" % name)
         cls.dbus = dbus
         cls.manager = dbus.Interface(bus.get_object("org.freedesktop.login1", "/org/freedesktop/login1"),
                                      "org.freedesktop.login1.Manager")
@@ -710,6 +733,34 @@ class RealDaemon(Case):
         self.assertEqual((r.env["XDG_SEAT"], r.env["XDG_VTNR"]), ("seat0", "3"))
         self.assertEqual((r.env["XDG_SESSION_TYPE"], r.env["XDG_SESSION_CLASS"]), ("tty", "user"))
         self.assertEqual(r.env["XDG_RUNTIME_DIR"], "/run/user/%d" % os.getuid())
+        self.assertTrue(self.wait_gone(sid))
+
+    def test_the_session_lives_while_the_login_is_open(self):
+        # What closing an old logind's FIFO at once broke: the session
+        # ended as soon as it was opened.
+        with open(os.path.join(self.dir, "pam.d", "svc"), "w") as f:
+            f.write("session required %s\n" % BUS.module)
+        report = os.path.join(self.dir, "report")
+        open(report, "w").close()
+
+        def text():
+            with open(report) as f:
+                return f.read()
+
+        proc = subprocess.Popen([os.path.join(BUILD, "pamapp"), USER, os.path.join(self.dir, "pam.d"),
+                                 report, "--tty", "tty5", "--pause", "1"],
+                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")})
+        try:
+            deadline = time.monotonic() + 30
+            while "paused" not in text():
+                self.assertLess(time.monotonic(), deadline, "pamapp never opened its session")
+                time.sleep(0.05)
+            sid = Login(0, text(), [], b"", 0).env["XDG_SESSION_ID"]
+            time.sleep(0.5)
+            self.assertIn(sid, self.sessions(), "the session ended while the login was open")
+        finally:
+            proc.communicate(b"\n", timeout=30)
         self.assertTrue(self.wait_gone(sid))
 
     def test_logout_releases_the_session_before_its_leader_exits(self):
@@ -788,6 +839,18 @@ class RealDaemon(Case):
         g = self.login(mode="real", options="class=greeter", tty="tty1")
         self.assertEqual(g.opened, PAM_SUCCESS)
         self.assertEqual(g.env["XDG_SESSION_CLASS"], "greeter")
+
+
+@unittest.skipIf(real_daemon_missing(LOGIND, "SLPAM_E2E_LOGIND"),
+                 real_daemon_missing(LOGIND, "SLPAM_E2E_LOGIND") or "")
+class SlinitLogind(RealDaemon, Case):
+    COMMAND = [LOGIND, "--debug"]
+
+
+@unittest.skipIf(real_daemon_missing(ELOGIND, "SLPAM_E2E_ELOGIND"),
+                 real_daemon_missing(ELOGIND, "SLPAM_E2E_ELOGIND") or "")
+class Elogind(RealDaemon, Case):
+    COMMAND = [ELOGIND]
 
 
 class Credentials(Case):

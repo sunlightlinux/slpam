@@ -13,6 +13,8 @@ MODE is how CreateSession answers:
     ok          a new session, c7
     seat        the same, on seat0 and VT 3
     old         CreateSessionWithPIDFD is an unknown method; CreateSession works
+    noprops     as ok, but any non-empty properties array is refused with
+                EBUSY, as elogind refuses it
     fifo        as ok, but the session fd is a FIFO, as from a logind before
                 v258 (elogind), which ends the session when it is closed
     busy        org.freedesktop.login1.SessionBusy
@@ -112,7 +114,9 @@ class Manager(dbus.service.Object):
                 dbus.UInt32(uid + 1 if MODE == "otheruid" else uid),
                 "seat0" if on_seat else "", dbus.UInt32(3 if on_seat else 0), False)
 
-    def refuse(self):
+    def refuse(self, props=()):
+        if MODE == "noprops" and len(props) > 0:
+            raise Error("System.Error.EBUSY", "Resource busy")
         if MODE == "busy":
             raise Error("org.freedesktop.login1.SessionBusy", "Already running in a session")
         if MODE == "denied":
@@ -128,7 +132,7 @@ class Manager(dbus.service.Object):
                properties=properties(props))
         if MODE == "old":
             raise Error("org.freedesktop.DBus.Error.UnknownMethod", "no such method")
-        self.refuse()
+        self.refuse(props)
         return self.reply(int(uid), str(tty))
 
     @dbus.service.method(IFACE, in_signature="uusssssussbssa(sv)", out_signature="soshusub")
@@ -136,7 +140,7 @@ class Manager(dbus.service.Object):
                       remote, ruser, rhost, props):
         record("CreateSession", uid=int(uid), leader=int(pid), type=str(typ), tty=str(tty),
                properties=properties(props))
-        self.refuse()
+        self.refuse(props)
         return self.reply(int(uid), str(tty))
 
     @dbus.service.method(IFACE, in_signature="s", out_signature="")

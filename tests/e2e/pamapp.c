@@ -16,7 +16,8 @@
  * a child that logs in again from inside the session (as su would) and
  * reports to R. --linger 1 waits, after the close, for a line on stdin
  * before exiting, so a test can look at the daemon while the session's
- * leader is still alive.
+ * leader is still alive. --pause 1 does the same after the open, before
+ * anything else, so a test can look at the session while it is open.
  *
  * Arguments are passed through byte for byte, so a test can hand the
  * module a string that is not UTF-8.
@@ -79,7 +80,7 @@ static int open_fds(void)
 
 struct args {
         const char *user, *confdir, *tty, *rhost, *ruser, *display, *child;
-        int leave, linger;
+        int leave, linger, pause;
         const char *env[32];
         int n_env, cycles, flags, opens;
 };
@@ -121,6 +122,14 @@ static int one_login(const struct args *a, int verbose)
                         free(*p);
                 }
                 free(env);
+        }
+        if (r == PAM_SUCCESS && a->pause) {
+                char line[8];
+
+                fprintf(report, "paused\n");
+                fflush(report);
+                if (fgets(line, sizeof(line), stdin) == NULL)
+                        line[0] = '\0';
         }
         if (r == PAM_SUCCESS && a->child != NULL) {
                 struct args b = *a;
@@ -194,6 +203,8 @@ int main(int argc, char **argv)
                         a.flags = (int) strtol(argv[i + 1], NULL, 0);
                 else if (strcmp(argv[i], "--child") == 0)
                         a.child = argv[i + 1];
+                else if (strcmp(argv[i], "--pause") == 0)
+                        a.pause = atoi(argv[i + 1]);
                 else if (strcmp(argv[i], "--linger") == 0)
                         a.linger = atoi(argv[i + 1]);
                 else if (strcmp(argv[i], "--leave") == 0)

@@ -147,6 +147,21 @@ static bool append_create_args(DBusMessage *m, const struct slpam_context *c, ui
         return dbus_message_iter_close_container(&it, &props);
 }
 
+/* An answer that no change of arguments can turn into a session. */
+static bool refusal_is_final(const DBusError *err)
+{
+        static const char *const final[] = {
+                SLPAM_LOGIN1_SESSION_BUSY, DBUS_ERROR_ACCESS_DENIED, DBUS_ERROR_NO_REPLY,
+                DBUS_ERROR_TIMEOUT, DBUS_ERROR_DISCONNECTED, DBUS_ERROR_SERVICE_UNKNOWN,
+                DBUS_ERROR_NAME_HAS_NO_OWNER, DBUS_ERROR_NO_MEMORY,
+        };
+
+        for (size_t i = 0; i < SLPAM_ELEMENTSOF(final); i++)
+                if (dbus_error_has_name(err, final[i]))
+                        return true;
+        return false;
+}
+
 static DBusMessage *call_create(pam_handle_t *handle, DBusConnection *conn,
                                 const struct slpam_context *c, uid_t uid,
                                 const struct slpam_property *props, size_t n_props, bool *busy)
@@ -155,7 +170,8 @@ static DBusMessage *call_create(pam_handle_t *handle, DBusConnection *conn,
         bool with_pidfd = pidfd >= 0 && dbus_connection_can_send_type(conn, DBUS_TYPE_UNIX_FD);
         DBusMessage *reply = NULL;
 
-        for (int attempt = 0; attempt < 2; attempt++) {
+        /* At most: the pidfd call, the pid call, and the pid call without properties. */
+        for (int attempt = 0; attempt < 3; attempt++) {
                 DBusError err;
                 DBusMessage *m = dbus_message_new_method_call(SLPAM_LOGIN1_DEST, SLPAM_LOGIN1_PATH,
                                                               SLPAM_LOGIN1_IFACE,
@@ -176,6 +192,22 @@ static DBusMessage *call_create(pam_handle_t *handle, DBusConnection *conn,
                 if (with_pidfd && dbus_error_has_name(&err, DBUS_ERROR_UNKNOWN_METHOD)) {
                         dbus_error_free(&err);
                         with_pidfd = false;
+                        continue;
+                }
+                /*
+                 * A daemon that will not take the properties: elogind, for
+                 * one, answers any non-empty array with EBUSY, having
+                 * compiled out what would apply them. A login is worth
+                 * more than its limits, which slinit-logind does not
+                 * enforce yet either; it goes through without them, and
+                 * says so. Not for answers that a retry cannot change.
+                 */
+                if (n_props > 0 && !refusal_is_final(&err)) {
+                        pam_syslog(handle, LOG_WARNING,
+                                   "CreateSession with resource limits failed (%s), "
+                                   "registering the session without them", err.message);
+                        dbus_error_free(&err);
+                        n_props = 0;
                         continue;
                 }
                 /*

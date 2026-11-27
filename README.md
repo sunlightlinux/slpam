@@ -284,6 +284,11 @@ rest.
   exactly as `pam_systemd` sends them (below), but slinit-logind accepts
   the array and does nothing with it yet, so a limit set this way does not
   hold until it does. The module cannot tell; it does not pretend to.
+- **A daemon that refuses the limits still opens the session.** When
+  `CreateSession` with properties fails for a reason a retry could
+  change, the module retries once without them and logs a warning;
+  `pam_systemd` fails the login. elogind refuses every properties array,
+  and a login is worth more than its limits.
 
 Against `pam_elogind` there is one more: `PAM_TTY=cron` and `PAM_TTY=ssh`
 set the class only when none was given, as `pam_systemd` does, where
@@ -325,14 +330,23 @@ trust", and 300 logins in one process with a flat heap.
 The module it tests is built for the run, with the private bus's address
 compiled in, since the address is never read from the environment.
 
-With `SLPAM_E2E_LOGIND` naming a slinit-logind binary, and as root with
-a writable cgroup2 tree (a privileged container: the daemon writes to
-`/run` and the cgroup hierarchy), the `RealDaemon` cases run the module
-against slinit-logind itself on the same private bus: a console login
-on seat0, release at logout while the leader still lives, a session
-ending with its leader, SessionBusy for a login from inside a session,
-the properties array, an inhibitor, a greeter and a remote login. CI
-builds the daemon from a pinned slinit release for them.
+With `SLPAM_E2E_LOGIND` naming a slinit-logind binary, or
+`SLPAM_E2E_ELOGIND` naming elogind's, and as root with a writable
+cgroup2 tree (a privileged container: the daemons write to `/run` and
+the cgroup hierarchy), the same cases run the module against the real
+daemon on the private bus: a console login on seat0, the session alive
+while the login is open, release at logout while the leader still
+lives, a session ending with its leader, SessionBusy for a login from
+inside a session, the properties array, an inhibitor, a greeter and a
+remote login. CI runs them against slinit-logind built from a pinned
+release and against Alpine's elogind 252.
+
+elogind is there because it is what a half-migrated system still runs,
+and because it differs where it matters: it returns a session FIFO and
+ends the session when that is closed, and it refuses any non-empty
+properties array (EBUSY). Against it the module keeps the FIFO, and
+registers a session whose limits were refused without them, with a
+warning.
 
 What none of it shows is that a user can log in through `login`, `sshd`
 or a display manager on a machine: that takes Sunlight on hardware or a
