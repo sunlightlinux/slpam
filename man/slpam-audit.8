@@ -44,7 +44,15 @@ Audit the system whose root directory is
 for example
 .Pa /mnt
 from an installer.
-Paths in the report are shown as that system sees them.
+Paths in the report are shown as that system sees them, and symbolic links
+are resolved inside
+.Ar dir ,
+not on the running system
+(with
+.Xr openat2 2
+and
+.Dv RESOLVE_IN_ROOT ;
+on a kernel older than 5.6, as plain paths).
 .It Fl -strict
 Exit with status 1 on a warning as well as on an error.
 .It Fl -quiet

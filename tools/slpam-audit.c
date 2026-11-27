@@ -32,7 +32,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 
 #include "../src/options.h"
 
@@ -166,6 +169,91 @@ static void report(const char *file, int line, const char *service, enum level l
         };
 }
 
+/* --- files under the root ------------------------------------------------ */
+
+/*
+ * Every path the audit builds is the root followed by an absolute path on
+ * the audited system. With --root, an absolute symlink there — Debian's
+ * /etc/pam.d is full of alternatives — must resolve inside the root, not
+ * on the machine running the audit, or the audit reads the host's files
+ * and reports on the wrong system. openat2(RESOLVE_IN_ROOT) does exactly
+ * that; on a kernel without it (before 5.6) the plain path is used.
+ */
+#ifndef SYS_openat2
+#define SYS_openat2 437
+#endif
+#define RESOLVE_NO_MAGICLINKS_ 0x02
+#define RESOLVE_IN_ROOT_ 0x10
+
+struct open_how_ {
+        uint64_t flags;
+        uint64_t mode;
+        uint64_t resolve;
+};
+
+static int root_fd = -1;
+
+static int open_in_root(const char *path, int flags)
+{
+        size_t n = strlen(root);
+        struct open_how_ how = {
+                .flags = (uint64_t) (flags | O_CLOEXEC),
+                .resolve = RESOLVE_IN_ROOT_ | RESOLVE_NO_MAGICLINKS_,
+        };
+        int fd;
+
+        if (root_fd < 0 || strncmp(path, root, n) != 0 || path[n] != '/')
+                return open(path, flags | O_CLOEXEC);
+        fd = (int) syscall(SYS_openat2, root_fd, path + n, &how, sizeof(how));
+        if (fd < 0 && errno == ENOSYS)
+                return open(path, flags | O_CLOEXEC);
+        return fd;
+}
+
+static int stat_in_root(const char *path, struct stat *st)
+{
+        int fd = open_in_root(path, O_PATH), r;
+
+        if (fd < 0)
+                return -1;
+        r = fstat(fd, st);
+        close(fd);
+        return r;
+}
+
+static FILE *fopen_in_root(const char *path)
+{
+        int fd = open_in_root(path, O_RDONLY | O_NOCTTY | O_NONBLOCK);
+        struct stat st;
+        FILE *f;
+
+        if (fd < 0)
+                return NULL;
+        /* A configuration file, not a FIFO or a device to hang on. */
+        if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) {
+                close(fd);
+                errno = EINVAL;
+                return NULL;
+        }
+        f = fdopen(fd, "r");
+        if (f == NULL)
+                close(fd);
+        return f;
+}
+
+static DIR *opendir_in_root(const char *path)
+{
+        int fd = open_in_root(path, O_RDONLY | O_DIRECTORY);
+        DIR *d;
+
+        if (fd < 0)
+                return NULL;
+        d = fdopendir(fd);
+        if (d == NULL)
+                close(fd);
+        return d;
+}
+
 /* --- PAM configuration --------------------------------------------------- */
 
 struct pamline {
@@ -215,7 +303,7 @@ static char *service_path(const char *name)
                 } else if (asprintf(&path, "%s%s/%s", strcmp(root, "/") == 0 ? "" : root, dirs[i],
                                     name) < 0)
                         return NULL;
-                if (stat(path, &st) == 0 && S_ISREG(st.st_mode))
+                if (stat_in_root(path, &st) == 0 && S_ISREG(st.st_mode))
                         return path;
                 free(path);
                 if (name[0] == '/')
@@ -316,12 +404,12 @@ static int module_installed(const char *module)
 
                 if (asprintf(&path, "%s%s", prefix, module) < 0)
                         return -1;
-                if (stat(path, &st) == 0)
+                if (stat_in_root(path, &st) == 0)
                         r = 1;
                 else if ((slash = strrchr(path, '/')) != NULL) {
                         /* Missing from a directory that exists: missing. Otherwise unknown. */
                         *slash = '\0';
-                        if (stat(path, &st) == 0 && S_ISDIR(st.st_mode))
+                        if (stat_in_root(path, &st) == 0 && S_ISDIR(st.st_mode))
                                 r = 0;
                 }
                 free(path);
@@ -330,12 +418,12 @@ static int module_installed(const char *module)
         for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
                 if (asprintf(&path, "%s%s", prefix, dirs[i]) < 0)
                         return -1;
-                if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) {
+                if (stat_in_root(path, &st) == 0 && S_ISDIR(st.st_mode)) {
                         any_dir = true;
                         free(path);
                         if (asprintf(&path, "%s%s/%s", prefix, dirs[i], module) < 0)
                                 return -1;
-                        if (stat(path, &st) == 0) {
+                        if (stat_in_root(path, &st) == 0) {
                                 free(path);
                                 return 1;
                         }
@@ -385,7 +473,7 @@ static void load(const char *name, const char *type, const char *service, int de
                         report(from, from_line, service, WARNING, "includes '%s', which does not exist", name);
                 return;
         }
-        f = fopen(path, "re");
+        f = fopen_in_root(path);
         if (f == NULL) {
                 report(path, 0, service, WARNING, "cannot read: %s", strerror(errno));
                 free(path);
@@ -688,7 +776,7 @@ static void sshd_file(const char *path, int depth)
 
         if (depth > MAX_DEPTH)
                 return;
-        f = fopen(path, "re");
+        f = fopen_in_root(path);
         if (f == NULL)
                 return;
         while (getline(&buf, &cap, f) >= 0) {
@@ -742,7 +830,7 @@ static char **services(size_t *count)
 
                 if (asprintf(&dir, "%s%s", strcmp(root, "/") == 0 ? "" : root, dirs[d]) < 0)
                         break;
-                dh = opendir(dir);
+                dh = opendir_in_root(dir);
                 free(dir);
                 if (dh == NULL)
                         continue;
@@ -821,6 +909,13 @@ int main(int argc, char **argv)
                 return 2;
         }
 
+        if (strcmp(root, "/") != 0) {
+                root_fd = open(root, O_PATH | O_DIRECTORY | O_CLOEXEC);
+                if (root_fd < 0) {
+                        fprintf(stderr, "slpam-audit: %s: %s\n", root, strerror(errno));
+                        return 2;
+                }
+        }
         names = services(&n_services);
         if (n_services == 0) {
                 fprintf(stderr, "slpam-audit: no PAM services under %s/etc/pam.d\n",
