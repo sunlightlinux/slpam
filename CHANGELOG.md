@@ -27,6 +27,22 @@ New arguments and a new program, so the next release is a minor one
   Credentials are opened non-blocking and read only if regular files.
 - **`DBUS_SESSION_BUS_ADDRESS`** is escaped as a D-Bus address value; an
   area name with `;`, `,` or `=` could add an address to it.
+- **A failed login left an area's `HOME` and `XDG_AREA` behind**, and a
+  second `close_session` wrote the terminal's session-end marker twice.
+- **An old logind's FIFO outlived the logout** for a session the daemon
+  reported as already existing.
+
+### Fixed in slpam-audit (new in this release, fixed before it)
+
+- It misread pam.d in ways that hid `user_readenv=1`: comments,
+  continuations, long lines, brackets, `@include` spellings, the order
+  of arguments, the `other` fallback, `Include` in another case. It now
+  reads files with code ported from libpam 1.5.3 (`tools/pamconf.c`,
+  under Linux-PAM's licence, see `NOTICE`), and a CI job checks it
+  against libpam itself.
+- `--root` resolved absolute symlinks on the running system, not in the
+  target; it now uses `openat2(RESOLVE_IN_ROOT)`.
+- `PermitUserEnvironment = yes` (with a spaced `=`) passed as safe.
 
 ### Added
 

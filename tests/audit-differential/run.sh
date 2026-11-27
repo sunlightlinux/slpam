@@ -42,8 +42,69 @@ for c in "$work"/cases/*; do
 		fail=$((fail + 1))
 	fi
 done
+# sshd_config, against sshd itself where it is installed: `sshd -T` prints
+# the configuration sshd would use. The audit must call a file unsafe
+# exactly when that lets a client or ~/.ssh/environment set one of the
+# XDG_* variables pam_slinit.so reads.
+sshd_n=0
+if [ -x /usr/sbin/sshd ]; then
+	mkdir -p /run/sshd
+	[ -e /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -A >/dev/null
+	while IFS= read -r -d '' layout; do
+		sshd_n=$((sshd_n + 1))
+		c="$work/sshd$sshd_n"
+		mkdir -p "$c/etc/pam.d" "$c/etc/ssh"
+		printf 'session optional pam_slinit.so\n' > "$c/etc/pam.d/sshd"
+		printf '%b' "$layout" > "$c/etc/ssh/sshd_config"
+		effective=$(/usr/sbin/sshd -T -f "$c/etc/ssh/sshd_config" 2>/dev/null) || {
+			echo "FAIL sshd layout $sshd_n: sshd refuses it"; fail=$((fail + 1)); continue; }
+		sshd=$(printf '%s\n' "$effective" | python3 -c '
+import fnmatch, sys
+guarded = ["XDG_SESSION_CLASS", "XDG_SESSION_TYPE", "XDG_SESSION_DESKTOP", "XDG_SEAT",
+           "XDG_VTNR", "XDG_AREA", "XDG_SESSION_INHIBIT", "XDG_SESSION_INHIBIT_WHY"]
+unsafe = False
+for line in sys.stdin:
+    key, _, value = line.strip().partition(" ")
+    if key == "acceptenv":
+        unsafe |= any(fnmatch.fnmatchcase(g, value) for g in guarded)
+    elif key == "permituserenvironment" and value != "no":
+        unsafe |= value == "yes" or any(fnmatch.fnmatchcase(g, p) for g in guarded
+                                        for p in value.split(","))
+print("unsafe" if unsafe else "safe")')
+		if "$root/tools/slpam-audit" --root "$c" --quiet 2>/dev/null | grep -q 'sshd_config.*error'; then
+			audit=unsafe
+		else
+			audit=safe
+		fi
+		if [ "$sshd" != "$audit" ]; then
+			echo "FAIL sshd layout $sshd_n ($(printf '%b' "$layout" | tr '\n' '|')): sshd $sshd, slpam-audit $audit"
+			fail=$((fail + 1))
+		fi
+	done < <(printf '%s\0' \
+		'AcceptEnv LANG LC_*\n' \
+		'AcceptEnv XDG_*\n' \
+		'AcceptEnv LANG XDG_SEAT\n' \
+		'AcceptEnv = XDG_VTNR\n' \
+		'AcceptEnv=XDG_AREA\n' \
+		'acceptenv "XDG_SESSION_CLASS"\n' \
+		'AcceptEnv *\n' \
+		'AcceptEnv XDG_?EAT\n' \
+		'AcceptEnv XDG_RUNTIME_DIR\n' \
+		'PermitUserEnvironment yes\n' \
+		'PermitUserEnvironment = yes\n' \
+		'PermitUserEnvironment=yes\n' \
+		'PermitUserEnvironment no\n' \
+		'PermitUserEnvironment LANG,TZ\n' \
+		'PermitUserEnvironment LANG,XDG_*\n' \
+		'# AcceptEnv XDG_*\nAcceptEnv LANG\n' \
+		'AcceptEnv LANG # XDG_SEAT\n' \
+		'AcceptEnv\tXDG_SEAT\n')
+fi
+
 if [ "$fail" -ne 0 ]; then
-	echo "$fail of $n layouts read differently"
+	echo "$fail layouts read differently"
 	exit 1
 fi
-echo "ok: $n layouts read alike by libpam and slpam-audit"
+echo "ok: $n pam.d layouts read alike by libpam and slpam-audit"
+[ "$sshd_n" -gt 0 ] && echo "ok: $sshd_n sshd_config layouts read alike by sshd and slpam-audit"
+exit 0
