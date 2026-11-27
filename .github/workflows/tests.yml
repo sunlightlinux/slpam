@@ -87,6 +87,7 @@ jobs:
           # And it installs where a packager points it.
           make "${flags[@]}" DESTDIR="$PWD/_pkg" install
           test -f _pkg/usr/lib/security/pam_slinit.so
+          test -f _pkg/usr/share/man/man8/pam_slinit.8
 
   static-analysis:
     runs-on: ubuntu-latest
@@ -112,6 +113,11 @@ jobs:
 
       - name: gcc -fanalyzer
         run: make -B CFLAGS="-O2 -g -Wall -Wextra -fanalyzer -Werror"
+
+      - name: Manual pages
+        run: |
+          sudo apt-get install -y mandoc
+          make lint-man
 
   e2e:
     runs-on: ubuntu-latest

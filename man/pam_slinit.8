@@ -1,0 +1,453 @@
+.\" SPDX-License-Identifier: Apache-2.0
+.Dd November 27, 2026
+.Dt PAM_SLINIT 8
+.Os Sunlight Linux
+.Sh NAME
+.Nm pam_slinit.so
+.Nd register user sessions with slinit-logind
+.Sh SYNOPSIS
+.Cm session
+.Ar control
+.Nm
+.Op Cm debug Ns Op = Ns Ar bool
+.Op Cm class= Ns Ar class
+.Op Cm type= Ns Ar type
+.Op Cm desktop= Ns Ar desktop
+.Op Cm area= Ns Ar area
+.Op Cm inhibit= Ns Ar what
+.Op Cm inhibit-why= Ns Ar why
+.Op Cm default-capability-bounding-set= Ns Ar caps
+.Op Cm default-capability-ambient-set= Ns Ar caps
+.Sh DESCRIPTION
+.Nm
+registers every login with
+.Xr slinit-logind 8 ,
+the daemon that owns
+.Sy org.freedesktop.login1
+on a Sunlight Linux system, and releases the session when the login ends.
+It is what
+.Sy pam_elogind.so
+and
+.Sy pam_systemd.so
+are on other systems, and takes the same arguments and environment
+variables, so a PAM stack written for either carries over.
+.Pp
+It provides the
+.Cm session
+module type only.
+.Ss \&At session open
+In order:
+.Bl -enum
+.It
+The session is described from the PAM items
+.Dv ( PAM_SERVICE , PAM_TTY , PAM_XDISPLAY , PAM_RHOST , PAM_RUSER ) ,
+the
+.Ev XDG_*
+variables listed in
+.Sx ENVIRONMENT
+and the module's arguments, by the rules
+.Sy pam_systemd
+applies:
+a
+.Dv PAM_TTY
+containing
+.Ql \&:
+is an X display;
+.Ql cron
+and
+.Ql ssh
+are not terminals;
+type defaults to
+.Ql x11 ,
+.Ql tty
+or
+.Ql unspecified ,
+class to
+.Ql background
+for an unspecified type and
+.Ql user
+otherwise.
+For a local X display with no VT given, the X server is asked
+which VT it is on.
+.It
+.Sy CreateSessionWithPIDFD
+is called, naming this process as the session's leader by a pidfd;
+against
+a daemon without it,
+.Sy CreateSession
+with the pid.
+Resource limits left by an earlier module (see
+.Sx RESOURCE LIMITS )
+travel with the call.
+.It
+.Ev XDG_SESSION_ID ,
+.Ev XDG_SESSION_TYPE ,
+.Ev XDG_SESSION_CLASS ,
+.Ev XDG_SESSION_DESKTOP ,
+.Ev XDG_SEAT
+and
+.Ev XDG_VTNR
+are exported into the PAM environment.
+.It
+With
+.Cm inhibit= ,
+an inhibitor lock is taken and held until the session closes.
+.It
+.Ev HOME
+is set from the password database, or to the area's directory;
+.Ev XDG_RUNTIME_DIR
+is exported when the session belongs to the user and its runtime directory
+exists and is theirs, and
+.Ev DBUS_SESSION_BUS_ADDRESS
+when a user bus listens there.
+.It
+Capability sets given with the two
+.Cm default-capability-*
+arguments are applied to this process, for the session to inherit.
+.It
+For a
+.Ql tty
+session whose standard output is a terminal, the OSC 3008 session-start
+sequence is written to it.
+.El
+.Pp
+If a step fails after the session was created, the session is released,
+the inhibitor lock dropped and the variables that named the session
+removed before the error is returned.
+.Ss \&At session close
+The OSC 3008 session-end sequence is written to the terminal that received
+the start, the inhibitor lock is dropped, and the session is released with
+.Sy ReleaseSession
+\(em but only a session this handle created.
+A session the daemon
+reported as already existing belongs to whoever created it and is left
+alone.
+.Pp
+A session also ends when its leader process exits.
+.Ss Return values
+.Bl -tag -width Ds
+.It Er PAM_SUCCESS
+The session was registered, or there was nothing to register:
+class
+.Ql none ,
+or the daemon answered that the caller is already in a session
+.Pq Sy SessionBusy ,
+as for
+.Xr su 1
+and
+.Xr sudo 8
+inside a login.
+.It Er PAM_SESSION_ERR
+The system bus or the daemon could not be reached, the daemon refused the
+session, or setting up its environment failed.
+.It Er PAM_USER_UNKNOWN
+The user is not in the password database.
+.It Er PAM_BUF_ERR
+Out of memory.
+.El
+.Sh OPTIONS
+.Bl -tag -width Ds
+.It Cm debug , Cm debug= Ns Ar bool
+Log what is sent and received at
+.Dv LOG_DEBUG .
+.Ar bool
+is one of
+.Ql 1 ,
+.Ql yes ,
+.Ql y ,
+.Ql true ,
+.Ql t ,
+.Ql on
+or their opposites, in any case.
+.It Cm class= Ns Ar class
+The session class when
+.Ev XDG_SESSION_CLASS
+does not give one:
+.Ql user ,
+.Ql greeter ,
+.Ql lock-screen ,
+.Ql background ,
+or
+.Ql none ,
+which registers nothing and succeeds.
+.It Cm type= Ns Ar type
+The session type when
+.Ev XDG_SESSION_TYPE
+does not give one:
+.Ql tty ,
+.Ql x11 ,
+.Ql wayland ,
+.Ql mir
+or
+.Ql unspecified .
+.It Cm desktop= Ns Ar desktop
+The desktop environment, when
+.Ev XDG_SESSION_DESKTOP
+does not name one.
+.It Cm area= Ns Ar area
+Log the user into
+.Pa ~/Areas/ Ns Ar area
+instead of the home directory, when
+.Ev XDG_AREA
+does not name one.
+The directory must exist and belong to the user;
+otherwise the user is told and gets the home directory.
+.Ev XDG_RUNTIME_DIR
+becomes
+.Pa <runtime>/Areas/ Ns Ar area ,
+created if needed.
+.It Cm inhibit= Ns Ar what
+A colon-separated list of
+.Ql shutdown ,
+.Ql sleep ,
+.Ql idle ,
+.Ql handle-power-key
+and the like:
+take a block-mode inhibitor lock on these for as long as the
+session is open.
+Failing to get the lock is logged and the login goes on.
+.It Cm inhibit-why= Ns Ar why
+The reason shown for that lock;
+by default
+.Ql Active PAM session .
+.It Cm default-capability-bounding-set= Ns Ar caps
+Limit the bounding set of the session's processes to
+.Ar caps ,
+a comma-separated list of capability names
+.Pq Ql CAP_SYS_ADMIN ,
+any case
+or decimal numbers without a leading zero.
+A leading
+.Ql ~
+removes the listed capabilities from the full set instead.
+Nothing in the
+session can ever hold a capability outside this set, setuid programs
+included.
+Given more than once, each works on the result of the last.
+.It Cm default-capability-ambient-set= Ns Ar caps
+Raise
+.Ar caps
+in the ambient set, limited to the bounding set.
+Note that ambient
+capabilities survive the login's switch from root to the user only when
+the process keeps its capabilities across it, which
+.Xr login 1 ,
+.Xr sshd 8
+and display managers do not.
+.El
+.Pp
+An argument the module does not know is logged and ignored, so a line
+written for a newer version does not lock anyone out.
+.Sh ENVIRONMENT
+.Ss Read
+Each is looked up in the PAM environment first, then in the process's own
+.Pq with Xr secure_getenv 3 ,
+then taken from the matching argument.
+.Bl -tag -width Ds
+.It Ev XDG_SESSION_CLASS , Ev XDG_SESSION_TYPE , Ev XDG_SESSION_DESKTOP
+As
+.Cm class= ,
+.Cm type=
+and
+.Cm desktop= .
+.It Ev XDG_SEAT , Ev XDG_VTNR
+The seat and VT of the session, as a display manager knows them.
+A VT
+number is ignored on a seat other than
+.Ql seat0 .
+.It Ev XDG_AREA
+As
+.Cm area= .
+.It Ev XDG_SESSION_INHIBIT , Ev XDG_SESSION_INHIBIT_WHY
+As
+.Cm inhibit=
+and
+.Cm inhibit-why= .
+.It Ev XDG_SESSION_EXTRA_DEVICE_ACCESS
+Carried into the session's environment unchanged.
+.It Ev CREDENTIALS_DIRECTORY
+When the service was started with credentials,
+.Pa shell.prompt.prefix ,
+.Pa shell.prompt.suffix
+and
+.Pa shell.welcome
+there become
+.Ev SHELL_PROMPT_PREFIX ,
+.Ev SHELL_PROMPT_SUFFIX
+and
+.Ev SHELL_WELCOME .
+.It Ev TERM
+No terminal sequences are written when it is
+.Ql dumb .
+.El
+.Pp
+.Ev DBUS_SYSTEM_BUS_ADDRESS
+is
+.Em not
+read:
+the system bus address is fixed when the module is built.
+.Ss Set
+.Ev XDG_SESSION_ID ,
+.Ev XDG_SESSION_TYPE ,
+.Ev XDG_SESSION_CLASS ,
+.Ev XDG_SESSION_DESKTOP ,
+.Ev XDG_SEAT ,
+.Ev XDG_VTNR ,
+.Ev XDG_RUNTIME_DIR ,
+.Ev DBUS_SESSION_BUS_ADDRESS ,
+.Ev XDG_AREA ,
+.Ev HOME ,
+and the three shell variables above.
+A variable the module has no value
+for is removed rather than left as an earlier module set it.
+.Sh RESOURCE LIMITS
+A module earlier in the stack can give the session resource limits by
+storing strings with
+.Xr pam_set_data 3
+under these names, as for
+.Sy pam_systemd :
+.Bl -tag -width Ds
+.It Sy systemd.memory_max
+A size with an optional
+.Ql K ,
+.Ql M ,
+.Ql G ,
+.Ql T ,
+.Ql P
+or
+.Ql E
+suffix (base 1024), a percentage of physical memory, or
+.Ql infinity .
+.It Sy systemd.tasks_max
+A number of tasks, or
+.Ql infinity .
+.It Sy systemd.cpu_weight , Sy systemd.io_weight
+1 to 10000;
+the CPU weight also takes
+.Ql idle .
+.It Sy systemd.runtime_max_sec
+A time span:
+.Ql 3600 ,
+.Ql 1h 30min ,
+.Ql 2.5s .
+.El
+.Pp
+They are sent to the daemon as the session properties
+.Sy MemoryMax
+(or
+.Sy MemoryMaxScale ) ,
+.Sy TasksMax ,
+.Sy CPUWeight ,
+.Sy IOWeight
+and
+.Sy RuntimeMaxUSec .
+A value that cannot be parsed is logged and left out.
+Whether a limit holds is up to the daemon.
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa /usr/lib/security/pam_slinit.so
+The module.
+.It Pa /run/user/ Ns Ar uid
+The runtime directory slinit-logind gives a user.
+.El
+.Sh EXAMPLES
+The session part of a login stack, such as
+.Pa /etc/pam.d/system-login :
+.Bd -literal -offset indent
+session  optional  pam_keyinit.so  force revoke
+session  required  pam_limits.so
+session  required  pam_unix.so
+session  optional  pam_slinit.so
+.Ed
+.Pp
+.Cm optional
+keeps a login possible when slinit-logind is down, which is what the
+console and
+.Xr sshd 8
+are for in that case;
+the session is then simply not registered.
+A stack
+that must not run without a session uses
+.Cm required .
+.Pp
+A display manager's greeter stack:
+.Bd -literal -offset indent
+session  required  pam_slinit.so  class=greeter
+.Ed
+.Pp
+A batch service that must stay out of the session list:
+.Bd -literal -offset indent
+session  optional  pam_slinit.so  class=none
+.Ed
+.Pp
+Logins that may never gain
+.Dv CAP_SYS_MODULE
+or
+.Dv CAP_SYS_RAWIO ,
+even through a setuid program:
+.Bd -literal -offset indent
+session  optional  pam_slinit.so \e
+         default-capability-bounding-set=~CAP_SYS_MODULE,CAP_SYS_RAWIO
+.Ed
+.Sh DIAGNOSTICS
+Messages go to
+.Xr syslog 3
+through
+.Xr pam_syslog 3 ,
+tagged with the service name.
+With
+.Cm debug ,
+every call and its answer is logged.
+.Sh SEE ALSO
+.Xr pam_set_data 3 ,
+.Xr pam.conf 5 ,
+.Xr capabilities 7 ,
+.Xr pam 8 ,
+.Xr pam_systemd 8 ,
+.Xr slinit-logind 8
+.Sh STANDARDS
+The D-Bus calls are those of the
+.Sy org.freedesktop.login1.Manager
+interface as systemd-logind defines it.
+The terminal sequences follow the
+OSC 3008 hierarchical context signalling specification.
+.Sh HISTORY
+.Nm
+first appeared in Sunlight Linux in 2026, to replace
+.Sy pam_elogind.so .
+.Sh SECURITY CONSIDERATIONS
+The
+.Ev XDG_*
+variables are read from the PAM environment and the process environment
+because that is how a display manager describes its session.
+That is safe
+only while the user being logged in cannot set them:
+.Ev XDG_SESSION_CLASS=greeter
+may share a VT another session holds,
+.Ev XDG_SEAT
+and
+.Ev XDG_VTNR
+decide whether a session is active on the console, and
+.Ev XDG_SESSION_INHIBIT
+can keep the machine from shutting down.
+In any stack that loads
+.Nm :
+.Bl -bullet
+.It
+no
+.Sy pam_env.so user_readenv=1 ,
+or anything else that copies user-controlled files into the PAM
+environment, before it;
+.It
+no
+.Sy AcceptEnv XDG_*
+and no
+.Sy PermitUserEnvironment
+in
+.Xr sshd_config 5 .
+.El
+.Pp
+Strings from outside \(em a remote host name, an X display, the
+.Ev XDG_*
+values \(em that are not valid UTF-8 are logged and left out rather than
+sent, since libdbus aborts the process on them.

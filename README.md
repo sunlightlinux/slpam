@@ -283,7 +283,12 @@ make check           # the built object: two symbols, NODELETE, three libraries
 make test            # session rules, OSC sequences, area directories: no PAM, no bus
 make test-san        # the same under ASan and UBSan
 make e2e             # the module in a real PAM application, against a mock daemon
+make lint-man        # man/pam_slinit.8 through mandoc -Tlint, warnings fatal
 ```
+
+`man pam_slinit` (from `man/pam_slinit.8`, installed by `make install`)
+is the reference for administrators: every argument, variable, return
+value and an example stack. This README is the reasoning behind it.
 
 Requires `libpam` and `libdbus-1` development headers (`pam-devel`,
 `dbus-devel` on Sunlight/Void). `make e2e` also needs `dbus-daemon` and

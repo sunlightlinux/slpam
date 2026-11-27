@@ -24,7 +24,7 @@ seat and VT from an X display, `SessionBusy`, class `none`,
 owner, `HOME`, `inhibit=`, areas, the OSC session markers, shell
 credentials, `debug=`. README.md lists what still differs and why.
 
-Left: `pam_slinit.8`. `MemoryMax` and the other limits are now sent as
+`pam_slinit.8` is written (`man/`, installed by `make install`). `MemoryMax` and the other limits are now sent as
 `pam_systemd` sends them; they take effect once slinit-logind applies
 the properties array to the session's cgroup (`/sys/fs/cgroup/<id>`),
 which it does not yet.

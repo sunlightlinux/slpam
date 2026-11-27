@@ -40,6 +40,8 @@ override LDLIBS  += $(shell $(PKGCONF) --libs dbus-1) -lpam
 DESTDIR    ?=
 PREFIX     ?= /usr
 SECURITYDIR ?= $(PREFIX)/lib/security
+MAN8DIR    ?= $(PREFIX)/share/man/man8
+MAN8        = man/pam_slinit.8
 
 MODULE = src/pam_slinit.so
 # pam_slinit.c is the order of things; each other file is one concern.
@@ -121,9 +123,16 @@ check: $(MODULE)
 
 install: $(MODULE)
 	install -Dm755 $(MODULE) $(DESTDIR)$(SECURITYDIR)/pam_slinit.so
+	install -d $(DESTDIR)$(MAN8DIR)
+	install -m644 $(MAN8) $(DESTDIR)$(MAN8DIR)/
+
+# The manual pages, as mandoc reads them: a warning is an error, so that a
+# page does not slowly drift into what only groff can make sense of.
+lint-man:
+	mandoc -Tlint -W warning $(MAN8)
 
 clean:
 	rm -f $(MODULE) $(TEST) $(TEST_SAN)
 	rm -rf tests/e2e/_build
 
-.PHONY: all check test test-san e2e install clean
+.PHONY: all check test test-san e2e install lint-man clean
