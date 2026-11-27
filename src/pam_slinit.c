@@ -99,6 +99,21 @@ static void apply_capabilities(pam_handle_t *handle, const struct slpam_options 
 }
 
 /*
+ * Closes an old logind's session FIFO, after the release: to that logind
+ * the close is the end of the session, which is what the release asked
+ * for too, and if the release failed it still ends.
+ */
+static void close_session_fifo(pam_handle_t *handle)
+{
+        const void *p = NULL;
+
+        if (pam_get_data(handle, SLPAM_DATA_SESSION_FD, &p) == PAM_SUCCESS && p != NULL) {
+                close(SLPAM_PTR_TO_FD(p));
+                (void) pam_set_data(handle, SLPAM_DATA_SESSION_FD, NULL, NULL);
+        }
+}
+
+/*
  * Releases the session this handle created, if it created one, and
  * forgets it. Used at close, and at open when the login fails after the
  * session exists: left alone it would stay registered, with its seat and
@@ -121,6 +136,7 @@ static int release_created(pam_handle_t *handle, const struct slpam_options *o)
                 pam_syslog(handle, LOG_DEBUG, "released session %s", (const char *) data);
         /* Replacing the entry frees the id; a second close finds nothing. */
         (void) pam_set_data(handle, SLPAM_DATA_SESSION_ID, NULL, NULL);
+        close_session_fifo(handle);
         return r;
 }
 
@@ -240,7 +256,25 @@ static int register_session(pam_handle_t *handle, const struct slpam_options *o,
         }
         slpam_bus_close(conn);
 
-        r = slpam_put(handle, "XDG_SESSION_ID", s.id);
+        /*
+         * An old logind's FIFO: closing it ends the session, so it stays
+         * open until close_session, after ReleaseSession. No cleanup at
+         * pam_end: an application that ends the handle while the session
+         * goes on (a child that execs the shell) must not end it with the
+         * handle; the process exiting does, as with pam_systemd.
+         */
+        r = PAM_SUCCESS;
+        if (s.fifo_fd >= 0) {
+                r = pam_set_data(handle, SLPAM_DATA_SESSION_FD, SLPAM_FD_TO_PTR(s.fifo_fd), NULL);
+                if (r == PAM_SUCCESS)
+                        s.fifo_fd = -1;
+                else
+                        pam_syslog(handle, LOG_ERR, "cannot keep the session FIFO: %s",
+                                   pam_strerror(handle, r));
+        }
+
+        if (r == PAM_SUCCESS)
+                r = slpam_put(handle, "XDG_SESSION_ID", s.id);
         if (r == PAM_SUCCESS)
                 r = slpam_put(handle, "XDG_SESSION_TYPE", c->type);
         if (r == PAM_SUCCESS)

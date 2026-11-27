@@ -77,8 +77,15 @@ That is systemd's contract since v258.
 
 The file descriptor `CreateSession` returns is not part of it. Before v258
 it was a FIFO whose closing ended the session; systemd now returns a
-placeholder, and so does slinit-logind from 3.16 (earlier versions
-returned a FIFO they never watched). The module closes it at once.
+placeholder (an eventfd), and so does slinit-logind from 3.16 (earlier
+versions returned a FIFO they never watched). The module closes a
+placeholder at once, but keeps a FIFO — above stdio, close-on-exec — until
+`pam_sm_close_session`, and closes it after `ReleaseSession`: a logind
+older than v258, elogind included, ends the session the moment its FIFO
+closes, and a module that answers to whatever owns `org.freedesktop.login1`
+must not end every session on a system where that is still elogind.
+`pam_systemd` went back to keeping it for the same reason (49f7149947,
+logind not yet restarted after an upgrade).
 
 `ReleaseSession` still matters: it ends the session when the login does,
 not when the leader exits, which differs for a display manager's worker

@@ -51,6 +51,13 @@ struct slpam_session {
         uint32_t uid;
         uint32_t vtnr;
         bool existing;
+        /*
+         * The reply's fd when it is a FIFO, -1 otherwise. A logind older
+         * than systemd v258 — elogind among them — ends the session when
+         * that FIFO is closed, so it must outlive the login; since v258,
+         * and slinit-logind 3.16, the fd is a placeholder and is closed.
+         */
+        int fifo_fd;
 };
 
 void slpam_session_clear(struct slpam_session *s);
@@ -70,8 +77,9 @@ enum {
  * falls back to CreateSession with the pid, as pam_systemd does against an
  * older logind.
  *
- * The fd in the reply is closed here: since systemd v258 and slinit-logind
- * 3.16 a session ends with its leader, and the fd is a placeholder.
+ * The fd in the reply is closed here unless it is a FIFO (see fifo_fd):
+ * since systemd v258 and slinit-logind 3.16 a session ends with its
+ * leader, and the fd is a placeholder.
  *
  * props are the session's properties (resources.h), n_props of them.
  *

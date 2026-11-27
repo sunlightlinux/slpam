@@ -293,6 +293,23 @@ class Registration(Case):
         self.assertEqual(opened, before + 1, "only the inhibitor lock should stay open during the session")
         self.assertEqual(closed, before)
 
+    def test_an_old_logind_keeps_its_session_fifo_until_logout(self):
+        # A logind before v258 (elogind) ends the session when the FIFO it
+        # handed out is closed: the module holds it for the session, and
+        # closes it after ReleaseSession, not before.
+        r = self.login(mode="fifo")
+        self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+        before, opened, closed = r.fds
+        self.assertEqual(opened, before + 1, "the session FIFO was not kept")
+        self.assertEqual(closed, before, "the session FIFO outlived the logout")
+        release, = r.called("ReleaseSession")
+        self.assertTrue(release["fifo_open"], "the FIFO was closed before the release")
+
+    def test_a_placeholder_fd_is_not_kept(self):
+        r = self.login()
+        before, opened, closed = r.fds
+        self.assertEqual((opened, closed), (before, before))
+
     def test_three_hundred_logins_do_not_grow_the_heap(self):
         # -z nodelete is what this guards. Without it every pam_end()
         # unloaded libdbus and orphaned its process-wide state: about

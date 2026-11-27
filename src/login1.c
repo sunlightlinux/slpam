@@ -6,6 +6,8 @@
 #include <string.h>
 #include <syslog.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 
 #include <security/pam_ext.h>
@@ -69,7 +71,10 @@ void slpam_session_clear(struct slpam_session *s)
         free(s->path);
         free(s->runtime);
         free(s->seat);
+        if (s->fifo_fd >= 0)
+                close(s->fifo_fd);
         memset(s, 0, sizeof(*s));
+        s->fifo_fd = -1;
 }
 
 /* One (sv) entry of the properties array. */
@@ -207,6 +212,7 @@ int slpam_login1_create_session(pam_handle_t *handle, DBusConnection *conn,
         int fd = -1;
 
         memset(out, 0, sizeof(*out));
+        out->fifo_fd = -1;
         reply = call_create(handle, conn, c, uid, props, n_props, &busy);
         if (reply == NULL)
                 return busy ? SLPAM_CREATE_BUSY : SLPAM_CREATE_FAILED;
@@ -228,12 +234,22 @@ int slpam_login1_create_session(pam_handle_t *handle, DBusConnection *conn,
                 return SLPAM_CREATE_FAILED;
         }
         /*
-         * The fd is a placeholder (slinit-logind 3.16, systemd since v258)
-         * or the read end of a FIFO nothing watches (earlier slinit-logind).
-         * Either way a session does not end with it, so it is not kept.
+         * A placeholder (an eventfd from slinit-logind 3.16 and systemd
+         * v258) is closed. A FIFO is what a logind before v258 hands out —
+         * elogind, or systemd-logind not yet restarted after an upgrade —
+         * and that logind ends the session the moment it is closed, so it
+         * is kept, above stdio and close-on-exec, as pam_systemd has kept
+         * it again since its fix for exactly this (49f7149947). Earlier
+         * slinit-logind returned a FIFO it never watched; keeping it costs
+         * one fd.
          */
-        if (fd >= 0)
+        if (fd >= 0) {
+                struct stat st;
+
+                if (fstat(fd, &st) == 0 && S_ISFIFO(st.st_mode))
+                        out->fifo_fd = fcntl(fd, F_DUPFD_CLOEXEC, 3);
                 close(fd);
+        }
 
         out->id = strdup(id);
         out->path = strdup(path);

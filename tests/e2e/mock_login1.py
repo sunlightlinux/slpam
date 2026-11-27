@@ -13,6 +13,8 @@ MODE is how CreateSession answers:
     ok          a new session, c7
     seat        the same, on seat0 and VT 3
     old         CreateSessionWithPIDFD is an unknown method; CreateSession works
+    fifo        as ok, but the session fd is a FIFO, as from a logind before
+                v258 (elogind), which ends the session when it is closed
     busy        org.freedesktop.login1.SessionBusy
     denied      org.freedesktop.DBus.Error.AccessDenied
     otheruid    a session that belongs to another user
@@ -47,9 +49,29 @@ def properties(props):
 
 
 def placeholder_fd():
+    """What slinit-logind 3.16 and systemd v258 return: an eventfd."""
+    fd = os.eventfd(0, os.EFD_CLOEXEC)
+    try:
+        return dbus.types.UnixFd(fd)
+    finally:
+        os.close(fd)
+
+
+def session_fifo():
+    """What a logind before v258 returns: the read end of a FIFO it watches.
+
+    The write end is kept here, so the test can see whether the module
+    still holds the read end: while it does, writes succeed.
+    """
     r, w = os.pipe()
-    os.close(w)
-    return dbus.types.UnixFd(r)
+    FIFOS.append(w)
+    try:
+        return dbus.types.UnixFd(r)
+    finally:
+        os.close(r)
+
+
+FIFOS = []
 
 
 def pid_of(pidfd):
@@ -64,6 +86,17 @@ def pid_of(pidfd):
     return -1
 
 
+def fifo_open():
+    """Whether the module still holds the session FIFO it was given, or None."""
+    if not FIFOS:
+        return None
+    try:
+        os.write(FIFOS[-1], b"x")
+        return True
+    except BrokenPipeError:
+        return False
+
+
 class Error(dbus.DBusException):
     def __init__(self, name, message):
         super().__init__(message)
@@ -75,7 +108,7 @@ class Manager(dbus.service.Object):
         on_seat = MODE == "seat" and tty.startswith("tty")
         return ("c7", dbus.ObjectPath("/org/freedesktop/login1/session/c7"),
                 "/nonexistent/slpam" if MODE == "noruntime" else RUNTIME,
-                placeholder_fd(),
+                session_fifo() if MODE == "fifo" else placeholder_fd(),
                 dbus.UInt32(uid + 1 if MODE == "otheruid" else uid),
                 "seat0" if on_seat else "", dbus.UInt32(3 if on_seat else 0), False)
 
@@ -108,7 +141,7 @@ class Manager(dbus.service.Object):
 
     @dbus.service.method(IFACE, in_signature="s", out_signature="")
     def ReleaseSession(self, session_id):
-        record("ReleaseSession", id=str(session_id))
+        record("ReleaseSession", id=str(session_id), fifo_open=fifo_open())
 
     @dbus.service.method(IFACE, in_signature="ssss", out_signature="h")
     def Inhibit(self, what, who, why, mode):
