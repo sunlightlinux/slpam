@@ -2,6 +2,7 @@
 
 #define _GNU_SOURCE
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +14,7 @@
 #include "context.h"
 #include "options.h"
 #include "osc.h"
+#include "resources.h"
 
 static int failures;
 
@@ -241,6 +243,150 @@ static void test_caps(void)
                 }
 }
 
+static void count_limit_warning(void *userdata, const char *key, const char *value)
+{
+        struct warned *w = userdata;
+
+        w->n++;
+        snprintf(w->last, sizeof(w->last), "%s=%s", key, value);
+}
+
+static void test_resources(void)
+{
+        static const struct { const char *in; int ok; uint64_t want; } sizes[] = {
+                { "111", 1, 111 }, { "111.4", 1, 111 }, { " 112 B", 1, 112 }, { " 112.6 B", 1, 112 },
+                { "3.5K", 1, 3 * 1024 + 512 }, { "3. K", 1, 3 * 1024 }, { "3.0 K", 1, 3 * 1024 },
+                { "3. 0 K", 0, 0 }, { " 4 M 11.5K", 1, 4 * 1024 * 1024 + 11 * 1024 + 512 },
+                { "3B3.5G", 0, 0 }, { "3.5G3B", 1, 3ULL * 1024 * 1024 * 1024 + 512ULL * 1024 * 1024 + 3 },
+                { "3.5G 4B", 1, 3ULL * 1024 * 1024 * 1024 + 512ULL * 1024 * 1024 + 4 },
+                { "3B3G4T", 0, 0 }, { "4T3G3B", 1, (4ULL << 40) + (3ULL << 30) + 3 },
+                { " 4 T 3 G 3 B", 1, (4ULL << 40) + (3ULL << 30) + 3 }, { "12P", 1, 12ULL << 50 },
+                { "12P12P", 0, 0 }, { "3E 2P", 1, (3ULL << 60) + (2ULL << 50) },
+                { "12X", 0, 0 }, { "12.5X", 0, 0 }, { "12.5e3", 0, 0 },
+                { "1024E", 0, 0 }, { "-1", 0, 0 }, { "-1024E", 0, 0 }, { "-1024P", 0, 0 },
+                { "-10B 20K", 0, 0 }, { "", 0, 0 }, { "1.5G", 1, 3ULL << 29 },
+                { "18446744073709551615", 1, UINT64_MAX }, { "18446744073709551616", 0, 0 },
+                { "16E", 0, 0 }, { "15.99999E", 0, 0 }, { "15E", 1, 15ULL << 60 },
+        };
+        for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+                uint64_t v = 12345;
+                int r = slpam_parse_size(sizes[i].in, &v);
+
+                if ((r == 0) != sizes[i].ok || (r == 0 && sizes[i].want != 0 && v != sizes[i].want) ||
+                    (r != 0 && v != 12345)) {
+                        printf("FAIL parse_size(\"%s\") = %d, %llu\n", sizes[i].in, r, (unsigned long long) v);
+                        failures++;
+                }
+        }
+
+        static const struct { const char *in; int want; } pm[] = {
+                { "0%", 0 }, { "55%", 5500 }, { "55.5%", 5550 }, { "55.50%", 5550 }, { "55.53%", 5553 },
+                { "100%", 10000 }, { "100.1%", -ERANGE }, { "1000%", -ERANGE }, { "0.01%", 1 },
+                { "55.531%", -EINVAL }, { "55.%", -EINVAL }, { ".5%", -EINVAL }, { "05%", -EINVAL },
+                { "-5%", -EINVAL }, { "+5%", -EINVAL }, { "5", -EINVAL }, { "%", -EINVAL },
+                { "5 %", -EINVAL }, { "55.5\xe2\x80\xb0", 555 }, { "55\xe2\x80\xb0", 550 },
+                { "55.55\xe2\x80\xb0", -EINVAL }, { "1000\xe2\x80\xb0", 10000 },
+                { "1001\xe2\x80\xb0", -ERANGE }, { "5555\xe2\x80\xb1", 5555 },
+                { "5.5\xe2\x80\xb1", -EINVAL }, { "10000\xe2\x80\xb1", 10000 },
+        };
+        for (size_t i = 0; i < sizeof(pm) / sizeof(pm[0]); i++)
+                expect_int(pm[i].in, slpam_parse_permyriad(pm[i].in), pm[i].want);
+
+        static const struct { const char *in; int ok; uint64_t want; } secs[] = {
+                { "5s", 1, 5000000 }, { "5", 1, 5000000 }, { " 5 s ", 1, 5000000 },
+                { "1h 30min", 1, 5400000000ULL }, { "1h30m", 1, 5400000000ULL },
+                { "2.5s", 1, 2500000 }, { ".5s", 1, 500000 }, { "3.", 0, 0 }, { "3.sec", 0, 0 },
+                { "12.34.56", 0, 0 }, { "12.34 .56", 1, 12900000 }, { "12.34s.56", 1, 12900000 },
+                { "1M", 1, 2629800000000ULL }, { "1y", 1, 31557600000000ULL }, { "5ms", 1, 5000 },
+                { "5us", 1, 5 }, { "5\xc2\xb5s", 1, 5 }, { "1w", 1, 604800000000ULL },
+                { "infinity", 1, UINT64_MAX }, { " infinity ", 1, UINT64_MAX }, { "infinityx", 0, 0 },
+                { "-5s", 0, 0 }, { "", 0, 0 }, { " ", 0, 0 }, { "5x", 0, 0 },
+                { "18446744073709551615", 0, 0 }, { "100000000000y", 0, 0 },
+        };
+        for (size_t i = 0; i < sizeof(secs) / sizeof(secs[0]); i++) {
+                uint64_t v = 7;
+                int r = slpam_parse_sec(secs[i].in, &v);
+
+                if ((r == 0) != secs[i].ok || (r == 0 && v != secs[i].want) || (r != 0 && v != 7)) {
+                        printf("FAIL parse_sec(\"%s\") = %d, %llu\n", secs[i].in, r, (unsigned long long) v);
+                        failures++;
+                }
+        }
+
+        {
+                uint64_t v = 9;
+
+                expect_int("weight idle cpu", slpam_parse_weight("idle", 1, &v), 0);
+                expect_mask("weight idle cpu value", v, 0);
+                expect_int("weight idle io", slpam_parse_weight("idle", 0, &v), -EINVAL);
+                expect_int("weight 0", slpam_parse_weight("0", 0, &v), -ERANGE);
+                expect_int("weight 10001", slpam_parse_weight("10001", 1, &v), -ERANGE);
+                expect_int("weight 1", slpam_parse_weight("1", 0, &v), 0);
+                expect_int("weight 10000", slpam_parse_weight("10000", 0, &v), 0);
+                expect_int("weight 100x", slpam_parse_weight("100x", 0, &v), -EINVAL);
+                expect_int("u64 +5", slpam_parse_u64("+5", &v), -EINVAL);
+                expect_int("u64 ' 5'", slpam_parse_u64(" 5", &v), -EINVAL);
+                expect_int("u64 0x10", slpam_parse_u64("0x10", &v), -EINVAL);
+        }
+
+        {
+                const struct slpam_limits l = { .memory_max = "200M", .tasks_max = "50",
+                                                .cpu_weight = "idle", .io_weight = "340",
+                                                .runtime_max_sec = "1h" };
+                struct slpam_property p[SLPAM_LIMITS_MAX];
+                struct warned w = { 0 };
+                size_t n = slpam_limits_properties(&l, p, count_limit_warning, &w);
+
+                expect_int("limits all n", (long) n, 5);
+                expect_int("limits all warnings", w.n, 0);
+                if (n == 5) {
+                        expect_str("limits", "0", p[0].name, "MemoryMax");
+                        expect_mask("limits MemoryMax", p[0].value, 200ULL << 20);
+                        expect_str("limits", "1", p[1].name, "RuntimeMaxUSec");
+                        expect_mask("limits RuntimeMaxUSec", p[1].value, 3600000000ULL);
+                        expect_str("limits", "2", p[2].name, "TasksMax");
+                        expect_mask("limits TasksMax", p[2].value, 50);
+                        expect_str("limits", "3", p[3].name, "CPUWeight");
+                        expect_mask("limits CPUWeight", p[3].value, 0);
+                        expect_str("limits", "4", p[4].name, "IOWeight");
+                        expect_mask("limits IOWeight", p[4].value, 340);
+                }
+        }
+        {
+                const struct slpam_limits l = { .memory_max = "50%", .tasks_max = "infinity",
+                                                .runtime_max_sec = "infinity", .cpu_weight = "" };
+                struct slpam_property p[SLPAM_LIMITS_MAX];
+                size_t n = slpam_limits_properties(&l, p, NULL, NULL);
+
+                expect_int("limits scale n", (long) n, 1);
+                if (n == 1) {
+                        expect_str("limits", "scale", p[0].name, "MemoryMaxScale");
+                        expect_int("limits scale type", p[0].type, 'u');
+                        expect_mask("limits scale value", p[0].value, 2147483648ULL);
+                }
+        }
+        {
+                const struct slpam_limits l = { .memory_max = "infinity" };
+                struct slpam_property p[SLPAM_LIMITS_MAX];
+                size_t n = slpam_limits_properties(&l, p, NULL, NULL);
+
+                expect_int("limits infinity n", (long) n, 1);
+                if (n == 1)
+                        expect_mask("limits infinity", p[0].value, UINT64_MAX);
+        }
+        {
+                const struct slpam_limits l = { .memory_max = "lots", .tasks_max = "-1",
+                                                .cpu_weight = "0", .io_weight = "idle",
+                                                .runtime_max_sec = "soon" };
+                struct slpam_property p[SLPAM_LIMITS_MAX];
+                struct warned w = { 0 };
+                size_t n = slpam_limits_properties(&l, p, count_limit_warning, &w);
+
+                expect_int("limits bad n", (long) n, 0);
+                expect_int("limits bad warnings", w.n, 5);
+        }
+}
+
 static void test_osc(void)
 {
         static const uint8_t id[16] = { 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
@@ -421,11 +567,12 @@ int main(void)
 
         test_options();
         test_caps();
+        test_resources();
         test_osc();
         test_area();
 
         if (failures == 0)
-                printf("ok: %zu table cases, options, capabilities, osc and area\n", sizeof(cases) / sizeof(cases[0]) +
+                printf("ok: %zu table cases, options, capabilities, resources, osc and area\n", sizeof(cases) / sizeof(cases[0]) +
                        sizeof(vtnrs) / sizeof(vtnrs[0]) + sizeof(stats) / sizeof(stats[0]));
         return failures != 0;
 }

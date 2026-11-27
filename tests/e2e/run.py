@@ -66,6 +66,8 @@ class Bus:
         cc = os.environ.get("CC", "cc")
         run(cc, "-O1", "-g", "-Wall", "-Wextra", os.path.join(HERE, "pamapp.c"),
             "-o", os.path.join(BUILD, "pamapp"), "-lpam")
+        run(cc, "-shared", "-fPIC", "-O1", "-Wall", "-Wextra", os.path.join(HERE, "setdata.c"),
+            "-o", os.path.join(BUILD, "setdata.so"))
         run(cc, "-shared", "-fPIC", "-O1", "-Wall", "-Wextra", os.path.join(HERE, "getpw_shim.c"),
             "-o", os.path.join(BUILD, "getpw_shim.so"), "-ldl")
         self.daemon = subprocess.Popen(
@@ -137,8 +139,11 @@ class Case(unittest.TestCase):
         os.makedirs(os.path.join(self.dir, "pam.d"))
 
     def login(self, mode="ok", options="", tty="tty3", pamenv=(), environ=None, args=(),
-              fake_home=False, on_pty=False):
+              fake_home=False, on_pty=False, data=()):
         with open(os.path.join(self.dir, "pam.d", "svc"), "w") as f:
+            if data:
+                # What a module earlier in the stack leaves for this one.
+                f.write("session required %s %s\n" % (os.path.join(BUILD, "setdata.so"), " ".join(data)))
             f.write("session required %s %s\n" % (BUS.module, options))
         log = os.path.join(self.dir, "calls")
         report = os.path.join(self.dir, "report")
@@ -321,6 +326,38 @@ class RuntimeDirectory(Case):
         self.addCleanup(s.close)
         r = self.login()
         self.assertEqual(r.env["DBUS_SESSION_BUS_ADDRESS"], "unix:path=%s/bus" % self.runtime)
+
+
+class Limits(Case):
+    def test_none_given_sends_no_properties(self):
+        r = self.login()
+        self.assertEqual(r.called("CreateSessionWithPIDFD")[0]["properties"], {})
+
+    def test_systemd_data_becomes_properties(self):
+        r = self.login(data=["systemd.memory_max=200M", "systemd.tasks_max=50",
+                             "systemd.cpu_weight=idle", "systemd.io_weight=340",
+                             "systemd.runtime_max_sec=1h"])
+        self.assertEqual((r.status, r.opened), (0, PAM_SUCCESS))
+        props = r.called("CreateSessionWithPIDFD")[0]["properties"]
+        self.assertEqual(props, {"MemoryMax": ["t", 200 << 20], "TasksMax": ["t", 50],
+                                 "CPUWeight": ["t", 0], "IOWeight": ["t", 340],
+                                 "RuntimeMaxUSec": ["t", 3600 * 10**6]})
+
+    def test_a_percentage_is_a_scale(self):
+        r = self.login(data=["systemd.memory_max=50%"])
+        props = r.called("CreateSessionWithPIDFD")[0]["properties"]
+        self.assertEqual(props, {"MemoryMaxScale": ["u", 2147483648]})
+
+    def test_the_older_call_carries_them_too(self):
+        r = self.login(mode="old", data=["systemd.tasks_max=7"])
+        self.assertEqual(r.called("CreateSession")[0]["properties"], {"TasksMax": ["t", 7]})
+
+    def test_a_value_that_cannot_be_parsed_is_left_out_not_fatal(self):
+        r = self.login(data=["systemd.memory_max=lots", "systemd.tasks_max=-1",
+                             "systemd.io_weight=0", "systemd.cpu_weight=20"])
+        self.assertEqual((r.status, r.opened), (0, PAM_SUCCESS))
+        props = r.called("CreateSessionWithPIDFD")[0]["properties"]
+        self.assertEqual(props, {"CPUWeight": ["t", 20]})
 
 
 class Inhibit(Case):

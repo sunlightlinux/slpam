@@ -45,9 +45,9 @@ MODULE = src/pam_slinit.so
 # pam_slinit.c is the order of things; each other file is one concern.
 # docs/ARCHITECTURE.md says which and why the line falls where it does.
 SRCS   = src/pam_slinit.c src/pamutil.c src/options.c src/login1.c src/display.c \
-         src/environment.c src/marker.c src/caps.c src/context.c src/osc.c src/area.c
+         src/environment.c src/marker.c src/caps.c src/resources.c src/context.c src/osc.c src/area.c
 HDRS   = src/pamutil.h src/options.h src/login1.h src/display.h src/environment.h \
-         src/marker.h src/caps.h src/context.h src/osc.h src/area.h
+         src/marker.h src/caps.h src/resources.h src/context.h src/osc.h src/area.h
 
 all: $(MODULE)
 
@@ -61,7 +61,7 @@ TEST = tests/test_context
 
 # Only the files with neither PAM nor libdbus in them: what is tested here
 # is the logic, not the plumbing, which `make e2e` covers.
-TEST_SRCS = tests/test_context.c src/context.c src/osc.c src/area.c src/options.c src/caps.c
+TEST_SRCS = tests/test_context.c src/context.c src/osc.c src/area.c src/options.c src/caps.c src/resources.c
 
 $(TEST): $(TEST_SRCS) $(HDRS)
 	$(CC) -O0 -g -Wall -Wextra -Isrc $(TEST_SRCS) -o $@

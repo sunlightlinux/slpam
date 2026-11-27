@@ -39,6 +39,13 @@ def record(call, **fields):
     log.write(json.dumps(dict(call=call, **fields)) + "\n")
 
 
+def properties(props):
+    """The (sv) array as {name: [signature, value]}."""
+    sig = {dbus.UInt64: "t", dbus.UInt32: "u", dbus.Int64: "x", dbus.Int32: "i"}
+    return {str(name): [sig.get(type(value), type(value).__name__), int(value)]
+            for name, value in props}
+
+
 def placeholder_fd():
     r, w = os.pipe()
     os.close(w)
@@ -84,7 +91,8 @@ class Manager(dbus.service.Object):
         record("CreateSessionWithPIDFD", uid=int(uid), leader=pid_of(pidfd), service=str(service),
                type=str(typ), **{"class": str(cls)}, desktop=str(desktop), seat=str(seat),
                vtnr=int(vtnr), tty=str(tty), display=str(display), remote=bool(remote),
-               ruser=str(ruser), rhost=str(rhost), flags=int(flags))
+               ruser=str(ruser), rhost=str(rhost), flags=int(flags),
+               properties=properties(props))
         if MODE == "old":
             raise Error("org.freedesktop.DBus.Error.UnknownMethod", "no such method")
         self.refuse()
@@ -93,7 +101,8 @@ class Manager(dbus.service.Object):
     @dbus.service.method(IFACE, in_signature="uusssssussbssa(sv)", out_signature="soshusub")
     def CreateSession(self, uid, pid, service, typ, cls, desktop, seat, vtnr, tty, display,
                       remote, ruser, rhost, props):
-        record("CreateSession", uid=int(uid), leader=int(pid), type=str(typ), tty=str(tty))
+        record("CreateSession", uid=int(uid), leader=int(pid), type=str(typ), tty=str(tty),
+               properties=properties(props))
         self.refuse()
         return self.reply(int(uid), str(tty))
 

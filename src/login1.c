@@ -72,8 +72,34 @@ void slpam_session_clear(struct slpam_session *s)
         memset(s, 0, sizeof(*s));
 }
 
+/* One (sv) entry of the properties array. */
+static bool append_property(DBusMessageIter *array, const struct slpam_property *p)
+{
+        DBusMessageIter entry, variant;
+        dbus_uint64_t t = p->value;
+        dbus_uint32_t u = (dbus_uint32_t) p->value;
+        const char sig[2] = { p->type, '\0' };
+
+        if (!dbus_message_iter_open_container(array, DBUS_TYPE_STRUCT, NULL, &entry))
+                return false;
+        if (!dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &p->name) ||
+            !dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, sig, &variant)) {
+                dbus_message_iter_abandon_container(array, &entry);
+                return false;
+        }
+        if (!(p->type == 'u' ? dbus_message_iter_append_basic(&variant, DBUS_TYPE_UINT32, &u)
+                             : dbus_message_iter_append_basic(&variant, DBUS_TYPE_UINT64, &t)) ||
+            !dbus_message_iter_close_container(&entry, &variant)) {
+                dbus_message_iter_abandon_container(&entry, &variant);
+                dbus_message_iter_abandon_container(array, &entry);
+                return false;
+        }
+        return dbus_message_iter_close_container(array, &entry);
+}
+
 static bool append_create_args(DBusMessage *m, const struct slpam_context *c, uid_t uid,
-                               bool with_pidfd, int pidfd)
+                               bool with_pidfd, int pidfd,
+                               const struct slpam_property *properties, size_t n_properties)
 {
         DBusMessageIter it, props;
         dbus_uint32_t u32 = uid, vt = c->vtnr, pid = (dbus_uint32_t) getpid();
@@ -105,14 +131,19 @@ static bool append_create_args(DBusMessage *m, const struct slpam_context *c, ui
                         return false;
         if (with_pidfd && !dbus_message_iter_append_basic(&it, DBUS_TYPE_UINT64, &flags))
                 return false;
-        /* No properties yet; MemoryMax and friends are TODO.md step 5. */
         if (!dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "(sv)", &props))
                 return false;
+        for (size_t i = 0; i < n_properties; i++)
+                if (!append_property(&props, &properties[i])) {
+                        dbus_message_iter_abandon_container(&it, &props);
+                        return false;
+                }
         return dbus_message_iter_close_container(&it, &props);
 }
 
 static DBusMessage *call_create(pam_handle_t *handle, DBusConnection *conn,
-                                const struct slpam_context *c, uid_t uid, bool *busy)
+                                const struct slpam_context *c, uid_t uid,
+                                const struct slpam_property *props, size_t n_props, bool *busy)
 {
         int pidfd = (int) syscall(SYS_pidfd_open, getpid(), 0);
         bool with_pidfd = pidfd >= 0 && dbus_connection_can_send_type(conn, DBUS_TYPE_UNIX_FD);
@@ -125,7 +156,7 @@ static DBusMessage *call_create(pam_handle_t *handle, DBusConnection *conn,
                                                               with_pidfd ? "CreateSessionWithPIDFD"
                                                                          : "CreateSession");
 
-                if (m == NULL || !append_create_args(m, c, uid, with_pidfd, pidfd)) {
+                if (m == NULL || !append_create_args(m, c, uid, with_pidfd, pidfd, props, n_props)) {
                         if (m != NULL)
                                 dbus_message_unref(m);
                         pam_syslog(handle, LOG_ERR, "out of memory building CreateSession");
@@ -163,6 +194,7 @@ static DBusMessage *call_create(pam_handle_t *handle, DBusConnection *conn,
 
 int slpam_login1_create_session(pam_handle_t *handle, DBusConnection *conn,
                                 const struct slpam_context *c, uid_t uid,
+                                const struct slpam_property *props, size_t n_props,
                                 struct slpam_session *out)
 {
         DBusMessage *reply;
@@ -174,7 +206,7 @@ int slpam_login1_create_session(pam_handle_t *handle, DBusConnection *conn,
         int fd = -1;
 
         memset(out, 0, sizeof(*out));
-        reply = call_create(handle, conn, c, uid, &busy);
+        reply = call_create(handle, conn, c, uid, props, n_props, &busy);
         if (reply == NULL)
                 return busy ? SLPAM_CREATE_BUSY : SLPAM_CREATE_FAILED;
 

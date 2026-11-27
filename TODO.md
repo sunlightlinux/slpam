@@ -24,9 +24,10 @@ seat and VT from an X display, `SessionBusy`, class `none`,
 owner, `HOME`, `inhibit=`, areas, the OSC session markers, shell
 credentials, `debug=`. README.md lists what still differs and why.
 
-Left: `pam_slinit.8`. `MemoryMax` and the other limits are not elogind
-parity — elogind compiles them out (`#if 0`) — so they wait until
-slinit-logind does something with the properties array.
+Left: `pam_slinit.8`. `MemoryMax` and the other limits are now sent as
+`pam_systemd` sends them; they take effect once slinit-logind applies
+the properties array to the session's cgroup (`/sys/fs/cgroup/<id>`),
+which it does not yet.
 
 `make e2e` covers the calls themselves, through a PAM application and a
 mock `org.freedesktop.login1`; README.md, "Testing", says what is in it.

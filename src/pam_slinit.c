@@ -34,6 +34,7 @@
 #include "context.h"
 #include "display.h"
 #include "environment.h"
+#include "resources.h"
 #include "login1.h"
 #include "marker.h"
 #include "options.h"
@@ -123,6 +124,43 @@ static int release_created(pam_handle_t *handle, const struct slpam_options *o)
         return r;
 }
 
+static void warn_limit(void *userdata, const char *key, const char *value)
+{
+        pam_syslog(userdata, LOG_WARNING, "cannot parse %s, ignoring: %s", key, value);
+}
+
+/* A string another module left with pam_set_data(), or NULL. */
+static const char *data_string(pam_handle_t *handle, const char *name)
+{
+        const void *v = NULL;
+
+        return pam_get_data(handle, name, &v) == PAM_SUCCESS ? v : NULL;
+}
+
+/*
+ * The session's resource limits, from the PAM data pam_systemd reads them
+ * from ("systemd.memory_max" and its siblings), so a module written to
+ * set them for pam_systemd sets them for this one too.
+ */
+static size_t session_properties(pam_handle_t *handle, const struct slpam_options *o,
+                                 struct slpam_property *props)
+{
+        const struct slpam_limits l = {
+                .memory_max = data_string(handle, "systemd.memory_max"),
+                .tasks_max = data_string(handle, "systemd.tasks_max"),
+                .cpu_weight = data_string(handle, "systemd.cpu_weight"),
+                .io_weight = data_string(handle, "systemd.io_weight"),
+                .runtime_max_sec = data_string(handle, "systemd.runtime_max_sec"),
+        };
+        size_t n = slpam_limits_properties(&l, props, warn_limit, handle);
+
+        if (o->debug)
+                for (size_t i = 0; i < n; i++)
+                        pam_syslog(handle, LOG_DEBUG, "session property %s=%llu", props[i].name,
+                                   (unsigned long long) props[i].value);
+        return n;
+}
+
 /*
  * Registers the session and exports what describes it. *runtime comes back
  * malloc'd when the session has a runtime directory this user may be
@@ -134,8 +172,10 @@ static int register_session(pam_handle_t *handle, const struct slpam_options *o,
                             const struct slpam_context *c, const struct passwd *pw,
                             char **runtime_out, char **session_id)
 {
+        struct slpam_property props[SLPAM_LIMITS_MAX];
         struct slpam_session s;
         DBusConnection *conn;
+        size_t n_props;
         char vtbuf[16];
         int r;
 
@@ -159,10 +199,11 @@ static int register_session(pam_handle_t *handle, const struct slpam_options *o,
                            slpam_nz(c->tty), slpam_nz(c->display), c->remote ? "yes" : "no",
                            slpam_nz(c->remote_user), slpam_nz(c->remote_host));
 
+        n_props = session_properties(handle, o, props);
         conn = slpam_bus_open(handle);
         if (conn == NULL)
                 return PAM_SESSION_ERR;
-        switch (slpam_login1_create_session(handle, conn, c, pw->pw_uid, &s)) {
+        switch (slpam_login1_create_session(handle, conn, c, pw->pw_uid, props, n_props, &s)) {
         case SLPAM_CREATE_OK:
                 break;
         case SLPAM_CREATE_BUSY:

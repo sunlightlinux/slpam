@@ -163,6 +163,15 @@ happens when no session was registered.
   `shell.welcome` from `$CREDENTIALS_DIRECTORY`, if the service has one,
   become `SHELL_PROMPT_PREFIX`, `SHELL_PROMPT_SUFFIX` and `SHELL_WELCOME`.
 - **`XDG_SESSION_EXTRA_DEVICE_ACCESS`** is carried into the session.
+- **Resource limits.** A module earlier in the stack can give the session
+  limits with `pam_set_data()` under `systemd.memory_max`,
+  `systemd.tasks_max`, `systemd.cpu_weight`, `systemd.io_weight` and
+  `systemd.runtime_max_sec`, as for `pam_systemd`. They go to
+  `CreateSession` as `MemoryMax` (or `MemoryMaxScale` for a percentage),
+  `TasksMax`, `CPUWeight`, `IOWeight` and `RuntimeMaxUSec`, parsed by the
+  rules systemd uses (`src/resources.c`): `1.5G`, `50%`, `1h 30min`,
+  `idle`. A value that does not parse is logged and left out; the login
+  goes on. See below for what slinit-logind does with them.
 - **Capabilities.** `default-capability-bounding-set=` and
   `default-capability-ambient-set=` take a comma-separated list of
   capabilities (`CAP_WAKE_ALARM,CAP_BLOCK_SUSPEND`, any case, or numbers);
@@ -252,8 +261,10 @@ variable from a user's.
   inheritable set rather than replacing it.
 - **User records.** No umask, nice level, rlimits, capability sets, `TZ`,
   `LANG` or default area from systemd's JSON user records.
-- **Resource limits.** `systemd.memory_max` and its siblings are not sent
-  as session properties.
+- **Resource limits are sent, not yet enforced.** The properties go out
+  exactly as `pam_systemd` sends them (below), but slinit-logind accepts
+  the array and does nothing with it yet, so a limit set this way does not
+  hold until it does. The module cannot tell; it does not pretend to.
 
 Against `pam_elogind` there is one more: `PAM_TTY=cron` and `PAM_TTY=ssh`
 set the class only when none was given, as `pam_systemd` does, where
