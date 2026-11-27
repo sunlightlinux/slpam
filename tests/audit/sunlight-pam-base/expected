@@ -1,0 +1,2 @@
+/etc/pam.d/system-login:19: note: pam_dumb_runtime_dir.so after pam_slinit.so sets XDG_RUNTIME_DIR to /run/user/<uid> unconditionally, undoing an area login's runtime directory; slinit-logind creates /run/user/<uid> itself, so the line can go, or move above pam_slinit.so [login, sshd, system-local-login, system-login, system-remote-login]
+slpam-audit: 8 services, 5 with pam_slinit.so: 0 errors, 0 warnings, 1 note

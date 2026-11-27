@@ -55,6 +55,12 @@ Debian-style systems call it `common-session`):
 +session   optional   pam_slinit.so
 ```
 
+On Void and Sunlight the same file runs `pam_dumb_runtime_dir.so` right
+after; it sets `XDG_RUNTIME_DIR=/run/user/<uid>` whatever was there.
+slinit-logind creates that directory itself, so the line is redundant,
+and it undoes the runtime directory of an area login (`area=`): drop it,
+or move it above `pam_slinit.so`.
+
 Keep the leading `-` if the line had one, keep `optional`, and keep any
 arguments: `class=`, `type=`, `desktop=`, `debug` mean the same here.
 

@@ -610,6 +610,7 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
 {
         struct stack session = { 0 }, auth = { 0 };
         const struct pamline *slinit = NULL;
+        bool has_area = false;
         size_t at = 0;
 
         load(service, "session", service, 0, &session, NULL, 0);
@@ -647,6 +648,7 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
         }
         (*checked)++;
         check_user_env(&auth, &session, at, service, ERROR, "pam_slinit.so");
+        has_area = arg_value(slinit, "area") != NULL;
 
         for (size_t i = 0; i < session.n; i++) {
                 const struct pamline *l = &session.lines[i];
@@ -660,11 +662,23 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
                 else if (is_module(l, "pam_elogind.so") || is_module(l, "pam_systemd.so"))
                         report(l->file, l->lineno, service, WARNING,
                                "%s and pam_slinit.so both register sessions; keep one", l->module);
-                else if (is_module(l, "pam_dumb_runtime_dir.so") ||
-                         (is_module(l, "pam_turnstile.so") && i > at))
+                /*
+                 * pam_dumb_runtime_dir sets XDG_RUNTIME_DIR=/run/user/<uid>
+                 * with no regard for what is there (it never calls
+                 * pam_getenv). After pam_slinit.so that undoes an area's
+                 * runtime directory; before it, nothing.
+                 */
+                else if (is_module(l, "pam_dumb_runtime_dir.so") && i > at)
+                        report(l->file, l->lineno, service, has_area ? WARNING : NOTE,
+                               "pam_dumb_runtime_dir.so after pam_slinit.so sets XDG_RUNTIME_DIR to "
+                               "/run/user/<uid> unconditionally, undoing an area login's runtime "
+                               "directory%s; slinit-logind creates /run/user/<uid> itself, so the "
+                               "line can go, or move above pam_slinit.so",
+                               has_area ? " (this stack logs into one)" : "");
+                else if (is_module(l, "pam_turnstile.so") && i > at)
                         report(l->file, l->lineno, service, NOTE,
-                               "%s also manages XDG_RUNTIME_DIR, %s pam_slinit.so; check that "
-                               "the two agree", l->module, i > at ? "after" : "before");
+                               "pam_turnstile.so also manages XDG_RUNTIME_DIR, after pam_slinit.so; "
+                               "check that the two agree");
         }
 
         {

@@ -99,11 +99,21 @@ or
 .Cm requisite ,
 which refuses the login when slinit-logind cannot be reached.
 .It
-.Sy note :
-.Sy pam_dumb_runtime_dir.so
+.Sy note ,
 or
+.Sy warning
+when the module is given
+.Cm area= :
+.Sy pam_dumb_runtime_dir.so
+after the module sets
+.Ev XDG_RUNTIME_DIR
+to
+.Pa /run/user/ Ns Ar uid
+unconditionally, undoing an area login's runtime directory.
+.It
+.Sy note :
 .Sy pam_turnstile.so
-also manage
+after the module also manages
 .Ev XDG_RUNTIME_DIR .
 .It
 .Sy warning
