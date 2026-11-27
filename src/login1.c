@@ -2,6 +2,7 @@
 
 #define _GNU_SOURCE
 
+#include <errno.h>
 #include <stdlib.h>
 #include <time.h>
 #include <string.h>
@@ -339,7 +340,8 @@ int slpam_login1_create_session(pam_handle_t *handle, DBusConnection *conn,
         }
         /*
          * A placeholder (an eventfd from slinit-logind 3.16 and systemd
-         * v258) is closed. A FIFO is what a logind before v258 hands out —
+         * v258) is closed. A FIFO (the write end of one) is what a logind
+         * before v258 hands out —
          * elogind, or systemd-logind not yet restarted after an upgrade —
          * and that logind ends the session the moment it is closed, so it
          * is kept, above stdio and close-on-exec, as pam_systemd has kept
@@ -350,8 +352,13 @@ int slpam_login1_create_session(pam_handle_t *handle, DBusConnection *conn,
         if (fd >= 0) {
                 struct stat st;
 
-                if (fstat(fd, &st) == 0 && S_ISFIFO(st.st_mode))
+                if (fstat(fd, &st) == 0 && S_ISFIFO(st.st_mode)) {
                         out->fifo_fd = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+                        if (out->fifo_fd < 0)
+                                pam_syslog(handle, LOG_WARNING,
+                                           "cannot keep the session FIFO, an old logind will end "
+                                           "the session now: %s", strerror(errno));
+                }
                 close(fd);
         }
 

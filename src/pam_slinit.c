@@ -128,15 +128,15 @@ static int release_created(pam_handle_t *handle, const struct slpam_options *o)
         if (pam_get_data(handle, SLPAM_DATA_SESSION_ID, &data) != PAM_SUCCESS || data == NULL)
                 return PAM_SUCCESS; /* nothing this handle created */
         conn = slpam_bus_open(handle);
-        if (conn == NULL)
-                return PAM_SESSION_ERR;
-        r = slpam_login1_release_session(handle, conn, data);
-        slpam_bus_close(conn);
+        if (conn != NULL) {
+                r = slpam_login1_release_session(handle, conn, data);
+                slpam_bus_close(conn);
+        } else
+                r = PAM_SESSION_ERR;
         if (r == PAM_SUCCESS && o->debug)
                 pam_syslog(handle, LOG_DEBUG, "released session %s", (const char *) data);
         /* Replacing the entry frees the id; a second close finds nothing. */
         (void) pam_set_data(handle, SLPAM_DATA_SESSION_ID, NULL, NULL);
-        close_session_fifo(handle);
         return r;
 }
 
@@ -265,6 +265,8 @@ static int register_session(pam_handle_t *handle, const struct slpam_options *o,
          */
         r = PAM_SUCCESS;
         if (s.fifo_fd >= 0) {
+                /* One a second open on this handle left: it has no cleanup to run. */
+                close_session_fifo(handle);
                 r = pam_set_data(handle, SLPAM_DATA_SESSION_FD, SLPAM_FD_TO_PTR(s.fifo_fd), NULL);
                 if (r == PAM_SUCCESS)
                         s.fifo_fd = -1;
@@ -474,6 +476,7 @@ out:
                         for (size_t i = 0; i < SLPAM_ELEMENTSOF(of_the_session); i++)
                                 (void) slpam_put(handle, of_the_session[i], NULL);
                 (void) release_created(handle, &o);
+                close_session_fifo(handle);
                 (void) pam_set_data(handle, SLPAM_DATA_INHIBIT_FD, NULL, NULL);
         }
         free(area);
@@ -492,6 +495,7 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_close_session(pam_handle_t *handle, int flags
                                                   int argc, const char **argv)
 {
         struct slpam_options o = { 0 };
+        int r;
 
         (void) flags;
         parse_args(handle, argc, argv, &o);
@@ -499,5 +503,14 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_close_session(pam_handle_t *handle, int flags
         slpam_marker_close(handle, &o);
         /* Replacing the entry runs its cleanup, which closes the lock. */
         (void) pam_set_data(handle, SLPAM_DATA_INHIBIT_FD, NULL, NULL);
-        return release_created(handle, &o);
+        r = release_created(handle, &o);
+        /*
+         * After the release, and whoever created the session: a FIFO an
+         * old logind handed out for a session that already existed is
+         * this handle's to close too. If the release could not reach the
+         * daemon, closing it is what still ends a session this handle
+         * created.
+         */
+        close_session_fifo(handle);
+        return r;
 }

@@ -313,6 +313,21 @@ class Registration(Case):
         release, = r.called("ReleaseSession")
         self.assertTrue(release["fifo_open"], "the FIFO was closed before the release")
 
+    def test_an_existing_sessions_fifo_is_closed_at_logout_too(self):
+        # Nothing to release (not this handle's session), but the FIFO the
+        # old logind handed this handle is still this handle's to close.
+        r = self.login(mode="fifoexisting")
+        self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+        self.assertEqual(r.called("ReleaseSession"), [])
+        before, opened, closed = r.fds
+        self.assertEqual((opened, closed), (before + 1, before))
+
+    def test_a_second_open_does_not_lose_the_first_fifo(self):
+        r = self.login(mode="fifoexisting", args=["--opens", "2"])
+        self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+        before, opened, closed = r.fds
+        self.assertEqual((opened, closed), (before + 1, before))
+
     def test_a_placeholder_fd_is_not_kept(self):
         r = self.login()
         before, opened, closed = r.fds

@@ -55,7 +55,6 @@ New arguments and a new program, so the next release is a minor one
   another base; refusing beats disagreeing silently.
 - Warnings about arguments read "unknown option: X, ignoring" and
   "cannot parse: X, ignoring".
-
 - The default `CFLAGS` add `-fstack-protector-strong`,
   `-fstack-clash-protection` and `-D_FORTIFY_SOURCE=2`; a packager's
   `CFLAGS` still replace them.

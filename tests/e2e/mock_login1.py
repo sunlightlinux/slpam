@@ -15,6 +15,7 @@ MODE is how CreateSession answers:
     old         CreateSessionWithPIDFD is an unknown method; CreateSession works
     noprops     as ok, but any non-empty properties array is refused with
                 EBUSY, as elogind refuses it
+    fifoexisting  as fifo, for a session that already existed
     fifo        as ok, but the session fd is a FIFO, as from a logind before
                 v258 (elogind), which ends the session when it is closed
     busy        org.freedesktop.login1.SessionBusy
@@ -60,10 +61,12 @@ def placeholder_fd():
 
 
 def session_fifo():
-    """What a logind before v258 returns: the read end of a FIFO it watches.
+    """What a logind before v258 returns: one end of a FIFO it watches.
 
-    The write end is kept here, so the test can see whether the module
-    still holds the read end: while it does, writes succeed.
+    systemd hands out the write end and reads the other; here it is the
+    other way round, so the test can see whether the module still holds
+    its end: while it does, writes succeed. The module only asks whether
+    the fd is a FIFO, so the direction does not matter to it.
     """
     r, w = os.pipe()
     FIFOS.append(w)
@@ -110,9 +113,10 @@ class Manager(dbus.service.Object):
         on_seat = MODE == "seat" and tty.startswith("tty")
         return ("c7", dbus.ObjectPath("/org/freedesktop/login1/session/c7"),
                 "/nonexistent/slpam" if MODE == "noruntime" else RUNTIME,
-                session_fifo() if MODE == "fifo" else placeholder_fd(),
+                session_fifo() if MODE in ("fifo", "fifoexisting") else placeholder_fd(),
                 dbus.UInt32(uid + 1 if MODE == "otheruid" else uid),
-                "seat0" if on_seat else "", dbus.UInt32(3 if on_seat else 0), False)
+                "seat0" if on_seat else "", dbus.UInt32(3 if on_seat else 0),
+                MODE == "fifoexisting")
 
     def refuse(self, props=()):
         if MODE == "noprops" and len(props) > 0:
