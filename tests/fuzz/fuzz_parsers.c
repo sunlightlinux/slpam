@@ -1,0 +1,188 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+/*
+ * libFuzzer harness for every parser in the module that takes a string
+ * from outside: a pam.d line's arguments, a capability list, the resource
+ * limits another module hands over, the PAM items and XDG_* variables a
+ * session is described from, /proc/<pid>/stat, and the OSC escaping of
+ * strings the user chose.
+ *
+ * The first byte picks the parser; the rest is its input. Besides "does
+ * not crash under ASan and UBSan", each target checks the promises its
+ * header makes — a permyriad is at most 10000, a parse that fails leaves
+ * its output alone, an escaped value carries no byte that could end the
+ * sequence — and aborts when one is broken, so the fuzzer reports it.
+ *
+ *   make fuzz FUZZ_SECONDS=60
+ */
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "area.h"
+#include "caps.h"
+#include "context.h"
+#include "options.h"
+#include "osc.h"
+#include "resources.h"
+
+#define CHECK(cond) do { if (!(cond)) { fprintf(stderr, "broken: %s\n", #cond); abort(); } } while (0)
+
+static void ignore3(void *u, const char *a, const char *b)
+{
+        (void) u;
+        (void) a;
+        (void) b;
+}
+
+static void ignore2(void *u, const char *a)
+{
+        (void) u;
+        (void) a;
+}
+
+/* Splits s at NUL bytes into at most max strings. */
+static int split(char *s, size_t len, const char **out, int max)
+{
+        int n = 0;
+        size_t i = 0;
+
+        while (i <= len && n < max) {
+                out[n++] = s + i;
+                i += strlen(s + i) + 1;
+        }
+        return n;
+}
+
+static void fuzz_options(char *s, size_t len)
+{
+        const char *argv[32];
+        int argc = split(s, len, argv, 32);
+        struct slpam_options o;
+
+        slpam_options_parse(&o, argc, argv, (UINT64_C(1) << 41) - 1, ignore3, NULL);
+        /* Every string the parser kept points into argv. */
+        const char *const kept[] = { o.session_class, o.type, o.desktop, o.area, o.inhibit,
+                                     o.inhibit_why };
+        for (size_t i = 0; i < sizeof(kept) / sizeof(kept[0]); i++)
+                CHECK(kept[i] == NULL || (kept[i] >= s && kept[i] <= s + len));
+        CHECK(o.capability_bounding_set == SLPAM_CAPS_UNSET || o.capability_bounding_set >> 63 == 0);
+}
+
+static void fuzz_caps(char *s, size_t len)
+{
+        uint64_t all = (UINT64_C(1) << 41) - 1, c = SLPAM_CAPS_UNSET;
+
+        (void) len;
+        slpam_caps_parse(s, all, &c, ignore2, NULL);
+        CHECK(c == SLPAM_CAPS_UNSET || c >> 63 == 0);
+        int n = slpam_cap_from_name(s);
+        CHECK(n >= -1 && n <= SLPAM_CAP_LIMIT);
+}
+
+static void fuzz_resources(char *s, size_t len)
+{
+        uint64_t v = 42;
+        int r;
+
+        (void) len;
+        r = slpam_parse_size(s, &v);
+        CHECK(r == 0 || v == 42);
+        v = 42;
+        r = slpam_parse_sec(s, &v);
+        CHECK(r == 0 || v == 42);
+        r = slpam_parse_permyriad(s);
+        CHECK(r <= 10000);
+        v = 42;
+        r = slpam_parse_weight(s, s[0] & 1, &v);
+        CHECK(r != 0 ? v == 42 : (v <= 10000));
+
+        struct slpam_limits l = { s, s, s, s, s };
+        struct slpam_property p[SLPAM_LIMITS_MAX];
+        size_t n = slpam_limits_properties(&l, p, ignore3, NULL);
+        CHECK(n <= SLPAM_LIMITS_MAX);
+        for (size_t i = 0; i < n; i++)
+                CHECK(p[i].type == 't' || (p[i].type == 'u' && p[i].value <= UINT32_MAX));
+}
+
+static void fuzz_context(char *s, size_t len)
+{
+        const char *f[8] = { 0 };
+        struct slpam_context c;
+
+        split(s, len, f, 8);
+        c = (struct slpam_context) {
+                .service = f[0], .type = f[1], .session_class = f[2], .seat = f[3],
+                .tty = f[4], .display = f[5], .remote_host = f[6], .vtnr = slpam_parse_vtnr(f[7]),
+        };
+        slpam_context_settle(&c);
+        CHECK(c.type != NULL && c.session_class != NULL);
+        CHECK(c.vtnr == 0 || c.seat == NULL || *c.seat == '\0' || strcmp(c.seat, "seat0") == 0);
+        CHECK(slpam_vtnr_from_stat(s) <= 63);
+        (void) slpam_is_localhost(s);
+        (void) slpam_area_name_ok(s);
+}
+
+static void fuzz_osc(char *s, size_t len)
+{
+        static const uint8_t id[16] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+        const char *f[6] = { 0 };
+        struct slpam_osc_identity who;
+        char *seq;
+
+        split(s, len, f, 6);
+        who = (struct slpam_osc_identity) {
+                .user = f[0], .hostname = f[1], .machine_id = f[2], .boot_id = f[3],
+                .comm = f[4], .target_user = f[5], .pid = 1, .session_id = f[0],
+        };
+        seq = slpam_osc_open(id, &who);
+        if (seq != NULL) {
+                /* ESC ] 3008 ; ... ESC \ : one ESC to open, one to close, none between. */
+                size_t n = strlen(seq), escs = 0;
+
+                CHECK(n >= 4 && seq[0] == '\033' && seq[n - 2] == '\033' && seq[n - 1] == '\\');
+                for (size_t i = 0; i < n; i++) {
+                        unsigned char ch = (unsigned char) seq[i];
+
+                        escs += ch == '\033';
+                        CHECK(ch >= 0x20 || ch == '\033');
+                        CHECK(ch < 0x7f);
+                }
+                CHECK(escs == 2);
+                free(seq);
+        }
+}
+
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
+{
+        char *s;
+
+        if (size < 1 || size > 4096)
+                return 0;
+        s = malloc(size);
+        if (s == NULL)
+                return 0;
+        memcpy(s, data + 1, size - 1);
+        s[size - 1] = '\0';
+        switch (data[0] % 5) {
+        case 0:
+                fuzz_options(s, size - 1);
+                break;
+        case 1:
+                fuzz_caps(s, size - 1);
+                break;
+        case 2:
+                fuzz_resources(s, size - 1);
+                break;
+        case 3:
+                fuzz_context(s, size - 1);
+                break;
+        default:
+                fuzz_osc(s, size - 1);
+                break;
+        }
+        free(s);
+        return 0;
+}

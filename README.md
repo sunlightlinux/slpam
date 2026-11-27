@@ -291,6 +291,7 @@ make test            # session rules, OSC sequences, area directories: no PAM, n
 make test-san        # the same under ASan and UBSan
 make e2e             # the module in a real PAM application, against a mock daemon
 make test-audit      # slpam-audit against the trees in tests/audit
+make fuzz            # libFuzzer over the parsers, FUZZ_SECONDS (60) long; needs clang
 make lint-man        # the manual pages through mandoc -Tlint, warnings fatal
 ```
 

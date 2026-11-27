@@ -156,6 +156,23 @@ jobs:
       - name: End-to-end tests as root
         run: sudo make e2e
 
+  # libFuzzer over every parser that takes a string from outside, under
+  # ASan and UBSan, with the invariants each header promises checked as it
+  # goes (tests/fuzz/fuzz_parsers.c). Two minutes per push finds the
+  # shallow things; a longer run is `make fuzz FUZZ_SECONDS=3600`.
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang
+
+      - name: Fuzz the parsers
+        run: make fuzz FUZZ_SECONDS=120
+
   # Void, where Sunlight's packaging comes from, ships a musl flavour, and
   # musl is where a GNU extension used without noticing stops compiling.
   # The first run of this job found one: renameat2() has no wrapper in

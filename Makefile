@@ -108,6 +108,22 @@ $(AUDIT_SAN): $(AUDIT_SRCS) src/options.h src/caps.h
 	$(CC) -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all \
 		-fno-omit-frame-pointer $(AUDIT_SRCS) -o $@
 
+# libFuzzer over every parser that takes a string from outside (options,
+# capability lists, resource limits, the session description, OSC
+# escaping), with ASan and UBSan, for FUZZ_SECONDS. Needs clang.
+FUZZ = tests/fuzz/fuzz_parsers
+FUZZ_SECONDS ?= 60
+FUZZ_SRCS = tests/fuzz/fuzz_parsers.c src/options.c src/caps.c src/resources.c \
+            src/context.c src/osc.c src/area.c
+
+$(FUZZ): $(FUZZ_SRCS) $(HDRS)
+	clang -O1 -g -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all -Isrc \
+		$(FUZZ_SRCS) -o $@
+
+fuzz: $(FUZZ)
+	mkdir -p tests/fuzz/corpus
+	./$(FUZZ) -max_total_time=$(FUZZ_SECONDS) -max_len=4096 tests/fuzz/corpus tests/fuzz/seeds
+
 # The module inside a real PAM application, against a mock slinit-logind on
 # a private bus. Needs dbus-daemon and python3 with dbus and gi; see
 # tests/e2e/run.py for what it does and does not show.
@@ -157,7 +173,8 @@ lint-man:
 	mandoc -Tlint -W warning $(MAN8)
 
 clean:
-	rm -f $(MODULE) $(AUDIT) $(AUDIT_SAN) $(TEST) $(TEST_SAN)
+	rm -f $(MODULE) $(AUDIT) $(AUDIT_SAN) $(TEST) $(TEST_SAN) $(FUZZ)
+	rm -rf tests/fuzz/corpus
 	rm -rf tests/e2e/_build
 
-.PHONY: all audit check test test-san test-audit e2e install lint-man clean
+.PHONY: all audit check fuzz test test-san test-audit e2e install lint-man clean

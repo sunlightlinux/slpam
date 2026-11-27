@@ -4,3 +4,7 @@ tests/test_context
 tests/test_context_san
 tests/e2e/_build/
 __pycache__/
+tests/fuzz/corpus/
+tests/fuzz/fuzz_parsers
+tools/slpam-audit
+tools/slpam-audit-san
