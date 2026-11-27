@@ -56,6 +56,10 @@ New arguments and a new program, so the next release is a minor one
 - Warnings about arguments read "unknown option: X, ignoring" and
   "cannot parse: X, ignoring".
 
+- The default `CFLAGS` add `-fstack-protector-strong`,
+  `-fstack-clash-protection` and `-D_FORTIFY_SOURCE=2`; a packager's
+  `CFLAGS` still replace them.
+
 ### Documentation
 
 - `docs/MIGRATING.md` (from `pam_elogind.so`, and back),
@@ -68,5 +72,5 @@ New arguments and a new program, so the next release is a minor one
   privileged containers, and logins through `login(1)` and `sshd`
   (`make integration`); CI runs all three.
 - `make fuzz` (libFuzzer over every parser, with invariants), `make
-  test-audit` (fourteen configuration trees, among them Void's stock
+  test-audit` (fifteen configuration trees, among them Void's stock
   `/etc/pam.d`, `sshd_config` and display-manager stacks).
