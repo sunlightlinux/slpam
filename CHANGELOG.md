@@ -42,7 +42,11 @@ New arguments and a new program, so the next release is a minor one
   against libpam itself.
 - `--root` resolved absolute symlinks on the running system, not in the
   target; it now uses `openat2(RESOLVE_IN_ROOT)`.
-- `PermitUserEnvironment = yes` (with a spaced `=`) passed as safe.
+- It misread sshd_config in 26 ways a differential test against `sshd -T`
+  found (quotes, comments, `\r`, NUL, patterns, first-value rule). It now
+  reads it with code ported from OpenSSH 9.6p1 (`tools/sshconf.c`, ISC
+  and BSD-2-Clause, see `NOTICE`), and the CI job checks 70 layouts
+  against sshd itself.
 
 ### Added
 
