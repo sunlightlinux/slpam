@@ -325,6 +325,18 @@ or that a user can log in: that takes a machine running Sunlight.
 pull request, with gcc and clang, the two static analysers, the build as
 a packager does it, and again on musl.
 
+## Documentation
+
+- `man pam_slinit` — arguments, variables, return values, example stacks.
+- `man slpam-audit` — what the audit checks and why.
+- [docs/MIGRATING.md](docs/MIGRATING.md) — moving a system from
+  `pam_elogind.so`, and back.
+- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) — every message the
+  module logs, what it means and what to do.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — the source files and
+  where a change goes.
+- `examples/pam.d/` — a migrated Void login stack and a greeter stack.
+
 ## Status
 
 Opens and releases sessions. Not yet in any `/etc/pam.d` file on Sunlight,

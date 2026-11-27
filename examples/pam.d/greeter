@@ -1,0 +1,12 @@
+#%PAM-1.0
+#
+# A display manager's greeter: the login screen itself runs as a session
+# of class greeter, which slinit-logind lets share a VT that a user
+# session is about to take. Most display managers set XDG_SESSION_CLASS
+# themselves; class= here covers the ones that do not.
+
+auth       required   pam_permit.so
+account    required   pam_permit.so
+password   required   pam_deny.so
+session    required   pam_unix.so
+-session   optional   pam_slinit.so   class=greeter

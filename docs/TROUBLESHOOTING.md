@@ -1,0 +1,75 @@
+# When a login does not get a session
+
+Everything the module has to say goes to syslog through `pam_syslog`,
+tagged with the PAM service (`login`, `sshd`, `gdm-password`, …). Add
+`debug` to the module's line to see every call and its answer:
+
+```
+session  optional  pam_slinit.so  debug
+```
+
+then log in once and read the log (`/var/log/messages`, `/var/log/auth.log`
+or `logread`, depending on the syslog daemon).
+
+## First checks
+
+1. `slpam-audit` — is the module in the stack the service actually uses,
+   and is anything ahead of it misconfigured?
+2. Is slinit-logind running and on the system bus? `MIGRATING.md`,
+   "Before you start", shows how to see who owns `org.freedesktop.login1`.
+3. With `debug`: is there a `CreateSession uid=…` line at all? If not, the
+   module did not run — the service does not reach that line of
+   `/etc/pam.d`.
+
+## What each message means
+
+Errors make `pam_open_session` fail. With `optional` on the module's line
+the login goes on without a session; with `required` it is refused.
+
+| Message | Level | Means | Do |
+|---|---|---|---|
+| `cannot connect to the system bus: …` | err | No dbus-daemon at the address the module was built with. | Start dbus; check `pkg-config --variable=system_bus_default_address dbus-1` matches where it listens. |
+| `cannot register on the system bus: …` | err | dbus refused the connection (policy, or too many connections). | The dbus log says which. |
+| `CreateSession failed: …` | err | slinit-logind refused, or nobody owns `org.freedesktop.login1`. The daemon's own reason follows the colon. | `org.freedesktop.DBus.Error.ServiceUnknown`: start slinit-logind. `AccessDenied`: the caller is not root. |
+| `not creating a session: …` | notice | `SessionBusy`: the caller already sits in a session (`su`, `sudo`), or the VT is taken by another session. The login goes on, unregistered. | Nothing, for `su`/`sudo`. On a console: who holds that VT? List the sessions (below). |
+| `cannot parse the CreateSession reply: …` | err | The daemon answered with a different signature. | slinit-logind and the module disagree on the interface: report it. |
+| `ReleaseSession … failed: …` | err | Logout could not release the session; it ends when its leader exits instead. | Usually slinit-logind restarted during the session. |
+| `no user name` / `no such user: …` | err | PAM has no user, or the password database has no such user. | The application's or NSS's problem, not the module's. |
+| `cannot set …: …` | err | libpam refused an environment variable. | Out of memory, in practice. |
+| `not setting XDG_RUNTIME_DIR: … is not a directory owned by uid …` | warning | The runtime directory slinit-logind named is missing or someone else's. The session is registered; the variable is not exported. | Is `/run/user` a tmpfs slinit-logind can write? |
+| `session … is already open on this handle, not opening another` | warning | The application called `pam_open_session` twice. | An application bug; the first session stays open and is released at close. |
+| `cannot acquire inhibit lock for '…': …` | warning | `inhibit=` was asked for and the daemon said no. The login goes on. | The daemon's reason follows; often a `what` it does not know. |
+| `cannot keep the inhibit lock` / `cannot parse the Inhibit reply: …` | warning | The lock was granted but could not be held. | Report it. |
+| `… is not valid UTF-8, ignoring it` | warning | A PAM item or `XDG_*` value cannot go into a D-Bus message; it is left out. | Usually a remote host name from reverse DNS. |
+| `area '…' is not a valid file name, ignoring` | warning | `area=` or `XDG_AREA` has a `/`, is `.`/`..`, or is too long. | Fix the name. |
+| `area '…' under … is not owned by the user / not accessible (…), using the home directory` | warning | `~/Areas/<area>` is missing or not the user's. The user is told (unless `PAM_SILENT`). | Create it, owned by the user. |
+| `cannot create …/Areas/…: …` | err | The area's runtime directory could not be made safely. The login fails. | Something in `$XDG_RUNTIME_DIR/Areas` is not a plain directory the user owns. |
+| `cannot set the ambient capabilities, ignoring: …` / `… bounding …` | err | The kernel refused (the process is not root, or lacks `CAP_SETPCAP`). The login goes on. | Expected when the service does not run as root. |
+| `cannot parse systemd.…, ignoring: …` | warning | A resource limit another module left does not parse; it is not sent. | Fix the module that sets it; `man pam_slinit`, "RESOURCE LIMITS", has the spellings. |
+| `cannot write the session-start sequence: …` | warning | The terminal refused the OSC 3008 marker. The login goes on. | Nothing. |
+| `unknown option: …, ignoring` / `cannot parse: …, ignoring` / `unknown capability: …, ignoring` | warning | An argument on the module's line is not one it knows. | `slpam-audit` lists them all; `man pam_slinit` has the real ones. |
+
+## Listing sessions
+
+`loginctl` comes with elogind and may not be installed. The daemon
+answers without it:
+
+```sh
+dbus-send --system --print-reply --dest=org.freedesktop.login1 \
+    /org/freedesktop/login1 org.freedesktop.login1.Manager.ListSessions
+```
+
+## With `debug`
+
+The debug lines tell the story of one login in order:
+
+```
+CreateSession uid=1000 service=login type=tty class=user desktop= seat= vtnr=0 tty=tty2 …
+session c3 path=/org/freedesktop/login1/session/c3 runtime=/run/user/1000 seat=seat0 vtnr=2 existing=no
+released session c3
+```
+
+`existing=yes` means the daemon handed back a session somebody else
+created; the module will not release it at logout. `seat=` empty means
+slinit-logind did not place the session on a seat: for a console login,
+check that `PAM_TTY` is a virtual console (`tty1`…`tty63`).
