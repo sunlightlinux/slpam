@@ -6,7 +6,8 @@
 CC      ?= cc
 PKGCONF ?= pkg-config
 
-CFLAGS  ?= -O2 -g -Wall -Wextra -Wformat=2 -Wshadow -Wstrict-prototypes
+CFLAGS  ?= -O2 -g -Wall -Wextra -Wformat=2 -Wshadow -Wstrict-prototypes \
+           -fstack-protector-strong -fstack-clash-protection -D_FORTIFY_SOURCE=2
 # override: a packager passes CFLAGS and LDFLAGS on make's command line
 # (xbps-src does), and a command-line variable silently discards a plain
 # `+=`. These are not preferences to be replaced: without -fPIC and
@@ -65,8 +66,12 @@ $(MODULE): $(SRCS) $(HDRS) src/pam_slinit.sym Makefile
 # unsafe or ineffective. It shares the argument parser with the module, so
 # an argument it calls unknown is one the module ignores.
 
+# Its own link flags: the module's LDFLAGS make a shared object. A
+# packager's LDFLAGS are not applied here, since `override` has already
+# folded -shared and the version script into them.
 $(AUDIT): $(AUDIT_SRCS) src/options.h src/caps.h Makefile
-	$(CC) $(filter-out -fPIC -fvisibility=hidden,$(CFLAGS)) -fPIE $(AUDIT_SRCS) -o $@ -pie
+	$(CC) $(filter-out -fPIC -fvisibility=hidden,$(CFLAGS)) -fPIE $(AUDIT_SRCS) -o $@ \
+		-pie -Wl,-z,relro,-z,now
 
 audit: $(AUDIT)
 
