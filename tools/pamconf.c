@@ -81,7 +81,16 @@ int pam_assemble_line(FILE *f, char *buffer, int buf_len, int *phys, int *first,
 
                 if (p >= endp)
                         return -1;
-                if (fgets(p, (int) (endp - p), f) == NULL)
+                /*
+                 * With one byte left, fgets() reads nothing. glibc's plain
+                 * fgets() then returns the empty string and libpam's loop
+                 * would spin for ever; the fortified __fgets_chk() that
+                 * distributions build libpam with (Void, Sunlight, Ubuntu)
+                 * returns NULL, and libpam gives up on the file. This
+                 * follows the fortified build. (Linux-PAM 1.7 reads such a
+                 * line in full; Void and Sunlight ship 1.5.3.)
+                 */
+                if (endp - p == 1 || fgets(p, (int) (endp - p), f) == NULL)
                         return used ? -1 : 0;
                 if (strchr(p, '\n') != NULL)
                         (*phys)++;

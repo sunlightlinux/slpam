@@ -1,0 +1,6 @@
+session [success=ok default=bad] pam_env.so \
+# c
+
+  user_readenv=1 [x\]y]z
+@include common
+-session optional pam_slinit.so \ # trailing

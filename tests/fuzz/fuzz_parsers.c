@@ -27,6 +27,7 @@
 #include "options.h"
 #include "osc.h"
 #include "resources.h"
+#include "../../tools/pamconf.h"
 
 #define CHECK(cond) do { if (!(cond)) { fprintf(stderr, "broken: %s\n", #cond); abort(); } } while (0)
 
@@ -155,6 +156,30 @@ static void fuzz_osc(char *s, size_t len)
         }
 }
 
+/*
+ * libpam's own line reading and tokenising, as ported for slpam-audit:
+ * every logical line it hands out fits the buffer, and every token lies
+ * inside it.
+ */
+static void fuzz_pamconf(const char *data, size_t len)
+{
+        char buf[PAM_BUF_SIZE];
+        int phys = 0, first = 0, split = 0, x, lines = 0;
+        FILE *f = fmemopen((void *) data, len, "r");
+
+        if (f == NULL)
+                return;
+        while ((x = pam_assemble_line(f, buf, sizeof(buf), &phys, &first, &split)) > 0 && lines++ < 10000) {
+                char *next = NULL, *t;
+
+                CHECK(x < PAM_BUF_SIZE);
+                CHECK(strlen(buf) < sizeof(buf));
+                for (t = pam_strtok(buf, &next); t != NULL; t = pam_strtok(NULL, &next))
+                        CHECK(t >= buf && t < buf + sizeof(buf));
+        }
+        fclose(f);
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
         char *s;
@@ -166,7 +191,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                 return 0;
         memcpy(s, data + 1, size - 1);
         s[size - 1] = '\0';
-        switch (data[0] % 5) {
+        switch (data[0] % 6) {
         case 0:
                 fuzz_options(s, size - 1);
                 break;
@@ -179,8 +204,12 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         case 3:
                 fuzz_context(s, size - 1);
                 break;
-        default:
+        case 4:
                 fuzz_osc(s, size - 1);
+                break;
+        default:
+                /* Raw bytes, NULs and all: a pam.d file is not a C string. */
+                fuzz_pamconf((const char *) data + 1, size - 1);
                 break;
         }
         free(s);
