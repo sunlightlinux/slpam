@@ -244,6 +244,12 @@ rest.
   the module. A remote host name, an X display or an `XDG_*` value that
   is not valid UTF-8 is logged and left out; `remote` stays set for a
   host name that could not be sent.
+- **A bus that stops answering.** libdbus waits without any timeout for
+  a bus that accepted the connection and never completes authentication;
+  every login would hang on a wedged dbus-daemon, the root console
+  included. The module drives the handshake itself and gives up after
+  ten seconds (`SLPAM_CONNECT_TIMEOUT_MS`); each call after that is
+  bounded by its own timeout.
 - **`$XDG_RUNTIME_DIR/bus`.** `DBUS_SESSION_BUS_ADDRESS` is exported only
   when that name is itself a socket, not a symlink to something.
 

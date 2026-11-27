@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 
 #include <stdlib.h>
+#include <time.h>
 #include <string.h>
 #include <syslog.h>
 #include <unistd.h>
@@ -23,6 +24,79 @@
 #ifndef SLPAM_SYSTEM_BUS_ADDRESS
 #define SLPAM_SYSTEM_BUS_ADDRESS "unix:path=/run/dbus/system_bus_socket"
 #endif
+
+static long long now_ms(void)
+{
+        struct timespec ts;
+
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        return (long long) ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/*
+ * Authentication and Hello, within SLPAM_CONNECT_TIMEOUT_MS, by hand.
+ *
+ * dbus_bus_register() would do both, but libdbus arms the timeout of a
+ * call only once the message has gone out, and nothing goes out before
+ * the SASL handshake is done: against a bus that accepted the connection
+ * and then stopped answering — a dbus-daemon that is stopped, wedged or
+ * swapped out — it polls with no timeout at all. Every login on the
+ * machine would then wait for ever, `optional` or not, the root console
+ * included. So the handshake is driven here, one bounded
+ * dbus_connection_read_write() at a time, and Hello is an ordinary call
+ * with what is left of the deadline.
+ */
+static bool bus_register(pam_handle_t *handle, DBusConnection *conn)
+{
+        const long long deadline = now_ms() + SLPAM_CONNECT_TIMEOUT_MS;
+        DBusMessage *m, *reply;
+        DBusError err;
+        const char *name;
+        long long left;
+
+        while (!dbus_connection_get_is_authenticated(conn)) {
+                left = deadline - now_ms();
+                if (!dbus_connection_get_is_connected(conn)) {
+                        pam_syslog(handle, LOG_ERR, "the system bus closed the connection before "
+                                                    "authenticating it");
+                        return false;
+                }
+                if (left <= 0) {
+                        pam_syslog(handle, LOG_ERR, "the system bus did not complete authentication "
+                                                    "within %d ms", SLPAM_CONNECT_TIMEOUT_MS);
+                        return false;
+                }
+                (void) dbus_connection_read_write(conn, (int) left);
+        }
+
+        left = deadline - now_ms();
+        if (left <= 0)
+                left = 1;
+        m = dbus_message_new_method_call(DBUS_SERVICE_DBUS, DBUS_PATH_DBUS, DBUS_INTERFACE_DBUS, "Hello");
+        if (m == NULL) {
+                pam_syslog(handle, LOG_ERR, "out of memory registering on the system bus");
+                return false;
+        }
+        dbus_error_init(&err);
+        reply = dbus_connection_send_with_reply_and_block(conn, m, (int) left, &err);
+        dbus_message_unref(m);
+        if (reply == NULL || !dbus_message_get_args(reply, &err, DBUS_TYPE_STRING, &name, DBUS_TYPE_INVALID)) {
+                pam_syslog(handle, LOG_ERR, "cannot register on the system bus: %s",
+                           dbus_error_is_set(&err) ? err.message : "out of memory");
+                dbus_error_free(&err);
+                if (reply != NULL)
+                        dbus_message_unref(reply);
+                return false;
+        }
+        /* libdbus copies it; the connection now knows who it is, as after dbus_bus_register(). */
+        if (!dbus_bus_set_unique_name(conn, name)) {
+                pam_syslog(handle, LOG_ERR, "out of memory registering on the system bus");
+                dbus_message_unref(reply);
+                return false;
+        }
+        dbus_message_unref(reply);
+        return true;
+}
 
 /*
  * The address is a constant, not dbus_bus_get_private(DBUS_BUS_SYSTEM).
@@ -49,9 +123,7 @@ DBusConnection *slpam_bus_open(pam_handle_t *handle)
         }
         /* libdbus's default is to _exit() the process on disconnect. */
         dbus_connection_set_exit_on_disconnect(conn, FALSE);
-        if (!dbus_bus_register(conn, &err)) {
-                pam_syslog(handle, LOG_ERR, "cannot register on the system bus: %s", err.message);
-                dbus_error_free(&err);
+        if (!bus_register(handle, conn)) {
                 dbus_connection_close(conn);
                 dbus_connection_unref(conn);
                 return NULL;

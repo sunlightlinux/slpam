@@ -33,6 +33,13 @@
 #define SLPAM_CALL_TIMEOUT_MS 25000
 
 /*
+ * How long connecting to the bus may take, authentication and Hello
+ * together. A healthy dbus-daemon answers in milliseconds; this bounds a
+ * wedged one, which libdbus on its own would wait on for ever.
+ */
+#define SLPAM_CONNECT_TIMEOUT_MS 10000
+
+/*
  * A private connection to the system bus at the compiled-in address, or
  * NULL (logged). The address is never read from the environment: see
  * login1.c. Private, not shared: the login process may use the bus for

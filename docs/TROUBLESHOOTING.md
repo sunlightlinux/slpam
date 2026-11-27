@@ -29,6 +29,8 @@ the login goes on without a session; with `required` it is refused.
 | Message | Level | Means | Do |
 |---|---|---|---|
 | `cannot connect to the system bus: …` | err | No dbus-daemon at the address the module was built with. | Start dbus; check `pkg-config --variable=system_bus_default_address dbus-1` matches where it listens. |
+| `the system bus did not complete authentication within 10000 ms` | err | dbus-daemon accepted the connection and then answered nothing: stopped, wedged, or starved. The login goes on (with `optional`) after ten seconds instead of hanging. | Look at dbus-daemon: `cat /proc/$(pidof dbus-daemon)/status`, its log. |
+| `the system bus closed the connection before authenticating it` | err | dbus refused the connection during authentication. | The dbus log says why. |
 | `cannot register on the system bus: …` | err | dbus refused the connection (policy, or too many connections). | The dbus log says which. |
 | `CreateSession failed: …` | err | slinit-logind refused, or nobody owns `org.freedesktop.login1`. The daemon's own reason follows the colon. | `org.freedesktop.DBus.Error.ServiceUnknown`: start slinit-logind. `AccessDenied`: the caller is not root. |
 | `not creating a session: …` | notice | `SessionBusy`: the caller already sits in a session (`su`, `sudo`), or the VT is taken by another session. The login goes on, unregistered. | Nothing, for `su`/`sudo`. On a console: who holds that VT? List the sessions (below). |

@@ -28,6 +28,7 @@ import os
 import pty
 import re
 import select
+import signal
 import shutil
 import socket
 import subprocess
@@ -139,7 +140,7 @@ class Case(unittest.TestCase):
         os.makedirs(os.path.join(self.dir, "pam.d"))
 
     def login(self, mode="ok", options="", tty="tty3", pamenv=(), environ=None, args=(),
-              fake_home=False, on_pty=False, data=()):
+              fake_home=False, on_pty=False, data=(), stop_bus=False):
         with open(os.path.join(self.dir, "pam.d", "svc"), "w") as f:
             if data:
                 # What a module earlier in the stack leaves for this one.
@@ -177,6 +178,11 @@ class Case(unittest.TestCase):
         cmd += list(args)
 
         terminal = b""
+        if stop_bus:
+            # A wedged dbus-daemon: it keeps its socket, so connections are
+            # accepted, and answers nothing.
+            os.kill(BUS.daemon.pid, signal.SIGSTOP)
+            self.addCleanup(os.kill, BUS.daemon.pid, signal.SIGCONT)
         started = time.monotonic()
         if on_pty:
             master, slave = pty.openpty()
@@ -199,6 +205,8 @@ class Case(unittest.TestCase):
             if proc.returncode != 0:
                 sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
         seconds = time.monotonic() - started
+        if stop_bus:
+            os.kill(BUS.daemon.pid, signal.SIGCONT)
 
         if mock is not None:
             mock.terminate()
@@ -536,6 +544,16 @@ class NotTrusted(Case):
         # And the login went to the bus the module was built for.
         self.assertEqual(r.opened, PAM_SUCCESS)
         self.assertEqual(len(r.called("CreateSessionWithPIDFD")), 1)
+
+    def test_a_wedged_bus_does_not_hold_the_login_for_ever(self):
+        # libdbus waits without a timeout for a bus that accepted the
+        # connection and never authenticates it: every login on the
+        # machine would hang. The module gives up after ten seconds.
+        r = self.login(stop_bus=True)
+        self.assertEqual(r.status, 0, "the login process did not survive")
+        self.assertNotEqual(r.opened, PAM_SUCCESS)
+        self.assertLess(r.seconds, 20, "the login waited %.1f s on a bus that never answered" % r.seconds)
+        self.assertGreater(r.seconds, 9, "gave up before the deadline")
 
     def test_an_x_server_that_does_not_answer_holds_the_login_two_seconds(self):
         display = 7391
