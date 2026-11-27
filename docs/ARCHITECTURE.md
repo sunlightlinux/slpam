@@ -24,7 +24,10 @@ Beside the module, `tools/slpam-audit.c` is a separate program that
 checks `/etc/pam.d` and `sshd_config` for what would make the module
 unsafe. It links `options.c` and `caps.c`, so that an argument it reports
 as ignored is exactly one the module ignores; it links nothing that talks
-to PAM or the bus.
+to PAM or the bus. How it reads `/etc/pam.d` is `tools/pamconf.c`, two
+functions ported from Linux-PAM 1.5.3 under Linux-PAM's licence (see
+`NOTICE`), because every imitation of that parser was wrong somewhere a
+differential test could find.
 
 ## The line between them
 

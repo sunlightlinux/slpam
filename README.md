@@ -4,7 +4,9 @@
 sessions, so a Sunlight Linux system can log users in without
 `pam_elogind.so`.
 
-Part of [Sunlight Linux](https://github.com/sunlightlinux). Apache-2.0.
+Part of [Sunlight Linux](https://github.com/sunlightlinux). Apache-2.0,
+except two functions in `tools/pamconf.c` ported from Linux-PAM, under
+its licence (`NOTICE`).
 
 ## Quick start
 

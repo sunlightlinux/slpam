@@ -38,6 +38,7 @@
 #include <sys/syscall.h>
 
 #include "../src/options.h"
+#include "pamconf.h"
 
 #define MAX_DEPTH 16       /* include nesting, as Linux-PAM's own limit is about */
 #define MAX_LINES 100000    /* lines read for one stack, includes and all */
@@ -437,104 +438,7 @@ static void add_line(struct stack *out, const char *file, int lineno, bool dash,
  * `include` and `substack` (and Debian's `@include`) followed. A loop or
  * a missing file is reported where it is named.
  */
-/*
- * How libpam reads its configuration, ported from Linux-PAM 1.5.3 rather
- * than imitated: an imitation was wrong in a dozen ways a differential
- * test against libpam found, each of which hid a line libpam reads.
- *
- * pam_assemble_line is _pam_assemble_line (libpam/pam_handlers.c): lines
- * read with fgets into one buffer of PAM_BUF_SIZE, so a physical line
- * longer than that comes back as two; a line that is blank or starts with
- * '#' is skipped even in the middle of a continuation; on a line with
- * content, everything from the first '#' goes and ends the logical line,
- * a backslash before it included; otherwise a trailing backslash (after
- * trailing blanks) becomes a blank and the next line joins. -1 when the
- * buffer fills or the file ends inside a continuation, where libpam
- * stops reading the file.
- *
- * *first is the physical line the logical one started on, for reports.
- */
-#define PAM_BUF_SIZE 1024
-
-static int pam_assemble_line(FILE *f, char *buffer, int buf_len, int *phys, int *first, int *split)
-{
-        char *p = buffer, *endp = buffer + buf_len, *s, *os;
-        int used = 0;
-
-        for (;;) {
-                int this_line = *phys + 1;
-
-                if (p >= endp)
-                        return -1;
-                if (fgets(p, (int) (endp - p), f) == NULL)
-                        return used ? -1 : 0;
-                if (strchr(p, '\n') != NULL)
-                        (*phys)++;
-                else if (!feof(f) && *split == 0)
-                        *split = this_line;     /* longer than the buffer: libpam reads on as a new line */
-                s = p + strspn(p, " \n\t");
-                if (*s && *s != '#') {
-                        if (used == 0)
-                                *first = this_line;
-                        os = s;
-                        while (*s && *s != '#')
-                                ++s;
-                        if (*s == '#') {
-                                *s = '\0';
-                                used += (int) strlen(os);
-                                break;
-                        }
-                        s = os;
-                        s += strlen(s);
-                        while (s > os && ((*--s == ' ') || (*s == '\t') || (*s == '\n')))
-                                ;
-                        if (*s == '\\') {
-                                *s++ = ' ';
-                                *s = '\0';
-                                used += (int) strlen(os);
-                                p = s;
-                        } else {
-                                used += (int) strlen(os);
-                                break;
-                        }
-                }
-        }
-        return used;
-}
-
-/*
- * _pam_StrTok (libpam/pam_misc.c): the next token of *next, separated by
- * blanks and newlines, where a token that starts with '[' runs to the
- * first ']' — which ends it whatever follows — loses its brackets, and has
- * "\]" inside turned into "]". NULL at the end.
- */
-static char *pam_strtok(char *from, char **next)
-{
-        char *end;
-
-        if (from == NULL && (from = *next) == NULL)
-                return NULL;
-        from += strspn(from, " \n\t");
-        if (*from == '[') {
-                char *to;
-
-                for (to = end = ++from; *end && *end != ']'; ++to, ++end) {
-                        if (*end == '\\' && end[1] == ']')
-                                ++end;
-                        if (to != end)
-                                *to = *end;
-                }
-                if (to != end)
-                        *to = '\0';
-        } else if (*from) {
-                end = from + strcspn(from, " \n\t");
-        } else
-                return (*next = NULL);
-        if (*end)
-                *end++ = '\0';
-        *next = *end ? end : NULL;
-        return from;
-}
+/* PAM_BUF_SIZE, pam_assemble_line() and pam_strtok(): tools/pamconf.c, ported from libpam. */
 
 static void load(const char *name, const char *type, const char *service, int depth,
                  struct stack *out, const char *from, int from_line)

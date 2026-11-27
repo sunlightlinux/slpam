@@ -93,6 +93,7 @@ jobs:
           test -f _pkg/usr/share/man/man8/pam_slinit.8
           test -x _pkg/usr/bin/slpam-audit
           test -f _pkg/usr/share/man/man8/slpam-audit.8
+          test -f _pkg/usr/share/doc/slpam/NOTICE
 
   static-analysis:
     runs-on: ubuntu-latest
