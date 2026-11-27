@@ -1,0 +1,2 @@
+/etc/pam.d/gdm-launch-environment:18: warning: pam_slinit.so a second time in one stack: the second finds a session open and registers nothing [gdm-launch-environment]
+slpam-audit: 4 services, 4 with pam_slinit.so: 0 errors, 1 warning, 0 notes

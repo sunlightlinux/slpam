@@ -134,6 +134,14 @@ set to
 .Cm yes ,
 or to a pattern list that matches one of them.
 .El
+.Pp
+A line whose type starts with
+.Ql -
+and whose module is not installed under the root is skipped, as Linux-PAM
+skips it: it registers nothing and conflicts with nothing.
+When the root has no module directory at all, as in a copy of
+.Pa /etc
+alone, every module is taken to be installed.
 .Sh OUTPUT
 Each finding is one line,
 .Bd -literal -offset indent

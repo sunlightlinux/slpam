@@ -264,6 +264,59 @@ static const char *basename_of(const char *path)
 static void load(const char *name, const char *type, const char *service, int depth,
                  struct stack *out, const char *from, int from_line);
 
+/*
+ * Whether a module is installed on the audited system: 1 yes, 0 no, -1
+ * cannot tell (no module directory under the root at all, as in a tree
+ * that holds only configuration). Linux-PAM skips a "-type" line whose
+ * module is missing, so such a line registers nothing and conflicts with
+ * nothing.
+ */
+static int module_installed(const char *module)
+{
+        static const char *const dirs[] = {
+                "/usr/lib/security", "/lib/security", "/usr/lib64/security", "/lib64/security",
+                "/usr/lib/x86_64-linux-gnu/security", "/usr/lib/aarch64-linux-gnu/security",
+        };
+        const char *prefix = strcmp(root, "/") == 0 ? "" : root;
+        bool any_dir = false;
+        struct stat st;
+        char *path;
+
+        if (module[0] == '/') {
+                char *slash;
+                int r = -1;
+
+                if (asprintf(&path, "%s%s", prefix, module) < 0)
+                        return -1;
+                if (stat(path, &st) == 0)
+                        r = 1;
+                else if ((slash = strrchr(path, '/')) != NULL) {
+                        /* Missing from a directory that exists: missing. Otherwise unknown. */
+                        *slash = '\0';
+                        if (stat(path, &st) == 0 && S_ISDIR(st.st_mode))
+                                r = 0;
+                }
+                free(path);
+                return r;
+        }
+        for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+                if (asprintf(&path, "%s%s", prefix, dirs[i]) < 0)
+                        return -1;
+                if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) {
+                        any_dir = true;
+                        free(path);
+                        if (asprintf(&path, "%s%s/%s", prefix, dirs[i], module) < 0)
+                                return -1;
+                        if (stat(path, &st) == 0) {
+                                free(path);
+                                return 1;
+                        }
+                }
+                free(path);
+        }
+        return any_dir ? 0 : -1;
+}
+
 static void add_line(struct stack *out, const char *file, int lineno, bool dash, char **tok, int n)
 {
         struct pamline *l;
@@ -365,7 +418,8 @@ static void load(const char *name, const char *type, const char *service, int de
                 }
                 if (strcmp(tok[1], "include") == 0 || strcmp(tok[1], "substack") == 0)
                         load(tok[2], type, service, depth + 1, out, path, start);
-                else
+                /* "-session optional pam_systemd.so" on a system without it: a no-op. */
+                else if (!dash || module_installed(tok[2]) != 0)
                         add_line(out, path, start, dash, tok, n);
                 logical[0] = '\0';
         }

@@ -58,8 +58,11 @@ Debian-style systems call it `common-session`):
 Keep the leading `-` if the line had one, keep `optional`, and keep any
 arguments: `class=`, `type=`, `desktop=`, `debug` mean the same here.
 
-Then look for other files that name `pam_elogind.so` directly — a display
-manager's own stack often does:
+Then look for other files that name `pam_elogind.so` directly. On Void,
+the display managers' greeter stacks do — `gdm-launch-environment` (twice),
+`lightdm`, `lightdm-greeter`, `sddm-greeter` — while their login stacks
+(`gdm-password`, `sddm`) include `system-local-login` or `system-login`
+and follow the change there:
 
 ```sh
 grep -rl pam_elogind /etc/pam.d
