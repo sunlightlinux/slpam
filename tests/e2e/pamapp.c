@@ -7,7 +7,11 @@
  * terminal sequences when the test gives it a pty.
  *
  *   pamapp USER CONFDIR REPORT [--tty T] [--rhost H] [--ruser U]
- *          [--display D] [--env K=V]... [--cycles N]
+ *          [--display D] [--env K=V]... [--cycles N] [--flags F] [--opens N]
+ *
+ * --flags is passed to pam_open_session (PAM_SILENT is 0x8000); --opens
+ * calls it that many times on the one handle, as a buggy application
+ * would, before the one close.
  *
  * Arguments are passed through byte for byte, so a test can hand the
  * module a string that is not UTF-8.
@@ -69,7 +73,7 @@ static int open_fds(void)
 struct args {
         const char *user, *confdir, *tty, *rhost, *ruser, *display;
         const char *env[32];
-        int n_env, cycles;
+        int n_env, cycles, flags, opens;
 };
 
 static int one_login(const struct args *a, int verbose)
@@ -95,7 +99,9 @@ static int one_login(const struct args *a, int verbose)
                 pam_putenv(h, a->env[i]);
 
         before = open_fds();
-        r = pam_open_session(h, 0);
+        r = pam_open_session(h, a->flags);
+        for (int i = 1; r == PAM_SUCCESS && i < a->opens; i++)
+                r = pam_open_session(h, a->flags);
         opened = open_fds();
         if (verbose) {
                 char **env = pam_getenvlist(h);
@@ -125,7 +131,7 @@ static int one_login(const struct args *a, int verbose)
 
 int main(int argc, char **argv)
 {
-        struct args a = { .cycles = 0 };
+        struct args a = { .cycles = 0, .opens = 1 };
         int r = 0;
 
         if (argc < 4)
@@ -146,6 +152,10 @@ int main(int argc, char **argv)
                         a.display = argv[i + 1];
                 else if (strcmp(argv[i], "--env") == 0 && a.n_env < 32)
                         a.env[a.n_env++] = argv[i + 1];
+                else if (strcmp(argv[i], "--flags") == 0)
+                        a.flags = (int) strtol(argv[i + 1], NULL, 0);
+                else if (strcmp(argv[i], "--opens") == 0)
+                        a.opens = atoi(argv[i + 1]);
                 else if (strcmp(argv[i], "--cycles") == 0)
                         a.cycles = atoi(argv[i + 1]);
                 else

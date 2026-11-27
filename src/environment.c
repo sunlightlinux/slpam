@@ -101,7 +101,7 @@ int slpam_import_shell_credentials(pam_handle_t *handle, const struct slpam_opti
         return r;
 }
 
-int slpam_setup_environment(pam_handle_t *handle, const struct slpam_options *o,
+int slpam_setup_environment(pam_handle_t *handle, int flags, const struct slpam_options *o,
                             const struct passwd *pw, const char *runtime, const char *area)
 {
         const char *home = pw->pw_dir;
@@ -117,7 +117,10 @@ int slpam_setup_environment(pam_handle_t *handle, const struct slpam_options *o,
 
                         pam_syslog(handle, LOG_WARNING, "area '%s' under %s %s (%s), using the home directory",
                                    area, home, why, strerror(-e));
-                        pam_info(handle, "Area '%s' %s, reverting to regular home directory.", area, why);
+                        /* PAM_SILENT: the application asked for no messages. */
+                        if (!(flags & PAM_SILENT))
+                                pam_info(handle, "Area '%s' %s, reverting to regular home directory.",
+                                         area, why);
                         area = NULL;
                 } else {
                         if (o->debug)

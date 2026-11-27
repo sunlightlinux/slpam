@@ -317,8 +317,25 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
         bool on_tty;
         int r;
 
-        (void) flags;
         parse_args(handle, argc, argv, &o);
+
+        /*
+         * A second open on a handle that already has a session: an
+         * application bug, but one whose cost lands here. Registering
+         * again would overwrite the id this handle remembers, and the
+         * first session would then never be released. The session that
+         * is open is the answer to both calls.
+         */
+        {
+                const void *open = NULL;
+
+                if (pam_get_data(handle, SLPAM_DATA_SESSION_ID, &open) == PAM_SUCCESS && open != NULL) {
+                        pam_syslog(handle, LOG_WARNING,
+                                   "session %s is already open on this handle, not opening another",
+                                   (const char *) open);
+                        return PAM_SUCCESS;
+                }
+        }
 
         if (pam_get_user(handle, &user, NULL) != PAM_SUCCESS || slpam_empty(user)) {
                 pam_syslog(handle, LOG_ERR, "no user name");
@@ -398,7 +415,7 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
         if (r == PAM_SUCCESS)
                 r = slpam_import_shell_credentials(handle, &o);
         if (r == PAM_SUCCESS)
-                r = slpam_setup_environment(handle, &o, pw, runtime, area);
+                r = slpam_setup_environment(handle, flags, &o, pw, runtime, area);
         if (r == PAM_SUCCESS)
                 apply_capabilities(handle, &o);
         if (r == PAM_SUCCESS && on_tty)

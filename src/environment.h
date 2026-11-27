@@ -40,9 +40,10 @@ int slpam_import_shell_credentials(pam_handle_t *handle, const struct slpam_opti
  * already checked with slpam_area_name_ok, or NULL.
  *
  * An area the user cannot be given — missing, or not theirs — is not an
- * error: they are told, and get their ordinary home.
+ * error: they are told (unless flags has PAM_SILENT), and get their
+ * ordinary home.
  */
-int slpam_setup_environment(pam_handle_t *handle, const struct slpam_options *o,
+int slpam_setup_environment(pam_handle_t *handle, int flags, const struct slpam_options *o,
                             const struct passwd *pw, const char *runtime, const char *area);
 
 #endif

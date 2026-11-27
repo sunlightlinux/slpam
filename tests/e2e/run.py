@@ -222,6 +222,14 @@ class Registration(Case):
         self.assertEqual(r.env["XDG_RUNTIME_DIR"], self.runtime)
         self.assertEqual([c["id"] for c in r.called("ReleaseSession")], ["c7"])
 
+    def test_a_second_open_on_one_handle_registers_nothing_more(self):
+        # Otherwise the first session's id is overwritten, and it is never
+        # released.
+        r = self.login(args=["--opens", "2"])
+        self.assertEqual((r.status, r.opened, r.closed), (0, PAM_SUCCESS, PAM_SUCCESS))
+        self.assertEqual(len(r.called("CreateSessionWithPIDFD")), 1)
+        self.assertEqual([c["id"] for c in r.called("ReleaseSession")], ["c7"])
+
     def test_the_leader_is_named_by_a_pidfd_of_the_login_process(self):
         # The pid the daemon reads off the pidfd must be the process that
         # opened the session, and the report file is that process's own.
@@ -396,6 +404,12 @@ class Areas(Case):
         self.assertEqual(r.env["HOME"], self.home)
         self.assertEqual(r.env["XDG_RUNTIME_DIR"], self.runtime)
         self.assertTrue(any("work" in line for line in r.conv), "the user was not told")
+
+    def test_pam_silent_keeps_the_fallback_quiet(self):
+        r = self.login(options="area=work", fake_home=True, args=["--flags", "0x8000"])
+        self.assertEqual(r.opened, PAM_SUCCESS)
+        self.assertNotIn("XDG_AREA", r.env)
+        self.assertEqual(r.conv, [], "a message went out under PAM_SILENT")
 
     def test_an_area_name_that_is_a_path_is_ignored(self):
         r = self.login(pamenv=["XDG_AREA=../../etc"], fake_home=True)
