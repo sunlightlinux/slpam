@@ -6,6 +6,26 @@ sessions, so a Sunlight Linux system can log users in without
 
 Part of [Sunlight Linux](https://github.com/sunlightlinux). Apache-2.0.
 
+## Quick start
+
+```sh
+make && sudo make install       # pam_slinit.so, slpam-audit, the manual pages
+slpam-audit                     # is the PAM stack safe for it? (reads only)
+```
+
+Then, in the shared login stack (`/etc/pam.d/system-login` on Void and
+Sunlight, `common-session` on Debian), in place of `pam_elogind.so`:
+
+```
+-session   optional   pam_slinit.so
+```
+
+Log in on another console and check `echo $XDG_SESSION_ID`.
+[docs/MIGRATING.md](docs/MIGRATING.md) walks through it, including how
+to go back; `man pam_slinit` has every argument;
+[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) explains every
+message in the log.
+
 ## Why this repository exists
 
 `slinit-logind` already owns `org.freedesktop.login1` — sessions, seats,
