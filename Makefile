@@ -132,6 +132,12 @@ PYTHON ?= python3
 e2e:
 	MAKE='$(MAKE)' CC='$(CC)' $(PYTHON) tests/e2e/run.py
 
+# Logins through login(1) and sshd against slinit-logind, in a throwaway
+# privileged Docker container (it rewrites /etc/pam.d there):
+#   make integration LOGIND=/path/to/slinit-logind
+integration:
+	tests/integration/container.sh $(LOGIND)
+
 # What the built object must be, checked rather than assumed. Each line is
 # here because getting it wrong is silent:
 #  - the exported symbols: with -fvisibility=hidden and no attribute the
@@ -177,4 +183,4 @@ clean:
 	rm -rf tests/fuzz/corpus
 	rm -rf tests/e2e/_build
 
-.PHONY: all audit check fuzz test test-san test-audit e2e install lint-man clean
+.PHONY: all audit check fuzz integration test test-san test-audit e2e install lint-man clean

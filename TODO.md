@@ -32,9 +32,10 @@ which it does not yet.
 `make e2e` covers the calls themselves, through a PAM application and a
 mock `org.freedesktop.login1`; README.md, "Testing", says what is in it.
 The real slinit-logind is covered too (`RealDaemon`, in a privileged
-container, against a pinned release). Still not covered anywhere: a real
-login through login, sshd or a display manager, and the X display path
-against a server that is in fact on a VT.
+container, against a pinned release), and so are logins through login(1)
+and sshd (`make integration`). Still not covered anywhere: a display
+manager, a console login on a real VT, and the X display path against a
+server that is in fact on a VT.
 
 Before the module goes into `system-login`: run `slpam-audit` on a
 Sunlight install (or `--root` on an installer's target). On Void's stock

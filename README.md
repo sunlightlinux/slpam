@@ -303,6 +303,7 @@ make test            # session rules, OSC sequences, area directories: no PAM, n
 make test-san        # the same under ASan and UBSan
 make e2e             # the module in a real PAM application, against a mock daemon
 make test-audit      # slpam-audit against the trees in tests/audit
+make integration LOGIND=...  # login(1) and sshd against slinit-logind, in Docker
 make fuzz            # libFuzzer over the parsers, FUZZ_SECONDS (60) long; needs clang
 make lint-man        # the manual pages through mandoc -Tlint, warnings fatal
 ```
@@ -348,9 +349,19 @@ properties array (EBUSY). Against it the module keeps the FIFO, and
 registers a session whose limits were refused without them, with a
 warning.
 
-What none of it shows is that a user can log in through `login`, `sshd`
-or a display manager on a machine: that takes Sunlight on hardware or a
-VM.
+`make integration LOGIND=/path/to/slinit-logind`
+(`tests/integration/`) goes one step further, in a throwaway privileged
+container: the module installed in the system's module directory and
+named in `/etc/pam.d/login` and `/etc/pam.d/sshd`, a system bus at its
+usual address, slinit-logind on it, and then `login -f` on a pty and
+`ssh` to a local `sshd`. It checks the session variables in the login
+shell, that the shell runs in the session's cgroup, the OSC markers on
+the terminal, the daemon's record of an ssh session (service, remote
+host, not remote from 127.0.0.1), that both sessions end with the
+logout, and that slpam-audit calls those stacks clean.
+
+What none of it shows is a display manager, or a console login on a
+real VT: that takes Sunlight on hardware or a VM.
 
 `.github/workflows/tests.yml` runs all of the above on every push and
 pull request, with gcc and clang, the two static analysers, the build as

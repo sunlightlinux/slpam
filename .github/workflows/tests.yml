@@ -190,6 +190,11 @@ jobs:
               cp -a /src /w && cd /w &&
               SLPAM_E2E_LOGIND=/usr/local/bin/slinit-logind make e2e'
 
+      # login(1) and sshd themselves, with the module in /etc/pam.d/login
+      # and /etc/pam.d/sshd, against the same daemon.
+      - name: Logins through login and sshd
+        run: tests/integration/container.sh _logind/slinit-logind
+
   # The same cases against elogind, the daemon the module replaces and the
   # one a half-migrated system still runs. It differs where it matters: it
   # hands out a session FIFO and ends the session when that closes, and it
