@@ -170,7 +170,11 @@ in any case and with a leading
 and the
 .Pa other
 service's stack for a type a service's file does not define.
-A line longer than the buffer, which libpam splits, is reported.
+A line longer than the buffer, which libpam splits, is reported, and so
+is a continuation that fills it, where libpam 1.5.3 as distributions
+build it gives up on the file.
+That is the libpam Void and Sunlight ship; Linux-PAM 1.7 reads long lines
+whole, so on a system with 1.7 those two findings may not apply.
 .Sh OUTPUT
 Each finding is one line,
 .Bd -literal -offset indent
