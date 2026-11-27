@@ -156,6 +156,40 @@ jobs:
       - name: End-to-end tests as root
         run: sudo make e2e
 
+  # The module against slinit-logind itself rather than the mock: that the
+  # daemon accepts what the module sends (the pidfd, the properties array),
+  # that a session ends at logout and when its leader exits, that a login
+  # from inside a session gets SessionBusy. slinit-logind writes to /run
+  # and the cgroup tree, so it runs in a privileged throwaway container,
+  # never on the runner itself. The daemon is built from a pinned release
+  # of sunlightlinux/slinit; move the tag when a newer one should be the
+  # baseline.
+  real-daemon:
+    runs-on: ubuntu-latest
+    env:
+      SLINIT_TAG: v4.0.5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build slinit-logind ${{ env.SLINIT_TAG }}
+        run: |
+          mkdir -p _logind
+          docker run --rm -v "$PWD/_logind:/out" golang:1.25 sh -c '
+            git clone --quiet --depth 1 --branch "'"$SLINIT_TAG"'" \
+              https://github.com/sunlightlinux/slinit /slinit &&
+            cd /slinit && GOTOOLCHAIN=auto CGO_ENABLED=0 go build -o /out/slinit-logind ./cmd/slinit-logind'
+
+      - name: End-to-end tests against slinit-logind
+        run: |
+          docker run --rm --privileged --cgroupns=private \
+            -v "$PWD:/src:ro" -v "$PWD/_logind/slinit-logind:/usr/local/bin/slinit-logind:ro" \
+            ubuntu:24.04 sh -c '
+              apt-get update -qq &&
+              DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential \
+                libpam0g-dev libdbus-1-dev pkg-config dbus python3-dbus python3-gi >/dev/null &&
+              cp -a /src /w && cd /w &&
+              SLPAM_E2E_LOGIND=/usr/local/bin/slinit-logind make e2e'
+
   # libFuzzer over every parser that takes a string from outside, under
   # ASan and UBSan, with the invariants each header promises checked as it
   # goes (tests/fuzz/fuzz_parsers.c). Two minutes per push finds the

@@ -11,7 +11,12 @@
  *
  * --flags is passed to pam_open_session (PAM_SILENT is 0x8000); --opens
  * calls it that many times on the one handle, as a buggy application
- * would, before the one close.
+ * would, before the one close. --leave 1 exits without closing, so the
+ * session can only end with its leader. --child R forks, after the open,
+ * a child that logs in again from inside the session (as su would) and
+ * reports to R. --linger 1 waits, after the close, for a line on stdin
+ * before exiting, so a test can look at the daemon while the session's
+ * leader is still alive.
  *
  * Arguments are passed through byte for byte, so a test can hand the
  * module a string that is not UTF-8.
@@ -20,6 +25,8 @@
 #define _GNU_SOURCE
 
 #include <dirent.h>
+#include <unistd.h>
+#include <sys/wait.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -71,7 +78,8 @@ static int open_fds(void)
 }
 
 struct args {
-        const char *user, *confdir, *tty, *rhost, *ruser, *display;
+        const char *user, *confdir, *tty, *rhost, *ruser, *display, *child;
+        int leave, linger;
         const char *env[32];
         int n_env, cycles, flags, opens;
 };
@@ -114,6 +122,28 @@ static int one_login(const struct args *a, int verbose)
                 }
                 free(env);
         }
+        if (r == PAM_SUCCESS && a->child != NULL) {
+                struct args b = *a;
+                pid_t pid;
+
+                b.child = NULL;
+                fflush(report);
+                pid = fork();
+                if (pid == 0) {
+                        report = fopen(a->child, "w");
+                        if (report == NULL)
+                                _exit(2);
+                        one_login(&b, 1);
+                        fclose(report);
+                        _exit(0);
+                }
+                if (pid > 0)
+                        waitpid(pid, NULL, 0);
+        }
+        if (a->leave) {
+                fflush(report);
+                _exit(0);
+        }
         /* An application does not close a session it failed to open. */
         if (r == PAM_SUCCESS) {
                 int rc = pam_close_session(h, 0);
@@ -125,6 +155,14 @@ static int one_login(const struct args *a, int verbose)
         }
         if (verbose)
                 fprintf(report, "fds %d %d %d\n", before, opened, open_fds());
+        if (a->linger) {
+                char line[8];
+
+                fprintf(report, "lingering\n");
+                fflush(report);
+                if (fgets(line, sizeof(line), stdin) == NULL)
+                        line[0] = '\0';
+        }
         pam_end(h, r);
         return r;
 }
@@ -154,6 +192,12 @@ int main(int argc, char **argv)
                         a.env[a.n_env++] = argv[i + 1];
                 else if (strcmp(argv[i], "--flags") == 0)
                         a.flags = (int) strtol(argv[i + 1], NULL, 0);
+                else if (strcmp(argv[i], "--child") == 0)
+                        a.child = argv[i + 1];
+                else if (strcmp(argv[i], "--linger") == 0)
+                        a.linger = atoi(argv[i + 1]);
+                else if (strcmp(argv[i], "--leave") == 0)
+                        a.leave = atoi(argv[i + 1]);
                 else if (strcmp(argv[i], "--opens") == 0)
                         a.opens = atoi(argv[i + 1]);
                 else if (strcmp(argv[i], "--cycles") == 0)

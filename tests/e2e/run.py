@@ -150,13 +150,16 @@ class Case(unittest.TestCase):
         for path in (log, report):
             open(path, "w").close()
 
-        mock = subprocess.Popen(
-            [sys.executable, os.path.join(HERE, "mock_login1.py"), BUS.address, log, self.runtime, mode],
-            stdout=subprocess.PIPE)
-        self.addCleanup(mock.stdout.close)
-        self.addCleanup(mock.wait)
-        self.addCleanup(mock.terminate)
-        self.assertEqual(mock.stdout.readline().strip(), b"ready", "the mock daemon did not start")
+        # mode "real": slinit-logind itself is on the bus (RealDaemon), no mock.
+        mock = None
+        if mode != "real":
+            mock = subprocess.Popen(
+                [sys.executable, os.path.join(HERE, "mock_login1.py"), BUS.address, log, self.runtime,
+                 mode], stdout=subprocess.PIPE)
+            self.addCleanup(mock.stdout.close)
+            self.addCleanup(mock.wait)
+            self.addCleanup(mock.terminate)
+            self.assertEqual(mock.stdout.readline().strip(), b"ready", "the mock daemon did not start")
 
         # A clean environment: the module reads XDG_* from the process's
         # own, and whoever runs the tests is usually inside a session.
@@ -197,8 +200,9 @@ class Case(unittest.TestCase):
                 sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
         seconds = time.monotonic() - started
 
-        mock.terminate()
-        mock.wait()
+        if mock is not None:
+            mock.terminate()
+            mock.wait()
         with open(log) as f:
             calls = [json.loads(line) for line in f]
         with open(report, "rb") as f:
@@ -612,6 +616,161 @@ class Capabilities(Case):
                                "default-capability-ambient-set=CAP_WAKE_ALARM")
         self.assertEqual((r.status, r.opened, r.closed), (0, PAM_SUCCESS, PAM_SUCCESS))
         self.assertEqual(r.caps["CapAmb"], 0)
+
+
+LOGIND = os.environ.get("SLPAM_E2E_LOGIND")
+
+
+def real_daemon_missing():
+    """Why the real-daemon cases cannot run here, or None."""
+    if not LOGIND:
+        return "SLPAM_E2E_LOGIND does not name a slinit-logind binary"
+    if os.geteuid() != 0:
+        return "slinit-logind needs root"
+    if not os.access("/sys/fs/cgroup/cgroup.procs", os.W_OK):
+        return "no writable cgroup2 hierarchy (run in a privileged container)"
+    return None
+
+
+@unittest.skipIf(real_daemon_missing(), real_daemon_missing() or "")
+class RealDaemon(Case):
+    """The module against slinit-logind itself, not the mock.
+
+    What the mock cannot show: that the daemon accepts what the module
+    sends (signatures, the pidfd, the properties array), that the answers
+    the module acts on are the ones the daemon gives, and that a session
+    ends when it should. slinit-logind changes /run and the cgroup tree it
+    runs in, so this is for a throwaway privileged container:
+
+        SLPAM_E2E_LOGIND=/path/to/slinit-logind make e2e
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        import dbus
+        import dbus.bus
+
+        env = dict(os.environ, DBUS_SYSTEM_BUS_ADDRESS=BUS.address)
+        cls.log = tempfile.NamedTemporaryFile(prefix="slinit-logind-", suffix=".log", delete=False)
+        cls.daemon = subprocess.Popen([LOGIND, "--debug"], env=env, stdout=cls.log,
+                                      stderr=subprocess.STDOUT)
+        bus = dbus.bus.BusConnection(BUS.address)
+        for _ in range(100):
+            if bus.name_has_owner("org.freedesktop.login1"):
+                break
+            if cls.daemon.poll() is not None:
+                raise RuntimeError("slinit-logind exited: see %s" % cls.log.name)
+            time.sleep(0.05)
+        else:
+            raise RuntimeError("slinit-logind did not take org.freedesktop.login1")
+        cls.dbus = dbus
+        cls.manager = dbus.Interface(bus.get_object("org.freedesktop.login1", "/org/freedesktop/login1"),
+                                     "org.freedesktop.login1.Manager")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.daemon.terminate()
+        cls.daemon.wait()
+        cls.log.close()
+
+    def sessions(self):
+        return {str(s[0]) for s in self.manager.ListSessions()}
+
+    def wait_gone(self, session, seconds=5):
+        deadline = time.monotonic() + seconds
+        while session in self.sessions():
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.05)
+        return True
+
+    def test_console_login_and_logout(self):
+        before = self.sessions()
+        r = self.login(mode="real", tty="tty3")
+        self.assertEqual((r.status, r.opened, r.closed), (0, PAM_SUCCESS, PAM_SUCCESS))
+        sid = r.env["XDG_SESSION_ID"]
+        self.assertNotIn(sid, before)
+        self.assertEqual((r.env["XDG_SEAT"], r.env["XDG_VTNR"]), ("seat0", "3"))
+        self.assertEqual((r.env["XDG_SESSION_TYPE"], r.env["XDG_SESSION_CLASS"]), ("tty", "user"))
+        self.assertEqual(r.env["XDG_RUNTIME_DIR"], "/run/user/%d" % os.getuid())
+        self.assertTrue(self.wait_gone(sid))
+
+    def test_logout_releases_the_session_before_its_leader_exits(self):
+        # The session must end at close_session, not merely when the
+        # process goes: a display manager's worker outlives the login.
+        with open(os.path.join(self.dir, "pam.d", "svc"), "w") as f:
+            f.write("session required %s\n" % BUS.module)
+        report = os.path.join(self.dir, "report")
+        open(report, "w").close()
+
+        def text():
+            with open(report) as f:
+                return f.read()
+
+        proc = subprocess.Popen([os.path.join(BUILD, "pamapp"), USER, os.path.join(self.dir, "pam.d"),
+                                 report, "--tty", "tty4", "--linger", "1"],
+                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")})
+        try:
+            deadline = time.monotonic() + 30
+            while "lingering" not in text():
+                self.assertLess(time.monotonic(), deadline, "pamapp never closed its session")
+                time.sleep(0.05)
+            r = Login(0, text(), [], b"", 0)
+            self.assertEqual(r.closed, PAM_SUCCESS)
+            self.assertIsNone(proc.poll(), "the leader exited too early for the check to mean anything")
+            self.assertTrue(self.wait_gone(r.env["XDG_SESSION_ID"], seconds=2),
+                            "the session outlived close_session while its leader lived")
+        finally:
+            proc.communicate(b"\n", timeout=30)
+
+    def test_a_session_ends_with_its_leader(self):
+        # No close_session at all: the leader exits, and slinit-logind
+        # (watching the pidfd the module named it by) ends the session.
+        r = self.login(mode="real", args=["--leave", "1"])
+        self.assertEqual((r.status, r.opened), (0, PAM_SUCCESS))
+        self.assertIsNone(r.closed)
+        self.assertTrue(self.wait_gone(r.env["XDG_SESSION_ID"]),
+                        "a session whose leader exited is still listed")
+
+    def test_a_login_from_inside_a_session_opens_nothing(self):
+        # su inside a login: the daemon answers SessionBusy, the module
+        # succeeds with no session of its own, and the outer one is intact.
+        nested = os.path.join(self.dir, "nested")
+        r = self.login(mode="real", args=["--child", nested])
+        self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+        with open(nested) as f:
+            inner = Login(0, f.read(), [], b"", 0)
+        self.assertEqual(inner.opened, PAM_SUCCESS)
+        self.assertNotIn("XDG_SESSION_ID", inner.env, "a nested login got a session of its own")
+        self.assertEqual(inner.closed, PAM_SUCCESS)
+        self.assertTrue(self.wait_gone(r.env["XDG_SESSION_ID"]))
+
+    def test_the_daemon_takes_the_properties_array(self):
+        r = self.login(mode="real", data=["systemd.memory_max=200M", "systemd.tasks_max=50",
+                                          "systemd.memory_max=50%"])
+        self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+        self.assertIn("XDG_SESSION_ID", r.env)
+
+    def test_an_inhibitor_is_held_for_the_session(self):
+        r = self.login(mode="real", options="inhibit=sleep inhibit-why=e2e")
+        self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+        # Gone after the logout: the lock was the module's fd.
+        deadline = time.monotonic() + 5
+        while True:
+            held = [i for i in self.manager.ListInhibitors() if str(i[2]) == "e2e"]
+            if not held or time.monotonic() > deadline:
+                break
+            time.sleep(0.05)
+        self.assertEqual(held, [], "the inhibitor outlived the session and its process")
+
+    def test_a_greeter_and_a_remote_login(self):
+        r = self.login(mode="real", tty="ssh", args=["--rhost", "198.51.100.7"])
+        self.assertEqual(r.opened, PAM_SUCCESS)
+        self.assertNotIn("XDG_SEAT", r.env)
+        g = self.login(mode="real", options="class=greeter", tty="tty1")
+        self.assertEqual(g.opened, PAM_SUCCESS)
+        self.assertEqual(g.env["XDG_SESSION_CLASS"], "greeter")
 
 
 class Credentials(Case):

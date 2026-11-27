@@ -318,12 +318,23 @@ trust", and 300 logins in one process with a flat heap.
 The module it tests is built for the run, with the private bus's address
 compiled in, since the address is never read from the environment.
 
-It does not show that the real slinit-logind answers as the mock does,
-or that a user can log in: that takes a machine running Sunlight.
+With `SLPAM_E2E_LOGIND` naming a slinit-logind binary, and as root with
+a writable cgroup2 tree (a privileged container: the daemon writes to
+`/run` and the cgroup hierarchy), the `RealDaemon` cases run the module
+against slinit-logind itself on the same private bus: a console login
+on seat0, release at logout while the leader still lives, a session
+ending with its leader, SessionBusy for a login from inside a session,
+the properties array, an inhibitor, a greeter and a remote login. CI
+builds the daemon from a pinned slinit release for them.
+
+What none of it shows is that a user can log in through `login`, `sshd`
+or a display manager on a machine: that takes Sunlight on hardware or a
+VM.
 
 `.github/workflows/tests.yml` runs all of the above on every push and
 pull request, with gcc and clang, the two static analysers, the build as
-a packager does it, and again on musl.
+a packager does it, the fuzzer, the real-daemon cases, and again on
+musl.
 
 ## Documentation
 
