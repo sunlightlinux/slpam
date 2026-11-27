@@ -71,5 +71,6 @@ New arguments and a new program, so the next release is a minor one
   privileged containers, and logins through `login(1)` and `sshd`
   (`make integration`); CI runs all three.
 - `make fuzz` (libFuzzer over every parser, with invariants), `make
-  test-audit` (fifteen configuration trees, among them Void's stock
-  `/etc/pam.d`, `sshd_config` and display-manager stacks).
+  test-audit` (seventeen configuration trees, among them Void's and
+  Ubuntu's stock `/etc/pam.d` and `sshd_config`, and Void's display-manager
+  stacks).

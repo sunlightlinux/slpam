@@ -1,0 +1,4 @@
+/etc/pam.d/common-session:29: note: pam_systemd.so registers this service's sessions; pam_slinit.so replaces it [chfn, chsh, common-session, login, other, sshd, su, su-l]
+/etc/pam.d/runuser-l:4: note: pam_systemd.so registers this service's sessions; pam_slinit.so replaces it [runuser-l]
+slpam-audit: 17 services, 0 with pam_slinit.so: 0 errors, 0 warnings, 2 notes
+slpam-audit: no service loads pam_slinit.so yet; 9 would, in place of pam_elogind.so or pam_systemd.so, and were checked for that

@@ -1,0 +1,2 @@
+/etc/pam.d/runuser-l:4: note: pam_systemd.so registers this service's sessions; pam_slinit.so replaces it [runuser-l]
+slpam-audit: 17 services, 8 with pam_slinit.so: 0 errors, 0 warnings, 1 note

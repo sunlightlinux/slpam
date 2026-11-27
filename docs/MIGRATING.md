@@ -58,6 +58,10 @@ Debian-style systems call it `common-session`):
 Keep the leading `-` if the line had one, keep `optional`, and keep any
 arguments: `class=`, `type=`, `desktop=`, `debug` mean the same here.
 
+On Debian and Ubuntu the line is in `common-session`, and `runuser-l`
+names `pam_systemd.so` on its own; `slpam-audit` lists every such line
+with the services that reach it.
+
 Then look for other files that name `pam_elogind.so` directly. On Void,
 the display managers' greeter stacks do — `gdm-launch-environment` (twice),
 `lightdm`, `lightdm-greeter`, `sddm-greeter` — while their login stacks
