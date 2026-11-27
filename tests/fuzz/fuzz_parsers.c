@@ -28,6 +28,7 @@
 #include "osc.h"
 #include "resources.h"
 #include "../../tools/pamconf.h"
+#include "../../tools/sshconf.h"
 
 #define CHECK(cond) do { if (!(cond)) { fprintf(stderr, "broken: %s\n", #cond); abort(); } } while (0)
 
@@ -180,6 +181,33 @@ static void fuzz_pamconf(const char *data, size_t len)
         fclose(f);
 }
 
+/* sshd's line reading, as ported: keyword, arguments, and both matchers. */
+static void fuzz_sshconf(char *s, size_t len)
+{
+        static const char *const names[] = { "XDG_SEAT", "XDG_VTNR", "XDG_SESSION_CLASS" };
+        char *str = s, *keyword, **av = NULL;
+        int ac = 0;
+
+        (void) len;
+        keyword = sshconf_strdelim(&str);
+        CHECK(keyword == NULL || (keyword >= s && keyword <= s + len));
+        if (str == NULL)
+                return;
+        if (sshconf_argv_split(str, &ac, &av, 1) != 0)
+                return;
+        CHECK(ac >= 0 && (ac == 0 || av != NULL));
+        for (int i = 0; i < ac; i++) {
+                CHECK(av[i] != NULL && strlen(av[i]) <= len);
+                for (size_t k = 0; k < sizeof(names) / sizeof(names[0]); k++) {
+                        int m = sshconf_match_pattern_list(names[k], av[i], 0);
+
+                        CHECK(m >= -1 && m <= 1);
+                        (void) sshconf_match_pattern(names[k], av[i]);
+                }
+        }
+        sshconf_argv_free(av, ac);
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
         char *s;
@@ -191,7 +219,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                 return 0;
         memcpy(s, data + 1, size - 1);
         s[size - 1] = '\0';
-        switch (data[0] % 6) {
+        switch (data[0] % 7) {
         case 0:
                 fuzz_options(s, size - 1);
                 break;
@@ -207,9 +235,12 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         case 4:
                 fuzz_osc(s, size - 1);
                 break;
-        default:
+        case 5:
                 /* Raw bytes, NULs and all: a pam.d file is not a C string. */
                 fuzz_pamconf((const char *) data + 1, size - 1);
+                break;
+        default:
+                fuzz_sshconf(s, size - 1);
                 break;
         }
         free(s);

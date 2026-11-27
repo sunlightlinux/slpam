@@ -120,9 +120,9 @@ $(AUDIT_SAN): $(AUDIT_SRCS) src/options.h src/caps.h tools/pamconf.h tools/sshco
 FUZZ = tests/fuzz/fuzz_parsers
 FUZZ_SECONDS ?= 60
 FUZZ_SRCS = tests/fuzz/fuzz_parsers.c src/options.c src/caps.c src/resources.c \
-            src/context.c src/osc.c src/area.c tools/pamconf.c
+            src/context.c src/osc.c src/area.c tools/pamconf.c tools/sshconf.c
 
-$(FUZZ): $(FUZZ_SRCS) $(HDRS) tools/pamconf.h
+$(FUZZ): $(FUZZ_SRCS) $(HDRS) tools/pamconf.h tools/sshconf.h
 	clang -O1 -g -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all -Isrc \
 		$(FUZZ_SRCS) -o $@
 
