@@ -385,6 +385,8 @@ musl.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — the source files and
   where a change goes.
 - `examples/pam.d/` — a migrated Void login stack and a greeter stack.
+- [CHANGELOG.md](CHANGELOG.md) — what changed, and what an operator will
+  notice.
 
 ## Status
 

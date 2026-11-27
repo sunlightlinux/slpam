@@ -1,0 +1,72 @@
+# Changes
+
+## Unreleased
+
+New arguments and a new program, so the next release is a minor one
+(1.11.0 after 1.10.3), not a patch.
+
+### Fixed
+
+- **A wedged dbus-daemon held every login for ever.** libdbus waits
+  without a timeout for a bus that accepted the connection and never
+  completes authentication; with dbus-daemon stopped, a login through the
+  module was still blocked after ten minutes, `optional` or not. The
+  handshake is now bounded to ten seconds.
+- **Sessions ended as soon as they opened when elogind owned
+  `org.freedesktop.login1`.** The module closed the session fd at once;
+  a logind before systemd v258 (elogind included) hands out a FIFO and
+  ends the session when it closes. A FIFO is now kept until logout, as
+  `pam_systemd` does again since 49f7149947. A placeholder (slinit-logind
+  3.16 and later) is closed as before.
+- **A second `pam_open_session()` on one handle** registered a second
+  session and lost the first, which was then never released. It now
+  returns the session that is open.
+- **`PAM_SILENT`** is honoured for the one message the module sends (an
+  area that cannot be used).
+- **A FIFO among the shell credentials** held the login at `open()`.
+  Credentials are opened non-blocking and read only if regular files.
+- **`DBUS_SESSION_BUS_ADDRESS`** is escaped as a D-Bus address value; an
+  area name with `;`, `,` or `=` could add an address to it.
+
+### Added
+
+- `default-capability-bounding-set=` and `default-capability-ambient-set=`,
+  as in `pam_systemd`, without libcap. No default ambient set: see
+  README.md for why.
+- Session resource limits from `pam_set_data()` (`systemd.memory_max`,
+  `systemd.tasks_max`, `systemd.cpu_weight`, `systemd.io_weight`,
+  `systemd.runtime_max_sec`) are sent as `CreateSession` properties,
+  parsed by systemd's rules. slinit-logind does not enforce them yet. A
+  daemon that refuses them (elogind refuses any) gets the session without
+  them and a warning in the log.
+- `slpam-audit`: checks `/etc/pam.d` and `sshd_config` for what makes the
+  module unsafe or ineffective — `pam_env.so user_readenv=1` ahead of it,
+  `AcceptEnv`/`PermitUserEnvironment` reaching `XDG_*`, a second session
+  module, arguments the module ignores — following includes the way
+  Linux-PAM does, `--root` for an installer's target. Installed to
+  `$(BINDIR)`.
+- Manual pages: `pam_slinit(8)` and `slpam-audit(8)`, installed by
+  `make install`.
+
+### Changed
+
+- A number with a leading zero (`010`, `0x10`) is refused, with a warning,
+  as a capability number, task count or weight. systemd reads it in
+  another base; refusing beats disagreeing silently.
+- Warnings about arguments read "unknown option: X, ignoring" and
+  "cannot parse: X, ignoring".
+
+### Documentation
+
+- `docs/MIGRATING.md` (from `pam_elogind.so`, and back),
+  `docs/TROUBLESHOOTING.md` (every log message), `docs/ARCHITECTURE.md`
+  (the source files, after the split by concern), `examples/pam.d/`.
+
+### Tests
+
+- The module against slinit-logind itself and against elogind 252, in
+  privileged containers, and logins through `login(1)` and `sshd`
+  (`make integration`); CI runs all three.
+- `make fuzz` (libFuzzer over every parser, with invariants), `make
+  test-audit` (fourteen configuration trees, among them Void's stock
+  `/etc/pam.d`, `sshd_config` and display-manager stacks).
