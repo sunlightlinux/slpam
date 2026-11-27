@@ -18,6 +18,8 @@
  * before exiting, so a test can look at the daemon while the session's
  * leader is still alive. --pause 1 does the same after the open, before
  * anything else, so a test can look at the session while it is open.
+ * --setcred 1 calls pam_setcred() first, as login does after
+ * authenticating: that is where the auth stack's pam_env runs.
  *
  * Arguments are passed through byte for byte, so a test can hand the
  * module a string that is not UTF-8.
@@ -80,7 +82,7 @@ static int open_fds(void)
 
 struct args {
         const char *user, *confdir, *tty, *rhost, *ruser, *display, *child;
-        int leave, linger, pause;
+        int leave, linger, pause, setcred;
         const char *env[32];
         int n_env, cycles, flags, opens;
 };
@@ -107,6 +109,8 @@ static int one_login(const struct args *a, int verbose)
         for (int i = 0; i < a->n_env; i++)
                 pam_putenv(h, a->env[i]);
 
+        if (a->setcred)
+                fprintf(report, "setcred %d\n", pam_setcred(h, PAM_ESTABLISH_CRED));
         before = open_fds();
         r = pam_open_session(h, a->flags);
         for (int i = 1; r == PAM_SUCCESS && i < a->opens; i++)
@@ -203,6 +207,8 @@ int main(int argc, char **argv)
                         a.flags = (int) strtol(argv[i + 1], NULL, 0);
                 else if (strcmp(argv[i], "--child") == 0)
                         a.child = argv[i + 1];
+                else if (strcmp(argv[i], "--setcred") == 0)
+                        a.setcred = atoi(argv[i + 1]);
                 else if (strcmp(argv[i], "--pause") == 0)
                         a.pause = atoi(argv[i + 1]);
                 else if (strcmp(argv[i], "--linger") == 0)

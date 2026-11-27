@@ -331,6 +331,7 @@ make test            # session rules, OSC sequences, area directories: no PAM, n
 make test-san        # the same under ASan and UBSan
 make e2e             # the module in a real PAM application, against a mock daemon
 make test-audit      # slpam-audit against the trees in tests/audit
+tests/audit-differential/run.sh  # slpam-audit against libpam itself (root, in a container)
 make integration LOGIND=...  # login(1) and sshd against slinit-logind, in Docker
 make fuzz            # libFuzzer over the parsers, FUZZ_SECONDS (60) long; needs clang
 make lint-man        # the manual pages through mandoc -Tlint, warnings fatal

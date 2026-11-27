@@ -213,6 +213,23 @@ jobs:
             cp -a /src /w && cd /w &&
             SLPAM_E2E_ELOGIND=/usr/libexec/elogind/elogind make e2e'
 
+  # slpam-audit against libpam itself: the same /etc/pam.d layouts read by
+  # both, and the audit must call one unsafe exactly when libpam loads the
+  # user's environment through it. As root in a throwaway container, since
+  # it writes /root/.pam_environment.
+  audit-differential:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: slpam-audit against libpam
+        run: |
+          docker run --rm -v "$PWD:/src:ro" ubuntu:24.04 sh -c '
+            apt-get update -qq &&
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential \
+              libpam0g-dev libdbus-1-dev pkg-config >/dev/null &&
+            cp -a /src /w && cd /w && make -s && tests/audit-differential/run.sh'
+
   # libFuzzer over every parser that takes a string from outside, under
   # ASan and UBSan, with the invariants each header promises checked as it
   # goes (tests/fuzz/fuzz_parsers.c). Two minutes per push finds the

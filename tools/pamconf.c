@@ -85,8 +85,9 @@ int pam_assemble_line(FILE *f, char *buffer, int buf_len, int *phys, int *first,
                         return used ? -1 : 0;
                 if (strchr(p, '\n') != NULL)
                         (*phys)++;
-                else if (!feof(f) && *split == 0)
-                        *split = this_line;     /* longer than the buffer: libpam reads on as a new line */
+                /* The buffer filled with no newline: libpam reads on as a new line. */
+                else if (strlen(p) == (size_t) (endp - p - 1) && *split == 0)
+                        *split = this_line;
                 s = p + strspn(p, " \n\t");
                 if (*s && *s != '#') {
                         if (used == 0)
