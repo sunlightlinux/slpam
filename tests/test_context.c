@@ -10,6 +10,7 @@
 
 #include "area.h"
 #include "context.h"
+#include "options.h"
 #include "osc.h"
 
 static int failures;
@@ -52,6 +53,77 @@ static void expect_int(const char *name, long got, long want)
         if (got != want) {
                 printf("FAIL %s: %ld, want %ld\n", name, got, want);
                 failures++;
+        }
+}
+
+struct warned {
+        int n;
+        char last[128];
+};
+
+static void count_warning(void *userdata, const char *arg, const char *why)
+{
+        struct warned *w = userdata;
+
+        w->n++;
+        snprintf(w->last, sizeof(w->last), "%s: %s", why, arg);
+}
+
+static void test_options(void)
+{
+        static const char *const bools_yes[] = { "1", "yes", "Y", "TRUE", "t", "On" };
+        static const char *const bools_no[] = { "0", "no", "N", "false", "F", "OFF" };
+        static const char *const bools_bad[] = { "", "2", "yess", "enable", " yes" };
+
+        for (size_t i = 0; i < sizeof(bools_yes) / sizeof(bools_yes[0]); i++)
+                expect_int(bools_yes[i], slpam_parse_bool(bools_yes[i]), 1);
+        for (size_t i = 0; i < sizeof(bools_no) / sizeof(bools_no[0]); i++)
+                expect_int(bools_no[i], slpam_parse_bool(bools_no[i]), 0);
+        for (size_t i = 0; i < sizeof(bools_bad) / sizeof(bools_bad[0]); i++)
+                expect_int(bools_bad[i], slpam_parse_bool(bools_bad[i]), -1);
+        expect_int("parse_bool(NULL)", slpam_parse_bool(NULL), -1);
+
+        {
+                const char *argv[] = { "class=greeter", "type=wayland", "desktop=GNOME", "area=work",
+                                       "inhibit=sleep", "inhibit-why=backup", "debug" };
+                struct slpam_options o = { 0 };
+                struct warned w = { 0 };
+
+                slpam_options_parse(&o, 7, argv, count_warning, &w);
+                expect_str("options", "class", o.session_class, "greeter");
+                expect_str("options", "type", o.type, "wayland");
+                expect_str("options", "desktop", o.desktop, "GNOME");
+                expect_str("options", "area", o.area, "work");
+                expect_str("options", "inhibit", o.inhibit, "sleep");
+                expect_str("options", "inhibit-why", o.inhibit_why, "backup");
+                expect_int("options debug", o.debug, 1);
+                expect_int("options warnings", w.n, 0);
+        }
+        {
+                /* A prefix is not the option, and an unknown one does not stop the rest. */
+                const char *argv[] = { "classy=x", "class", "inhibitx=y", "bogus", "debug=maybe",
+                                       "type=tty", NULL };
+                struct slpam_options o = { 0 };
+                struct warned w = { 0 };
+
+                slpam_options_parse(&o, 7, argv, count_warning, &w);
+                expect_str("options unknown", "class", o.session_class, NULL);
+                expect_str("options unknown", "inhibit", o.inhibit, NULL);
+                expect_str("options unknown", "type", o.type, "tty");
+                expect_int("options unknown debug", o.debug, 0);
+                expect_int("options unknown warnings", w.n, 5);
+                expect_str("options unknown", "last warning", w.last, "cannot parse: debug=maybe");
+        }
+        {
+                /* Later wins; debug=no turns off an earlier debug; empty is a value. */
+                const char *argv[] = { "debug", "class=user", "debug=no", "class=", "desktop=a",
+                                       "desktop=b" };
+                struct slpam_options o = { 0 };
+
+                slpam_options_parse(&o, 6, argv, NULL, NULL);
+                expect_int("options later debug", o.debug, 0);
+                expect_str("options later", "class", o.session_class, "");
+                expect_str("options later", "desktop", o.desktop, "b");
         }
 }
 
@@ -233,11 +305,12 @@ int main(void)
                         failures++;
                 }
 
+        test_options();
         test_osc();
         test_area();
 
         if (failures == 0)
-                printf("ok: %zu table cases, osc and area\n", sizeof(cases) / sizeof(cases[0]) +
+                printf("ok: %zu table cases, options, osc and area\n", sizeof(cases) / sizeof(cases[0]) +
                        sizeof(vtnrs) / sizeof(vtnrs[0]) + sizeof(stats) / sizeof(stats[0]));
         return failures != 0;
 }

@@ -1,0 +1,280 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+#define _GNU_SOURCE
+
+#include <stdlib.h>
+#include <string.h>
+#include <syslog.h>
+#include <unistd.h>
+#include <sys/syscall.h>
+
+#include <security/pam_ext.h>
+
+#include "login1.h"
+#include "pamutil.h"
+
+/*
+ * Where the system bus is. Fixed when the module is built, from what
+ * dbus itself was built with, and never read from the environment: see
+ * slpam_bus_open().
+ */
+#ifndef SLPAM_SYSTEM_BUS_ADDRESS
+#define SLPAM_SYSTEM_BUS_ADDRESS "unix:path=/run/dbus/system_bus_socket"
+#endif
+
+/*
+ * The address is a constant, not dbus_bus_get_private(DBUS_BUS_SYSTEM).
+ * That call takes the address from DBUS_SYSTEM_BUS_ADDRESS, and an address
+ * may be "unixexec:path=...", which is a program to run. libdbus ignores
+ * the variable in a setuid process, but it decides what that is by
+ * comparing the real, effective and saved ids — not by how the process
+ * was started. A program that is setuid, has made all three root, and
+ * still carries its caller's environment when it opens the session would
+ * run the caller's program as root. sd-bus reads the variable with
+ * secure_getenv(); this module does not read it at all.
+ */
+DBusConnection *slpam_bus_open(pam_handle_t *handle)
+{
+        DBusError err;
+        DBusConnection *conn;
+
+        dbus_error_init(&err);
+        conn = dbus_connection_open_private(SLPAM_SYSTEM_BUS_ADDRESS, &err);
+        if (conn == NULL) {
+                pam_syslog(handle, LOG_ERR, "cannot connect to the system bus: %s", err.message);
+                dbus_error_free(&err);
+                return NULL;
+        }
+        /* libdbus's default is to _exit() the process on disconnect. */
+        dbus_connection_set_exit_on_disconnect(conn, FALSE);
+        if (!dbus_bus_register(conn, &err)) {
+                pam_syslog(handle, LOG_ERR, "cannot register on the system bus: %s", err.message);
+                dbus_error_free(&err);
+                dbus_connection_close(conn);
+                dbus_connection_unref(conn);
+                return NULL;
+        }
+        return conn;
+}
+
+void slpam_bus_close(DBusConnection *conn)
+{
+        dbus_connection_close(conn);
+        dbus_connection_unref(conn);
+}
+
+void slpam_session_clear(struct slpam_session *s)
+{
+        free(s->id);
+        free(s->path);
+        free(s->runtime);
+        free(s->seat);
+        memset(s, 0, sizeof(*s));
+}
+
+static bool append_create_args(DBusMessage *m, const struct slpam_context *c, uid_t uid,
+                               bool with_pidfd, int pidfd)
+{
+        DBusMessageIter it, props;
+        dbus_uint32_t u32 = uid, vt = c->vtnr, pid = (dbus_uint32_t) getpid();
+        dbus_bool_t remote = c->remote;
+        dbus_uint64_t flags = 0;
+        const char *strs1[] = { slpam_nz(c->service), slpam_nz(c->type), slpam_nz(c->session_class),
+                                slpam_nz(c->desktop), slpam_nz(c->seat) };
+        const char *strs2[] = { slpam_nz(c->tty), slpam_nz(c->display) };
+        const char *strs3[] = { slpam_nz(c->remote_user), slpam_nz(c->remote_host) };
+
+        dbus_message_iter_init_append(m, &it);
+        if (!dbus_message_iter_append_basic(&it, DBUS_TYPE_UINT32, &u32))
+                return false;
+        if (with_pidfd ? !dbus_message_iter_append_basic(&it, DBUS_TYPE_UNIX_FD, &pidfd)
+                       : !dbus_message_iter_append_basic(&it, DBUS_TYPE_UINT32, &pid))
+                return false;
+        for (size_t i = 0; i < SLPAM_ELEMENTSOF(strs1); i++)
+                if (!dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &strs1[i]))
+                        return false;
+        if (!dbus_message_iter_append_basic(&it, DBUS_TYPE_UINT32, &vt))
+                return false;
+        for (size_t i = 0; i < SLPAM_ELEMENTSOF(strs2); i++)
+                if (!dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &strs2[i]))
+                        return false;
+        if (!dbus_message_iter_append_basic(&it, DBUS_TYPE_BOOLEAN, &remote))
+                return false;
+        for (size_t i = 0; i < SLPAM_ELEMENTSOF(strs3); i++)
+                if (!dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &strs3[i]))
+                        return false;
+        if (with_pidfd && !dbus_message_iter_append_basic(&it, DBUS_TYPE_UINT64, &flags))
+                return false;
+        /* No properties yet; MemoryMax and friends are TODO.md step 5. */
+        if (!dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "(sv)", &props))
+                return false;
+        return dbus_message_iter_close_container(&it, &props);
+}
+
+static DBusMessage *call_create(pam_handle_t *handle, DBusConnection *conn,
+                                const struct slpam_context *c, uid_t uid, bool *busy)
+{
+        int pidfd = (int) syscall(SYS_pidfd_open, getpid(), 0);
+        bool with_pidfd = pidfd >= 0 && dbus_connection_can_send_type(conn, DBUS_TYPE_UNIX_FD);
+        DBusMessage *reply = NULL;
+
+        for (int attempt = 0; attempt < 2; attempt++) {
+                DBusError err;
+                DBusMessage *m = dbus_message_new_method_call(SLPAM_LOGIN1_DEST, SLPAM_LOGIN1_PATH,
+                                                              SLPAM_LOGIN1_IFACE,
+                                                              with_pidfd ? "CreateSessionWithPIDFD"
+                                                                         : "CreateSession");
+
+                if (m == NULL || !append_create_args(m, c, uid, with_pidfd, pidfd)) {
+                        if (m != NULL)
+                                dbus_message_unref(m);
+                        pam_syslog(handle, LOG_ERR, "out of memory building CreateSession");
+                        break;
+                }
+                dbus_error_init(&err);
+                reply = dbus_connection_send_with_reply_and_block(conn, m, SLPAM_CALL_TIMEOUT_MS, &err);
+                dbus_message_unref(m);
+                if (reply != NULL)
+                        break;
+                if (with_pidfd && dbus_error_has_name(&err, DBUS_ERROR_UNKNOWN_METHOD)) {
+                        dbus_error_free(&err);
+                        with_pidfd = false;
+                        continue;
+                }
+                /*
+                 * "Already in a session": what systemd-logind answers when
+                 * the caller sits inside one, su and sudo above all. Not a
+                 * failure; there is simply nothing to open. Logged without
+                 * debug, with the daemon's reason: a login on a VT someone
+                 * else holds goes through this way, and should be visible.
+                 */
+                if (dbus_error_has_name(&err, SLPAM_LOGIN1_SESSION_BUSY)) {
+                        *busy = true;
+                        pam_syslog(handle, LOG_NOTICE, "not creating a session: %s", err.message);
+                } else
+                        pam_syslog(handle, LOG_ERR, "CreateSession failed: %s", err.message);
+                dbus_error_free(&err);
+                break;
+        }
+        if (pidfd >= 0)
+                close(pidfd);
+        return reply;
+}
+
+int slpam_login1_create_session(pam_handle_t *handle, DBusConnection *conn,
+                                const struct slpam_context *c, uid_t uid,
+                                struct slpam_session *out)
+{
+        DBusMessage *reply;
+        DBusError err;
+        const char *id, *path, *runtime, *seat;
+        dbus_uint32_t uid_out, vtnr;
+        dbus_bool_t existing;
+        bool busy = false;
+        int fd = -1;
+
+        memset(out, 0, sizeof(*out));
+        reply = call_create(handle, conn, c, uid, &busy);
+        if (reply == NULL)
+                return busy ? SLPAM_CREATE_BUSY : SLPAM_CREATE_FAILED;
+
+        dbus_error_init(&err);
+        if (!dbus_message_get_args(reply, &err,
+                                   DBUS_TYPE_STRING, &id,
+                                   DBUS_TYPE_OBJECT_PATH, &path,
+                                   DBUS_TYPE_STRING, &runtime,
+                                   DBUS_TYPE_UNIX_FD, &fd,
+                                   DBUS_TYPE_UINT32, &uid_out,
+                                   DBUS_TYPE_STRING, &seat,
+                                   DBUS_TYPE_UINT32, &vtnr,
+                                   DBUS_TYPE_BOOLEAN, &existing,
+                                   DBUS_TYPE_INVALID)) {
+                pam_syslog(handle, LOG_ERR, "cannot parse the CreateSession reply: %s", err.message);
+                dbus_error_free(&err);
+                dbus_message_unref(reply);
+                return SLPAM_CREATE_FAILED;
+        }
+        /*
+         * The fd is a placeholder (slinit-logind 3.16, systemd since v258)
+         * or the read end of a FIFO nothing watches (earlier slinit-logind).
+         * Either way a session does not end with it, so it is not kept.
+         */
+        if (fd >= 0)
+                close(fd);
+
+        out->id = strdup(id);
+        out->path = strdup(path);
+        out->runtime = strdup(runtime);
+        out->seat = strdup(seat);
+        out->uid = uid_out;
+        out->vtnr = vtnr;
+        out->existing = existing;
+        if (out->id == NULL || out->path == NULL || out->runtime == NULL || out->seat == NULL) {
+                pam_syslog(handle, LOG_ERR, "out of memory reading the CreateSession reply");
+                /* Nobody else knows the session exists: release it now. */
+                if (!existing)
+                        (void) slpam_login1_release_session(handle, conn, id);
+                slpam_session_clear(out);
+                dbus_message_unref(reply);
+                return SLPAM_CREATE_FAILED;
+        }
+        dbus_message_unref(reply);
+        return SLPAM_CREATE_OK;
+}
+
+int slpam_login1_release_session(pam_handle_t *handle, DBusConnection *conn, const char *id)
+{
+        DBusMessage *m, *reply;
+        DBusError err;
+
+        m = dbus_message_new_method_call(SLPAM_LOGIN1_DEST, SLPAM_LOGIN1_PATH, SLPAM_LOGIN1_IFACE,
+                                         "ReleaseSession");
+        if (m == NULL || !dbus_message_append_args(m, DBUS_TYPE_STRING, &id, DBUS_TYPE_INVALID)) {
+                if (m != NULL)
+                        dbus_message_unref(m);
+                return PAM_BUF_ERR;
+        }
+        dbus_error_init(&err);
+        reply = dbus_connection_send_with_reply_and_block(conn, m, SLPAM_CALL_TIMEOUT_MS, &err);
+        dbus_message_unref(m);
+        if (reply == NULL) {
+                pam_syslog(handle, LOG_ERR, "ReleaseSession %s failed: %s", id, err.message);
+                dbus_error_free(&err);
+                return PAM_SESSION_ERR;
+        }
+        dbus_message_unref(reply);
+        return PAM_SUCCESS;
+}
+
+int slpam_login1_inhibit(pam_handle_t *handle, DBusConnection *conn, const char *what,
+                         const char *who, const char *why, const char *mode, int *fd)
+{
+        DBusMessage *m, *reply = NULL;
+        DBusError err;
+        int r = -1;
+
+        *fd = -1;
+        dbus_error_init(&err);
+        m = dbus_message_new_method_call(SLPAM_LOGIN1_DEST, SLPAM_LOGIN1_PATH, SLPAM_LOGIN1_IFACE,
+                                         "Inhibit");
+        if (m != NULL && dbus_message_append_args(m, DBUS_TYPE_STRING, &what, DBUS_TYPE_STRING, &who,
+                                                  DBUS_TYPE_STRING, &why, DBUS_TYPE_STRING, &mode,
+                                                  DBUS_TYPE_INVALID))
+                reply = dbus_connection_send_with_reply_and_block(conn, m, SLPAM_CALL_TIMEOUT_MS, &err);
+        if (m != NULL)
+                dbus_message_unref(m);
+        if (reply == NULL) {
+                pam_syslog(handle, LOG_WARNING, "cannot acquire inhibit lock for '%s': %s", what,
+                           dbus_error_is_set(&err) ? err.message : "out of memory");
+                dbus_error_free(&err);
+                return -1;
+        }
+        if (!dbus_message_get_args(reply, &err, DBUS_TYPE_UNIX_FD, fd, DBUS_TYPE_INVALID)) {
+                pam_syslog(handle, LOG_WARNING, "cannot parse the Inhibit reply: %s", err.message);
+                dbus_error_free(&err);
+                *fd = -1;
+        } else
+                r = 0;
+        dbus_message_unref(reply);
+        return r;
+}
