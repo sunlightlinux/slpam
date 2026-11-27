@@ -27,6 +27,7 @@
 #include <glob.h>
 #include <stdarg.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,9 +53,32 @@ struct finding {
 };
 
 static struct finding *findings;
-static size_t n_findings;
+static size_t n_findings, cap_findings;
 static const char *root = "/";
 static bool oom;
+
+/*
+ * Room for n + 1 elements in *array, growing it if needed. On failure the
+ * array is left as it was, the report marked incomplete, and false returned:
+ * the caller drops the element rather than the program losing what it has.
+ */
+static bool grow(void *array, size_t *cap, size_t n, size_t size)
+{
+        void **p = array;
+        size_t want;
+        void *q;
+
+        if (n < *cap)
+                return true;
+        want = *cap > 0 ? *cap * 2 : 16;
+        if (want > SIZE_MAX / size || (q = realloc(*p, want * size)) == NULL) {
+                oom = true;
+                return false;
+        }
+        *p = q;
+        *cap = want;
+        return true;
+}
 
 static char *xstrdup(const char *s)
 {
@@ -130,10 +154,9 @@ static void report(const char *file, int line, const char *service, enum level l
                         return;
                 }
         }
-        findings = realloc(findings, (n_findings + 1) * sizeof(*findings));
-        if (findings == NULL) {
-                fprintf(stderr, "slpam-audit: out of memory\n");
-                exit(2);
+        if (!grow(&findings, &cap_findings, n_findings, sizeof(*findings))) {
+                free(message);
+                return;
         }
         findings[n_findings++] = (struct finding) {
                 .where = xstrdup(where),
@@ -157,7 +180,7 @@ struct pamline {
 
 struct stack {
         struct pamline *lines;
-        size_t n;
+        size_t n, cap;
 };
 
 static void stack_free(struct stack *s)
@@ -171,7 +194,7 @@ static void stack_free(struct stack *s)
         }
         free(s->lines);
         s->lines = NULL;
-        s->n = 0;
+        s->n = s->cap = 0;
 }
 
 /*
@@ -245,11 +268,8 @@ static void add_line(struct stack *out, const char *file, int lineno, bool dash,
 {
         struct pamline *l;
 
-        out->lines = realloc(out->lines, (out->n + 1) * sizeof(*out->lines));
-        if (out->lines == NULL) {
-                fprintf(stderr, "slpam-audit: out of memory\n");
-                exit(2);
-        }
+        if (!grow(&out->lines, &out->cap, out->n, sizeof(*out->lines)))
+                return;
         l = &out->lines[out->n++];
         memset(l, 0, sizeof(*l));
         l->file = xstrdup(file);
@@ -624,7 +644,7 @@ static char **services(size_t *count)
 {
         static const char *const dirs[] = { "/etc/pam.d", "/usr/lib/pam.d", "/usr/share/pam.d" };
         char **names = NULL;
-        size_t n = 0;
+        size_t n = 0, cap = 0;
 
         for (size_t d = 0; d < sizeof(dirs) / sizeof(dirs[0]); d++) {
                 char *dir;
@@ -646,11 +666,8 @@ static char **services(size_t *count)
                                 seen = strcmp(names[i], e->d_name) == 0;
                         if (seen)
                                 continue;
-                        names = realloc(names, (n + 1) * sizeof(*names));
-                        if (names == NULL) {
-                                fprintf(stderr, "slpam-audit: out of memory\n");
-                                exit(2);
-                        }
+                        if (!grow(&names, &cap, n, sizeof(*names)))
+                                break;
                         names[n++] = xstrdup(e->d_name);
                 }
                 closedir(dh);
