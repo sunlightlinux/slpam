@@ -25,9 +25,10 @@
 
 /*
  * A capability by name — "CAP_WAKE_ALARM", in any case — or by number,
- * 0 to SLPAM_CAP_LIMIT. -1 when it is neither. Names are those the kernel
- * knew when this file was written (up to CAP_CHECKPOINT_RESTORE, 40); a
- * newer one can still be given by number.
+ * 0 to SLPAM_CAP_LIMIT, in decimal without a leading zero (systemd would
+ * read "010" as octal; this refuses it). -1 when it is neither. Names
+ * are those the kernel knew when this file was written (up to
+ * CAP_CHECKPOINT_RESTORE, 40); a newer one can still be given by number.
  */
 int slpam_cap_from_name(const char *name);
 

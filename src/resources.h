@@ -30,7 +30,11 @@ int slpam_parse_permyriad(const char *s);
 /* "3600", "1h 30min", "2.5s", "infinity": microseconds, UINT64_MAX for infinity. */
 int slpam_parse_sec(const char *s, uint64_t *usec);
 
-/* Decimal digits only: no sign, no space, no base prefix. */
+/*
+ * Decimal digits, after optional leading space and '+'. A leading zero
+ * (other than "0" itself) is refused: systemd would read "010" as octal
+ * and "0x10" as hex, and refusing is better than disagreeing silently.
+ */
 int slpam_parse_u64(const char *s, uint64_t *ret);
 
 /* 1 to 10000; for the CPU weight also "idle", which is 0. */

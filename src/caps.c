@@ -80,6 +80,14 @@ int slpam_cap_from_name(const char *name)
         if (name[strspn(name, "0123456789")] == '\0') {
                 long n = 0;
 
+                /*
+                 * systemd reads "010" as octal: CAP_SETPCAP, where the
+                 * line says ten. Refused, as in resources.c, rather than
+                 * read differently.
+                 */
+                if (name[0] == '0' && name[1] != '\0')
+                        return -1;
+
                 for (const char *p = name; *p != '\0'; p++) {
                         n = n * 10 + (*p - '0');
                         if (n > SLPAM_CAP_LIMIT)

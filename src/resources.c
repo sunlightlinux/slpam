@@ -48,6 +48,17 @@ int slpam_parse_u64(const char *s, uint64_t *ret)
 
         if (s == NULL)
                 return -EINVAL;
+        /* systemd's safe_atou64 skips leading space and takes a '+'. */
+        s += strspn(s, WHITESPACE);
+        if (*s == '+')
+                s++;
+        /*
+         * And reads "010" as octal 8 and "0x10" as 16, where an
+         * administrator reading the pam.d line sees ten. Rather than
+         * pick one, both spellings are refused, with a warning.
+         */
+        if (s[0] == '0' && s[1] != '\0')
+                return -EINVAL;
         r = digits(s, &v, &end);
         if (r < 0)
                 return r;
@@ -85,6 +96,9 @@ int slpam_parse_size(const char *s, uint64_t *ret)
                 p += strspn(p, WHITESPACE);
                 if (*p == '-')
                         return -ERANGE;
+                /* strtoull, which systemd uses, takes a '+'. */
+                if (*p == '+')
+                        p++;
                 r = digits(p, &whole, &e);
                 if (r < 0)
                         return r;
@@ -126,6 +140,12 @@ int slpam_parse_size(const char *s, uint64_t *ret)
 static int parts_integer(const char *p, size_t len)
 {
         int v = 0;
+
+        /* safe_atou_full skips leading space before refusing a sign. */
+        while (len > 0 && strchr(WHITESPACE, *p) != NULL) {
+                p++;
+                len--;
+        }
 
         if (len == 0 || (len > 1 && p[0] == '0'))
                 return -EINVAL;
@@ -259,6 +279,9 @@ int slpam_parse_sec(const char *s, uint64_t *ret)
                 }
                 if (*p == '-')
                         return -ERANGE;
+                /* strtoll, which systemd uses, takes a '+'. */
+                if (*p == '+')
+                        p++;
                 if (*p == '.') {
                         l = 0;
                         e = p;

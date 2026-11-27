@@ -90,8 +90,9 @@ static bool append_property(DBusMessageIter *array, const struct slpam_property 
         if (!(p->type == 'u' ? dbus_message_iter_append_basic(&variant, DBUS_TYPE_UINT32, &u)
                              : dbus_message_iter_append_basic(&variant, DBUS_TYPE_UINT64, &t)) ||
             !dbus_message_iter_close_container(&entry, &variant)) {
-                dbus_message_iter_abandon_container(&entry, &variant);
-                dbus_message_iter_abandon_container(array, &entry);
+                /* A failed close has already invalidated the sub-iterator. */
+                dbus_message_iter_abandon_container_if_open(&entry, &variant);
+                dbus_message_iter_abandon_container_if_open(array, &entry);
                 return false;
         }
         return dbus_message_iter_close_container(array, &entry);

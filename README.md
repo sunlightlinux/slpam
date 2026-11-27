@@ -259,6 +259,11 @@ variable from a user's.
   except replace what `pam_cap` put in the inheritable set, so there is
   none. For the same reason an ambient set given here is *added* to the
   inheritable set rather than replacing it.
+- **Numbers with a leading zero.** systemd reads a capability number or
+  a task count, CPU or IO weight with `strtoul` base 0, so `010` is 8 and
+  `0x10` is 16. Here both are refused with a warning: an administrator
+  reading `tasks_max=010` sees ten, and refusing is better than
+  disagreeing with either of them silently.
 - **User records.** No umask, nice level, rlimits, capability sets, `TZ`,
   `LANG` or default area from systemd's JSON user records.
 - **Resource limits are sent, not yet enforced.** The properties go out

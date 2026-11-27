@@ -161,6 +161,9 @@ static void test_caps(void)
         expect_int("cap 99999999999999999999", slpam_cap_from_name("99999999999999999999"), -1);
         expect_int("cap WAKE_ALARM", slpam_cap_from_name("WAKE_ALARM"), -1);
         expect_int("cap -1", slpam_cap_from_name("-1"), -1);
+        expect_int("cap 010", slpam_cap_from_name("010"), -1);
+        expect_int("cap 0", slpam_cap_from_name("0"), 0);
+        expect_int("cap 0x15", slpam_cap_from_name("0x15"), -1);
         expect_int("cap empty", slpam_cap_from_name(""), -1);
         expect_str("cap name 35", "name", slpam_cap_to_name(35), "CAP_WAKE_ALARM");
         expect_str("cap name 41", "name", slpam_cap_to_name(41), NULL);
@@ -267,6 +270,7 @@ static void test_resources(void)
                 { "-10B 20K", 0, 0 }, { "", 0, 0 }, { "1.5G", 1, 3ULL << 29 },
                 { "18446744073709551615", 1, UINT64_MAX }, { "18446744073709551616", 0, 0 },
                 { "16E", 0, 0 }, { "15.99999E", 0, 0 }, { "15E", 1, 15ULL << 60 },
+                { "+5M", 1, 5ULL << 20 }, { "+-5M", 0, 0 },
         };
         for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
                 uint64_t v = 12345;
@@ -284,7 +288,7 @@ static void test_resources(void)
                 { "100%", 10000 }, { "100.1%", -ERANGE }, { "1000%", -ERANGE }, { "0.01%", 1 },
                 { "55.531%", -EINVAL }, { "55.%", -EINVAL }, { ".5%", -EINVAL }, { "05%", -EINVAL },
                 { "-5%", -EINVAL }, { "+5%", -EINVAL }, { "5", -EINVAL }, { "%", -EINVAL },
-                { "5 %", -EINVAL }, { "55.5\xe2\x80\xb0", 555 }, { "55\xe2\x80\xb0", 550 },
+                { "5 %", -EINVAL }, { " 50%", 5000 }, { " 05%", -EINVAL }, { "55.5\xe2\x80\xb0", 555 }, { "55\xe2\x80\xb0", 550 },
                 { "55.55\xe2\x80\xb0", -EINVAL }, { "1000\xe2\x80\xb0", 10000 },
                 { "1001\xe2\x80\xb0", -ERANGE }, { "5555\xe2\x80\xb1", 5555 },
                 { "5.5\xe2\x80\xb1", -EINVAL }, { "10000\xe2\x80\xb1", 10000 },
@@ -300,7 +304,7 @@ static void test_resources(void)
                 { "1M", 1, 2629800000000ULL }, { "1y", 1, 31557600000000ULL }, { "5ms", 1, 5000 },
                 { "5us", 1, 5 }, { "5\xc2\xb5s", 1, 5 }, { "1w", 1, 604800000000ULL },
                 { "infinity", 1, UINT64_MAX }, { " infinity ", 1, UINT64_MAX }, { "infinityx", 0, 0 },
-                { "-5s", 0, 0 }, { "", 0, 0 }, { " ", 0, 0 }, { "5x", 0, 0 },
+                { "-5s", 0, 0 }, { "+5", 1, 5000000 }, { "+-5", 0, 0 }, { "", 0, 0 }, { " ", 0, 0 }, { "5x", 0, 0 },
                 { "18446744073709551615", 0, 0 }, { "100000000000y", 0, 0 },
         };
         for (size_t i = 0; i < sizeof(secs) / sizeof(secs[0]); i++) {
@@ -324,9 +328,18 @@ static void test_resources(void)
                 expect_int("weight 1", slpam_parse_weight("1", 0, &v), 0);
                 expect_int("weight 10000", slpam_parse_weight("10000", 0, &v), 0);
                 expect_int("weight 100x", slpam_parse_weight("100x", 0, &v), -EINVAL);
-                expect_int("u64 +5", slpam_parse_u64("+5", &v), -EINVAL);
-                expect_int("u64 ' 5'", slpam_parse_u64(" 5", &v), -EINVAL);
+                expect_int("u64 +5", slpam_parse_u64("+5", &v), 0);
+                expect_mask("u64 +5 value", v, 5);
+                expect_int("u64 ' 5'", slpam_parse_u64(" 5", &v), 0);
+                expect_int("u64 0", slpam_parse_u64("0", &v), 0);
+                expect_mask("u64 0 value", v, 0);
+                /* Octal and hex to systemd: refused rather than read as decimal. */
+                expect_int("u64 010", slpam_parse_u64("010", &v), -EINVAL);
                 expect_int("u64 0x10", slpam_parse_u64("0x10", &v), -EINVAL);
+                expect_int("u64 0b1", slpam_parse_u64("0b1", &v), -EINVAL);
+                expect_int("u64 -0", slpam_parse_u64("-0", &v), -EINVAL);
+                expect_int("u64 5 ", slpam_parse_u64("5 ", &v), -EINVAL);
+                expect_int("weight 0100", slpam_parse_weight("0100", 0, &v), -EINVAL);
         }
 
         {
