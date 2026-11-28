@@ -59,7 +59,7 @@ On Void the same file runs `pam_dumb_runtime_dir.so` right after; it
 sets `XDG_RUNTIME_DIR=/run/user/<uid>` whatever was there.
 slinit-logind creates that directory itself, so the line is redundant,
 and it undoes the runtime directory of an area login (`area=`): drop it,
-or move it above `pam_slinit.so`. Sunlight's pam-base 0.4_5 already
+or move it above `pam_slinit.so`. Sunlight's [pam-base 0.4_5](https://github.com/sunlightlinux/slpkgs/blob/21a8fc38ba87061cb9328e69643749ba6e5f66a6/srcpkgs/pam-base/files/system-login) already
 names `pam_slinit.so` here and has dropped that line.
 
 Keep the leading `-` if the line had one, keep `optional`, and keep any
@@ -73,7 +73,7 @@ Then look for other files that name `pam_elogind.so` directly. On Void,
 the display managers' greeter stacks do — `gdm-launch-environment` (twice),
 `lightdm`, `lightdm-greeter`, `sddm-greeter` — while their login stacks
 (`gdm-password`, `sddm`) include `system-local-login` or `system-login`
-and follow the change there (on Sunlight, sddm 0.21.0_3's
+and follow the change there (on Sunlight, [sddm 0.21.0_3](https://github.com/sunlightlinux/slpkgs/blob/21a8fc38ba87061cb9328e69643749ba6e5f66a6/srcpkgs/sddm/template)'s
 `sddm-greeter` already names `pam_slinit.so`):
 
 ```sh

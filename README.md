@@ -92,9 +92,10 @@ in [docs/DESIGN.md](docs/DESIGN.md#where-it-still-differs-from-pam_systemd).
 ## Status
 
 The module opens and releases sessions, and is in use on Sunlight:
-pam-base 0.4_5 names it in `system-login` (and no longer loads
+[pam-base 0.4_5](https://github.com/sunlightlinux/slpkgs/blob/21a8fc38ba87061cb9328e69643749ba6e5f66a6/srcpkgs/pam-base/files/system-login) names it in `system-login` (and no longer loads
 `pam_dumb_runtime_dir.so` after it), so console and ssh logins go
-through it, and sddm 0.21.0_3 names it in `sddm-greeter`. The gdm and
+through it, and [sddm 0.21.0_3](https://github.com/sunlightlinux/slpkgs/blob/21a8fc38ba87061cb9328e69643749ba6e5f66a6/srcpkgs/sddm/template) names it in `sddm-greeter`. Both
+templates are on slpkgs' `next` branch. The gdm and
 lightdm greeter stacks still name `pam_elogind.so`, and the elogind
 package stays installed because desktops depend on it. `slpam-audit` on
 a demo VM (November 2026) found no error or warning; no test suite

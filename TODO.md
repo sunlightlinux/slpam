@@ -43,8 +43,9 @@ VM (November 2026) found no error or warning; what it noted there was
 `sddm-greeter` still naming `pam_elogind.so`, and pam-base's
 `pam_dumb_runtime_dir.so` line after the module, which undoes an area's
 runtime directory where that module is installed. Both were slpkgs work
-and both are done in the packages: pam-base 0.4_5 drops the
-`pam_dumb_runtime_dir.so` line and sddm 0.21.0_3 names `pam_slinit.so`
+and both are done in the packages on slpkgs' `next` branch:
+[pam-base 0.4_5](https://github.com/sunlightlinux/slpkgs/blob/21a8fc38ba87061cb9328e69643749ba6e5f66a6/srcpkgs/pam-base/files/system-login) drops the
+`pam_dumb_runtime_dir.so` line and [sddm 0.21.0_3](https://github.com/sunlightlinux/slpkgs/blob/21a8fc38ba87061cb9328e69643749ba6e5f66a6/srcpkgs/sddm/template) names `pam_slinit.so`
 in `sddm-greeter`. The gdm and lightdm greeter stacks still name
 `pam_elogind.so`.
 
