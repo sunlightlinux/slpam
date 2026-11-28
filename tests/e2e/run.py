@@ -914,14 +914,10 @@ class RealDaemon:
 class SlinitLogind(RealDaemon, Case):
     COMMAND = [LOGIND, "--debug"]
 
-    # A daemon bug, not the module's, recorded here so that it is noticed
-    # when it is fixed: releaseSession() rmdirs the session's cgroup while
-    # the leader that called ReleaseSession is still in it, gets EBUSY,
-    # stops watching the leader, and nothing removes the directory once
-    # it empties — one empty /sys/fs/cgroup/c<N> per logout (a "reaper"
-    # its comment mentions does not exist). Seen in v4.0.5 and on main at
-    # 16ccb17. When it passes, drop the decorator.
-    @unittest.expectedFailure
+    # pam_slinit releases the session from inside it, so the daemon has to
+    # remove the scope once the leader has left. slinit-logind before
+    # v4.0.6 rmdir'd it at once, got EBUSY and left one empty
+    # /sys/fs/cgroup/c<N> per logout.
     def test_the_session_cgroup_is_removed_after_logout(self):
         r = self.login(mode="real", tty="tty6")
         self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
