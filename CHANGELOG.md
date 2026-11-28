@@ -1,9 +1,13 @@
 # Changes
 
-## Unreleased
+## 1.11.0 — 2026-11-28
 
-New arguments and a new program, so the next release is a minor one
-(1.11.0 after 1.10.3), not a patch.
+A minor release, not a patch: new module arguments, session resource
+limits and a new program, `slpam-audit`. Nothing a 1.10 configuration
+relies on changes, except that a number with a leading zero is now
+refused (see *Changed*). Against slinit-logind, 4.0.6 or later is
+recommended: earlier versions leave an empty cgroup behind at every
+logout through the module.
 
 ### Fixed
 
@@ -91,6 +95,6 @@ New arguments and a new program, so the next release is a minor one
   privileged containers, and logins through `login(1)` and `sshd`
   (`make integration`); CI runs all three.
 - `make fuzz` (libFuzzer over every parser, with invariants), `make
-  test-audit` (24 configuration trees, among them Void's and
+  test-audit` (26 configuration trees, among them Void's and
   Ubuntu's stock `/etc/pam.d` and `sshd_config`, and Void's display-manager
   stacks).
