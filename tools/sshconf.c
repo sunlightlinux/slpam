@@ -1,7 +1,7 @@
-/* SPDX-License-Identifier: ISC AND BSD-2-Clause */
+/* SPDX-License-Identifier: ISC AND BSD-2-Clause AND SSH-short */
 
 /*
- * How sshd reads sshd_config, for slpam-audit: four functions ported from
+ * How sshd reads sshd_config, for slpam-audit: five functions ported from
  * OpenSSH 9.6p1, and so under their licences, not this repository's
  * Apache-2.0. This is a derived version, marked as such: the functions
  * are renamed sshconf_*, take no part in any protocol, and lost only
@@ -26,8 +26,11 @@
  * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  *
- * sshconf_match_pattern() and sshconf_match_pattern_list() are
- * match_pattern() and match_pattern_list() from match.c:
+ * sshconf_line_keyword() is the start of process_server_config_line_depth()
+ * from servconf.c, and sshconf_match_pattern() and
+ * sshconf_match_pattern_list() are match_pattern() and match_pattern_list()
+ * from match.c. servconf.c carries the first of the two notices below,
+ * match.c both:
  *
  * Author: Tatu Ylonen <ylo@cs.hut.fi>
  * Copyright (c) 1995 Tatu Ylonen <ylo@cs.hut.fi>, Espoo, Finland
@@ -100,6 +103,34 @@ char *sshconf_strdelim(char **s)
         if (*s[0] == '=' && !wspace)
                 *s += strspn(*s + 1, SSHCONF_WHITESPACE) + 1;
         return old;
+}
+
+char *sshconf_line_keyword(char *line, char **rest)
+{
+        char *str, *keyword;
+        size_t len;
+
+        *rest = NULL;
+        /* Strip trailing whitespace. Allow \f (form feed) at EOL only */
+        if ((len = strlen(line)) == 0)
+                return NULL;
+        for (len--; len > 0; len--) {
+                if (strchr(SSHCONF_WHITESPACE "\f", line[len]) == NULL)
+                        break;
+                line[len] = '\0';
+        }
+        str = line;
+        if ((keyword = sshconf_strdelim(&str)) == NULL)
+                return NULL;
+        /* Ignore leading whitespace */
+        if (*keyword == '\0')
+                keyword = sshconf_strdelim(&str);
+        if (!keyword || !*keyword || *keyword == '#')
+                return NULL;
+        if (str == NULL || *str == '\0')
+                return NULL;    /* sshd: no argument after keyword, a fatal error */
+        *rest = str;
+        return keyword;
 }
 
 void sshconf_argv_free(char **argv, int argc)

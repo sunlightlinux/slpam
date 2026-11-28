@@ -677,6 +677,8 @@ static void sshd_file(const char *path, int depth);
 
 /* PermitUserEnvironment: sshd keeps the first value it reads (servconf.c). */
 static bool pue_seen;
+/* Set where sshd would stop parsing with a fatal error. */
+static bool sshd_aborted;
 
 /*
  * One line, as process_server_config_line_depth() takes it: trailing
@@ -688,34 +690,20 @@ static bool pue_seen;
 static void sshd_line(const char *path, int lineno, char *line, int depth)
 {
         char *str, *keyword, **av = NULL;
-        size_t len = strlen(line);
         int ac = 0;
 
-        if (len == 0)
+        if (sshd_aborted || (keyword = sshconf_line_keyword(line, &str)) == NULL)
                 return;
-        for (len--; len > 0; len--) {
-                if (strchr(SSHCONF_WHITESPACE "\f", line[len]) == NULL)
-                        break;
-                line[len] = '\0';
-        }
-        str = line;
-        if ((keyword = sshconf_strdelim(&str)) == NULL)
-                return;
-        if (*keyword == '\0')
-                keyword = sshconf_strdelim(&str);
-        if (keyword == NULL || *keyword == '\0' || *keyword == '#')
-                return;
-        if (str == NULL || *str == '\0')
-                return;         /* sshd: no argument after keyword, a fatal error */
         if (sshconf_argv_split(str, &ac, &av, 1) != 0) {
                 report(path, lineno, NULL, WARNING, "unmatched quote: sshd refuses to start with this file");
                 return;
         }
 
         if (strcasecmp(keyword, "Include") == 0) {
-                for (int i = 0; i < ac; i++) {
+                for (int i = 0; i < ac && !sshd_aborted; i++) {
                         char *pattern;
                         glob_t g;
+                        int r;
 
                         if (av[i][0] == '\0')
                                 continue;
@@ -731,11 +719,17 @@ static void sshd_line(const char *path, int lineno, char *line, int depth)
                                 oom = true;
                                 break;
                         }
-                        if (glob(pattern, 0, NULL, &g) == 0) {
+                        r = glob(pattern, 0, NULL, &g);
+                        if (r == 0)
                                 for (size_t k = 0; k < g.gl_pathc; k++)
                                         sshd_file(g.gl_pathv[k], depth + 1);
-                                globfree(&g);
+                        else if (r != GLOB_NOMATCH) {
+                                report(path, lineno, NULL, WARNING, "Include %s cannot be read: sshd "
+                                                                    "refuses to start with this configuration",
+                                       av[i]);
+                                sshd_aborted = true;
                         }
+                        globfree(&g);
                         free(pattern);
                 }
         } else if (strcasecmp(keyword, "AcceptEnv") == 0) {
@@ -781,8 +775,19 @@ static void sshd_file(const char *path, int depth)
         int lineno = 0;
         FILE *f;
 
-        if (depth > MAX_DEPTH)
+        if (sshd_aborted)
                 return;
+        /*
+         * sshd stops the whole parse here ("Too many recursive configuration
+         * includes", fatal); so does the audit, rather than carry on past
+         * one level and walk an Include fan-out exponentially.
+         */
+        if (depth > MAX_DEPTH) {
+                report(path, 0, NULL, WARNING, "Include nests deeper than %d: sshd refuses to start "
+                                               "with this configuration", MAX_DEPTH);
+                sshd_aborted = true;
+                return;
+        }
         f = fopen_in_root(path);
         if (f == NULL)
                 return;

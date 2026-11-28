@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: ISC AND BSD-2-Clause */
+/* SPDX-License-Identifier: ISC AND BSD-2-Clause AND SSH-short */
 
 #ifndef SLPAM_SSHCONF_H
 #define SLPAM_SSHCONF_H
@@ -10,6 +10,13 @@
 
 /* misc.c's WHITESPACE. */
 #define SSHCONF_WHITESPACE " \t\r\n"
+
+/*
+ * A line's keyword, with *rest at its arguments, as servconf.c finds
+ * them: trailing whitespace and form feeds stripped, NULL for a blank or
+ * comment line or a keyword with no argument (which sshd refuses).
+ */
+char *sshconf_line_keyword(char *line, char **rest);
 
 /* The keyword at *s, split at blanks or one '=' (strdelim()); NULL at the end or on an open quote. */
 char *sshconf_strdelim(char **s);

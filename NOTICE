@@ -44,9 +44,11 @@ TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
 USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH
 DAMAGE.
 
-slpam-audit (tools/sshconf.c) also contains four functions ported from
-OpenSSH 9.6p1 — strdelim_internal() and argv_split() from misc.c, and
-match_pattern() and match_pattern_list() from match.c — renamed
+slpam-audit (tools/sshconf.c) also contains code ported from OpenSSH
+9.6p1 — strdelim_internal() and argv_split() from misc.c, the start of
+process_server_config_line_depth() from servconf.c (under Tatu Ylonen's
+notice below), and match_pattern() and match_pattern_list() from
+match.c — renamed
 sshconf_* and marked there as a derived version, under these licences:
 
 misc.c:
