@@ -18,8 +18,8 @@ users, inhibitors and sleep. What is missing is the *login hook*: the
 thing that calls `CreateSession` when a user logs in. Today that is
 `pam_elogind.so`, which ships in the **elogind package**, and
 `gnome-shell`, `xfce4` and `kde-plasma` depend on that package. So the
-elogind *daemon*
-is already switched off while the *package* stays mandatory.
+elogind *daemon* is already switched off while the *package* stays
+mandatory.
 
 **Shipping this module does not by itself remove elogind.** The
 dependency has to change distro-side in `slpkgs` as well. Two pieces of
