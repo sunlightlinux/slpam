@@ -3,7 +3,7 @@
 One shared object, two exported functions, and a handful of source files
 each of which owns one concern. This page is the map; the reasons behind
 the larger decisions (C, libdbus-1, the session lifetime) are in
-`README.md`.
+[DESIGN.md](DESIGN.md).
 
 ## The files
 
@@ -11,6 +11,8 @@ the larger decisions (C, libdbus-1, the session lifetime) are in
 |---|---|---|
 | `src/pam_slinit.c` | The two entry points and the *order* of a login: what is done, in what sequence, and what is undone when a step fails. Nothing else. | everything below |
 | `src/options.c` | The module's arguments, parsed into `struct slpam_options`. | libc, `caps.c` |
+| `src/caps.c` | Capabilities: names and numbers, parsing `default-capability-*-set=`, and applying the bounding and ambient sets with `prctl` (no libcap). | libc only |
+| `src/resources.c` | Session resource limits: parsing the `systemd.*` values another module left, by systemd's rules, into `CreateSession` properties. | libc only |
 | `src/context.c` | What a session is registered as: the rules `pam_systemd` applies to PAM items before `CreateSession` (cron, ssh, X displays in `PAM_TTY`, defaults for type and class). | libc only |
 | `src/login1.c` | The D-Bus client: the bus connection, `CreateSession[WithPIDFD]`, `ReleaseSession`, `Inhibit`. | libdbus-1, PAM (for logging) |
 | `src/display.c` | Which VT an X display is on, asked of the X server's socket. | libc only |
@@ -33,8 +35,9 @@ reason. `tests/audit-differential` checks both against the real readers.
 
 ## The line between them
 
-**Pure where it can be.** `options.c`, `context.c`, `osc.c` and `area.c`
-take no PAM handle and open no bus. That is deliberate: they hold the
+**Pure where it can be.** `options.c`, `context.c`, `resources.c`,
+`osc.c` and `area.c` take no PAM handle and open no bus, nor does
+`caps.c`'s parsing. That is deliberate: they hold the
 rules most easily got subtly wrong, and `make test` exercises them
 directly, under ASan and UBSan too, without a PAM stack or a daemon. A
 rule that needs testing goes into one of these files, or a new one like
@@ -79,7 +82,7 @@ nodelete`, so a static would outlive every one of them.
 
 - A new argument: a field in `struct slpam_options`, a line in
   `options.c`, a unit test in `tests/test_context.c`, a line in
-  `man/pam_slinit.8` and in `README.md`.
+  `man/pam_slinit.8` and in `docs/DESIGN.md` (its list of options).
 - A new rule about what a session is: `context.c`, with a table case.
 - A new D-Bus call: `login1.c`, and the mock in `tests/e2e/mock_login1.py`
   so that `make e2e` can see it.

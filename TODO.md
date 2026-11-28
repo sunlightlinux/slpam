@@ -1,7 +1,7 @@
 # slpam — remaining work, in order
 
 The build, the exported symbol set and the design decisions in
-`README.md` are settled, and the session logic is written. What follows
+`docs/DESIGN.md` are settled, and the session logic is written. What follows
 is what remains, in order.
 
 ## 1–4. Done
@@ -11,7 +11,7 @@ is what remains, in order.
 it created; `pam_sm_close_session` releases it. The FIFO question is
 closed: since systemd v258 a session ends with its leader's pidfd, and
 slinit-logind 3.16 does the same and returns a placeholder fd, which the
-module closes. README.md records the contract.
+module closes. docs/DESIGN.md records the contract.
 
 Still to do for these steps: run them on a real login (console, sshd, a
 display manager) on Sunlight, not only through a test PAM service.
@@ -22,35 +22,43 @@ Done, against `pam_elogind.c` and then systemd v262's `pam_systemd.c`:
 seat and VT from an X display, `SessionBusy`, class `none`,
 `DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR` keyed on the session's
 owner, `HOME`, `inhibit=`, areas, the OSC session markers, shell
-credentials, `debug=`. README.md lists what still differs and why.
+credentials, `debug=`. docs/DESIGN.md lists what still differs and why.
 
-`pam_slinit.8` is written (`man/`, installed by `make install`). `MemoryMax` and the other limits are now sent as
+`pam_slinit.8` is written (`man/`, installed by `make install`). `MemoryMax`
+and the other limits are now sent as
 `pam_systemd` sends them; they take effect once slinit-logind applies
 the properties array to the session's cgroup (`/sys/fs/cgroup/<id>`),
 which it does not yet.
 
 `make e2e` covers the calls themselves, through a PAM application and a
-mock `org.freedesktop.login1`; README.md, "Testing", says what is in it.
+mock `org.freedesktop.login1`; docs/TESTING.md says what is in it.
 The real slinit-logind is covered too (`RealDaemon`, in a privileged
 container, against a pinned release), and so are logins through login(1)
 and sshd (`make integration`). Still not covered anywhere: a display
 manager, a console login on a real VT, and the X display path against a
 server that is in fact on a VT.
 
-The module is in pam-base 0.4's `system-login`. `slpam-audit` on
-sl-demo1 (November 2026) found no error or warning; what is left there is
+The module is in pam-base 0.4's `system-login`. `slpam-audit` on a demo
+VM (November 2026) found no error or warning; what it noted there was
 `sddm-greeter` still naming `pam_elogind.so`, and pam-base's
 `pam_dumb_runtime_dir.so` line after the module, which undoes an area's
-runtime directory where that module is installed (slpkgs work, both).
+runtime directory where that module is installed. Both were slpkgs work
+and both are done in the packages: pam-base 0.4_5 drops the
+`pam_dumb_runtime_dir.so` line and sddm 0.21.0_3 names `pam_slinit.so`
+in `sddm-greeter`. The gdm and lightdm greeter stacks still name
+`pam_elogind.so`.
 
 ## 6. Distro side — a separate piece of work
 
-Shipping this module does not remove elogind. `gnome-shell` and `xfce4`
+Shipping this module does not remove elogind. `gnome-shell`, `xfce4` and
+`kde-plasma`
 depend on the elogind *package*, so the dependency has to change in
-`slpkgs` as well, and `/etc/pam.d/*` has to reference `pam_slinit.so`.
+`slpkgs` as well, and `/etc/pam.d/*` has to reference `pam_slinit.so`
+(done for `system-login` and `sddm-greeter`, see section 5).
 
 Plan both halves or elogind stays installed regardless of how good the
-module is.
+module is. The plan is in sldocs:
+[plans/slpam-dropping-the-elogind-package.md](https://github.com/sunlightlinux/sldocs/blob/e87265b7c88cda95b234eb1d42c7e9faa19f2916/plans/slpam-dropping-the-elogind-package.md).
 
 ## Testing notes
 

@@ -55,11 +55,12 @@ Debian-style systems call it `common-session`):
 +session   optional   pam_slinit.so
 ```
 
-On Void and Sunlight the same file runs `pam_dumb_runtime_dir.so` right
-after; it sets `XDG_RUNTIME_DIR=/run/user/<uid>` whatever was there.
+On Void the same file runs `pam_dumb_runtime_dir.so` right after; it
+sets `XDG_RUNTIME_DIR=/run/user/<uid>` whatever was there.
 slinit-logind creates that directory itself, so the line is redundant,
 and it undoes the runtime directory of an area login (`area=`): drop it,
-or move it above `pam_slinit.so`.
+or move it above `pam_slinit.so`. Sunlight's pam-base 0.4_5 already
+names `pam_slinit.so` here and has dropped that line.
 
 Keep the leading `-` if the line had one, keep `optional`, and keep any
 arguments: `class=`, `type=`, `desktop=`, `debug` mean the same here.
@@ -72,7 +73,8 @@ Then look for other files that name `pam_elogind.so` directly. On Void,
 the display managers' greeter stacks do — `gdm-launch-environment` (twice),
 `lightdm`, `lightdm-greeter`, `sddm-greeter` — while their login stacks
 (`gdm-password`, `sddm`) include `system-local-login` or `system-login`
-and follow the change there:
+and follow the change there (on Sunlight, sddm 0.21.0_3's
+`sddm-greeter` already names `pam_slinit.so`):
 
 ```sh
 grep -rl pam_elogind /etc/pam.d
@@ -114,7 +116,8 @@ with the same arguments.
 ## What is different afterwards
 
 Nothing a user should notice. The differences an administrator may are
-listed in README.md under "Where it still differs from `pam_systemd`";
+listed in [DESIGN.md](DESIGN.md#where-it-still-differs-from-pam_systemd)
+under "Where it still differs from `pam_systemd`";
 the ones worth knowing in advance:
 
 - `PAM_TTY=cron` and `PAM_TTY=ssh` set the session class only when none
@@ -126,7 +129,8 @@ the ones worth knowing in advance:
 
 ## The package side
 
-Replacing the PAM line does not remove elogind: `gnome-shell` and `xfce4`
+Replacing the PAM line does not remove elogind: `gnome-shell`, `xfce4` and
+`kde-plasma`
 depend on the elogind *package*. That dependency is changed in `slpkgs`,
 separately; until it is, elogind stays installed whether or not anything
 uses it.
