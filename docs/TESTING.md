@@ -1,0 +1,87 @@
+# Testing pam_slinit.so and slpam-audit
+
+What each suite runs, against what, and what none of them can show.
+The commands are in [README.md](../README.md#testing).
+
+## Unit tests
+
+`make test` (`tests/test_context.c`) exercises the files that take no
+PAM handle and open no bus — `context.c`, `options.c`, `caps.c`,
+`resources.c`, `osc.c`, `area.c` — directly: the session-description
+table, argument parsing, capability names, resource-limit spellings,
+the OSC 3008 sequences and the area directories. `make test-san` runs
+the same under ASan and UBSan.
+
+`make test-audit` (`tests/audit/run.sh`) runs `slpam-audit` over the
+fixture trees in `tests/audit/` and compares its output and exit code
+with what each case expects; [tests/audit/README.md](../tests/audit/README.md)
+describes the layout. `tests/audit-differential/run.sh` checks how
+`slpam-audit` reads `/etc/pam.d` against libpam itself and how it reads
+`sshd_config` against `sshd -T` (as root, in a container).
+
+`make fuzz` runs libFuzzer over the parsers (`tests/fuzz/`) for
+`FUZZ_SECONDS` (60 by default); it needs clang.
+
+## End to end, against a mock daemon
+
+`make e2e` (`tests/e2e/run.py`) loads the module into a PAM application
+with a PAM configuration directory of its own, and has it talk over a
+private bus to `tests/e2e/mock_login1.py`, which answers as
+slinit-logind would and records what it was asked. Nothing runs as root,
+and neither `/etc/pam.d` nor the machine's own bus is touched. It covers
+the calls and their fallbacks, what is exported and when, the inhibitor
+lock, areas, the terminal markers on a pty, the shell credentials, a
+login that fails half-way, everything under "What the module does not
+trust" in [DESIGN.md](DESIGN.md#what-the-module-does-not-trust), and
+300 logins in one process with a flat heap.
+
+The module it tests is built for the run, with the private bus's address
+compiled in, since the address is never read from the environment.
+
+## End to end, against the real daemons
+
+With `SLPAM_E2E_LOGIND` naming a slinit-logind binary, or
+`SLPAM_E2E_ELOGIND` naming elogind's, and as root with a writable
+cgroup2 tree (a privileged container: the daemons write to `/run` and
+the cgroup hierarchy), the same cases run the module against the real
+daemon on the private bus: a console login on seat0, the session alive
+while the login is open, release at logout while the leader still
+lives, a session ending with its leader, SessionBusy for a login from
+inside a session, the properties array, an inhibitor, a greeter and a
+remote login. CI runs them against slinit-logind built from a pinned
+release (`SLINIT_TAG` in `.github/workflows/tests.yml`) and against
+the elogind package of Alpine 3.22.
+
+elogind is there because it is what a half-migrated system still runs,
+and because it differs where it matters: it returns a session FIFO and
+ends the session when that is closed, and it refuses any non-empty
+properties array (EBUSY). Against it the module keeps the FIFO, and
+registers a session whose limits were refused without them, with a
+warning.
+
+## Logins through login(1) and sshd
+
+`make integration LOGIND=/path/to/slinit-logind`
+(`tests/integration/`) goes one step further, in a throwaway privileged
+container: the module installed in the system's module directory and
+named in `/etc/pam.d/login` and `/etc/pam.d/sshd`, a system bus at its
+usual address, slinit-logind on it, and then `login -f` on a pty and
+`ssh` to a local `sshd`. It checks the session variables in the login
+shell, that the shell runs in the session's cgroup, the OSC markers on
+the terminal, the daemon's record of an ssh session (service, remote
+host, not remote from 127.0.0.1), that both sessions end with the
+logout, and that slpam-audit calls those stacks clean.
+
+## What none of it shows
+
+A display manager, a console login on a real VT, and the X display path
+against a server that is in fact on a VT: those take Sunlight on
+hardware or a VM.
+
+## In CI
+
+`.github/workflows/tests.yml` runs all of the above on every push and
+pull request, with gcc and clang, the two static analysers (clang's
+`scan-build` and `gcc -fanalyzer`), the manual pages through mandoc,
+the build as a packager does it, the fuzzer, the real-daemon cases, and
+again on musl (Alpine 3.22).
