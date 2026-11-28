@@ -4,9 +4,9 @@ Thank you for your interest in `pam_slinit.so`, the PAM module that
 opens and closes [slinit-logind](https://github.com/sunlightlinux/slinit)
 sessions.
 
-Read `README.md` for the decisions already settled — C rather than Go,
-`libdbus-1` rather than `sd-bus` — and `TODO.md` for what remains and in
-what order. Both record the evidence, so a change that reverses one of
+Read `docs/DESIGN.md` for the decisions already settled — C rather than
+Go, `libdbus-1` rather than `sd-bus` — and `TODO.md` for what remains and
+in what order. Both record the evidence, so a change that reverses one of
 them needs to engage with that evidence rather than restate the
 preference.
 
@@ -20,9 +20,10 @@ So:
 
 1. **Develop against a local VM with console access.** Not a remote
    host, not your workstation's live PAM stack.
-2. **Keep a working module in the stack** until yours is proven. This is
-   why unfinished entry points return `PAM_IGNORE` and not an error: a
-   module that declines lets the stack continue.
+2. **Keep the module `optional`** (`-session optional pam_slinit.so`)
+   until your change is proven. An error from an `optional` session
+   module lets the stack continue; under `required` the same error
+   refuses the login.
 3. **Open a second session before editing `/etc/pam.d/`** on anything
    you care about.
 
@@ -68,9 +69,11 @@ entry point, add it to `src/pam_slinit.sym` and to the check.
   from an `open_session` that created no session is a lie the stack
   cannot detect; the user logs in and the failure appears later as a
   desktop with no seat.
-- **Match elogind's observable behaviour** unless there is a reason not
-  to, and write the reason down. `../elogind/src/login/pam_elogind.c` is
-  the reference.
+- **Match `pam_systemd`'s observable behaviour** unless there is a reason
+  not to, and write the reason down in `docs/DESIGN.md`, "Where it still
+  differs from `pam_systemd`". systemd v262's `src/login/pam_systemd.c`
+  is the reference, with elogind's `src/login/pam_elogind.c` for what a
+  migrating system does today.
 
 ## Reporting Issues
 

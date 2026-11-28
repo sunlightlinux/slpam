@@ -65,8 +65,8 @@ developing against this repository:
 
 - **Test in a local VM with console access first**, never on a remote
   machine whose only route in is SSH
-- **Keep a working module in the stack** until yours is proven —
-  entry points that are not finished return `PAM_IGNORE` precisely so
-  the stack can continue
+- **Keep the module `optional`** until your change is proven — an
+  error from an `optional` session module lets the stack continue,
+  where `required` refuses the login
 - **Hold an already-open session** before you touch `/etc/pam.d/` on any
   machine you care about, so you have a way back if the next login fails
