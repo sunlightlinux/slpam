@@ -1,0 +1,618 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+#define _GNU_SOURCE
+
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/stat.h>
+
+#include "internal.h"
+
+#ifdef SLLOGIN_TESTING
+const char *sl_root = "";
+#endif
+
+#define WHITESPACE " \t\n\r"
+
+/* logind's records are a few hundred bytes; anything this large is not
+ * one, and reading it whole into a process like polkitd is not free. */
+#define ENV_FILE_MAX (256 * 1024)
+
+int sl_path(char *buf, size_t size, const char *fmt, ...)
+{
+        va_list ap;
+        int n, m;
+
+        n = snprintf(buf, size, "%s", sl_root);
+        if (n < 0 || (size_t)n >= size)
+                return -ENAMETOOLONG;
+        va_start(ap, fmt);
+        m = vsnprintf(buf + n, size - (size_t)n, fmt, ap);
+        va_end(ap);
+        if (m < 0 || (size_t)m >= size - (size_t)n)
+                return -ENAMETOOLONG;
+        return 0;
+}
+
+int sl_strdup_to(char **ret, const char *s)
+{
+        char *c = strdup(s);
+
+        if (!c)
+                return -ENOMEM;
+        *ret = c;
+        return 0;
+}
+
+static int read_small_file(const char *path, char **ret, size_t *ret_len)
+{
+        struct stat st;
+        char *buf;
+        size_t len = 0, cap;
+        int fd, r;
+
+        fd = open(path, O_RDONLY | O_CLOEXEC | O_NOCTTY);
+        if (fd < 0)
+                return -errno;
+        if (fstat(fd, &st) < 0) {
+                r = -errno;
+                close(fd);
+                return r;
+        }
+        if (!S_ISREG(st.st_mode)) {
+                close(fd);
+                return S_ISDIR(st.st_mode) ? -EISDIR : -EBADMSG;
+        }
+        cap = st.st_size > 0 && st.st_size < ENV_FILE_MAX ? (size_t)st.st_size + 1 : 4096;
+        buf = malloc(cap + 1);
+        if (!buf) {
+                close(fd);
+                return -ENOMEM;
+        }
+        for (;;) {
+                ssize_t n;
+
+                if (len == cap) {
+                        char *nb;
+
+                        if (cap >= ENV_FILE_MAX) {
+                                free(buf);
+                                close(fd);
+                                return -EFBIG;
+                        }
+                        cap = cap * 2 > ENV_FILE_MAX ? ENV_FILE_MAX : cap * 2;
+                        nb = realloc(buf, cap + 1);
+                        if (!nb) {
+                                free(buf);
+                                close(fd);
+                                return -ENOMEM;
+                        }
+                        buf = nb;
+                }
+                n = read(fd, buf + len, cap - len);
+                if (n < 0) {
+                        if (errno == EINTR)
+                                continue;
+                        r = -errno;
+                        free(buf);
+                        close(fd);
+                        return r;
+                }
+                if (n == 0)
+                        break;
+                len += (size_t)n;
+        }
+        close(fd);
+        buf[len] = '\0';
+        *ret = buf;
+        *ret_len = len;
+        return 0;
+}
+
+/* A growing string. */
+struct sb {
+        char *s;
+        size_t len, cap;
+};
+
+static int sb_put(struct sb *b, char c)
+{
+        if (b->len + 2 > b->cap) {
+                size_t cap = b->cap ? b->cap * 2 : 64;
+                char *n = realloc(b->s, cap);
+
+                if (!n)
+                        return -ENOMEM;
+                b->s = n;
+                b->cap = cap;
+        }
+        b->s[b->len++] = c;
+        b->s[b->len] = '\0';
+        return 0;
+}
+
+static void sb_reset(struct sb *b)
+{
+        b->len = 0;
+        if (b->s)
+                b->s[0] = '\0';
+}
+
+static bool env_name_valid(const char *s)
+{
+        if (!s || !*s || isdigit((unsigned char)*s))
+                return false;
+        for (; *s; s++)
+                if (!isalnum((unsigned char)*s) && *s != '_')
+                        return false;
+        return true;
+}
+
+struct want {
+        const char *key;
+        char **value;
+};
+
+static int assign(struct want *w, size_t n, struct sb *key, struct sb *val, size_t keep)
+{
+        size_t i;
+
+        /* Unquoted trailing whitespace is not part of the value. */
+        if (val->s)
+                val->s[keep] = '\0';
+        while (key->len > 0 && strchr(WHITESPACE, key->s[key->len - 1]))
+                key->s[--key->len] = '\0';
+        if (!env_name_valid(key->s))
+                return 0;
+        for (i = 0; i < n; i++) {
+                char *c;
+
+                if (strcmp(w[i].key, key->s) != 0)
+                        continue;
+                c = strdup(val->s ? val->s : "");
+                if (!c)
+                        return -ENOMEM;
+                free(*w[i].value);
+                *w[i].value = c;
+        }
+        return 0;
+}
+
+enum state {
+        PRE_KEY, KEY, PRE_VALUE, VALUE, VALUE_ESCAPE,
+        SQUOTE, DQUOTE, DQUOTE_ESCAPE, COMMENT, COMMENT_ESCAPE,
+};
+
+static int parse_env(const char *p, size_t len, struct want *w, size_t n)
+{
+        struct sb key = {0}, val = {0};
+        enum state st = PRE_KEY;
+        size_t keep = 0; /* length of val up to its last significant byte */
+        int r = 0;
+
+        for (size_t i = 0; i < len && r >= 0; i++) {
+                char c = p[i];
+
+                switch (st) {
+                case PRE_KEY:
+                        if (c == '#' || c == ';')
+                                st = COMMENT;
+                        else if (!strchr(WHITESPACE, c)) {
+                                st = KEY;
+                                sb_reset(&key);
+                                r = sb_put(&key, c);
+                        }
+                        break;
+                case KEY:
+                        if (c == '\n' || c == '\r') {
+                                st = PRE_KEY; /* no '=': not an assignment */
+                        } else if (c == '=') {
+                                st = PRE_VALUE;
+                                sb_reset(&val);
+                                keep = 0;
+                        } else
+                                r = sb_put(&key, c);
+                        break;
+                case PRE_VALUE:
+                        if (c == '\n' || c == '\r') {
+                                r = assign(w, n, &key, &val, keep);
+                                st = PRE_KEY;
+                        } else if (c == '\'')
+                                st = SQUOTE;
+                        else if (c == '"')
+                                st = DQUOTE;
+                        else if (c == '\\')
+                                st = VALUE_ESCAPE;
+                        else if (!strchr(WHITESPACE, c)) {
+                                st = VALUE;
+                                r = sb_put(&val, c);
+                                keep = val.len;
+                        }
+                        break;
+                case VALUE:
+                        if (c == '\n' || c == '\r') {
+                                r = assign(w, n, &key, &val, keep);
+                                st = PRE_KEY;
+                        } else if (c == '\\')
+                                st = VALUE_ESCAPE;
+                        else if (c == '\'')
+                                st = SQUOTE;
+                        else if (c == '"')
+                                st = DQUOTE;
+                        else {
+                                r = sb_put(&val, c);
+                                if (!strchr(WHITESPACE, c))
+                                        keep = val.len;
+                        }
+                        break;
+                case VALUE_ESCAPE:
+                        st = VALUE;
+                        if (c != '\n') {
+                                r = sb_put(&val, c);
+                                keep = val.len;
+                        }
+                        break;
+                case SQUOTE:
+                        if (c == '\'') {
+                                st = VALUE;
+                                keep = val.len;
+                        } else
+                                r = sb_put(&val, c);
+                        break;
+                case DQUOTE:
+                        if (c == '"') {
+                                st = VALUE;
+                                keep = val.len;
+                        } else if (c == '\\')
+                                st = DQUOTE_ESCAPE;
+                        else
+                                r = sb_put(&val, c);
+                        break;
+                case DQUOTE_ESCAPE:
+                        st = DQUOTE;
+                        if (c == '\n')
+                                break;
+                        if (!strchr("\"\\`$", c))
+                                r = sb_put(&val, '\\');
+                        if (r >= 0)
+                                r = sb_put(&val, c);
+                        break;
+                case COMMENT:
+                        if (c == '\\')
+                                st = COMMENT_ESCAPE;
+                        else if (c == '\n' || c == '\r')
+                                st = PRE_KEY;
+                        break;
+                case COMMENT_ESCAPE:
+                        st = COMMENT;
+                        break;
+                }
+        }
+        if (r >= 0 && (st == PRE_VALUE || st == VALUE || st == VALUE_ESCAPE ||
+                       st == SQUOTE || st == DQUOTE || st == DQUOTE_ESCAPE)) {
+                if (st == SQUOTE || st == DQUOTE || st == DQUOTE_ESCAPE)
+                        keep = val.len;
+                r = assign(w, n, &key, &val, keep);
+        }
+        free(key.s);
+        free(val.s);
+        return r;
+}
+
+int sl_env_get(const char *path, ...)
+{
+        struct want w[16];
+        size_t n = 0, len;
+        char *buf;
+        va_list ap;
+        int r;
+
+        va_start(ap, path);
+        for (;;) {
+                const char *k = va_arg(ap, const char *);
+
+                if (!k)
+                        break;
+                if (n == sizeof(w) / sizeof(w[0])) {
+                        va_end(ap);
+                        return -E2BIG;
+                }
+                w[n].key = k;
+                w[n].value = va_arg(ap, char **);
+                n++;
+        }
+        va_end(ap);
+
+        buf = NULL;
+        len = 0;
+        r = read_small_file(path, &buf, &len);
+        if (r < 0)
+                return r;
+
+        /* Into scratch slots first, so a failure stores nothing. */
+        char *got[16] = {0};
+        struct want tmp[16];
+
+        for (size_t i = 0; i < n; i++) {
+                tmp[i].key = w[i].key;
+                tmp[i].value = &got[i];
+        }
+        r = parse_env(buf, len, tmp, n);
+        free(buf);
+        if (r < 0) {
+                for (size_t i = 0; i < n; i++)
+                        free(got[i]);
+                return r;
+        }
+        for (size_t i = 0; i < n; i++) {
+                free(*w[i].value);
+                *w[i].value = got[i];
+        }
+        return 0;
+}
+
+void sl_strv_free(char **l)
+{
+        if (!l)
+                return;
+        for (char **p = l; *p; p++)
+                free(*p);
+        free(l);
+}
+
+/* The number of whitespace-separated words in s. */
+static size_t count_words(const char *s)
+{
+        size_t n = 0;
+
+        while (s && *s) {
+                s += strspn(s, WHITESPACE);
+                if (!*s)
+                        break;
+                s += strcspn(s, WHITESPACE);
+                n++;
+        }
+        return n;
+}
+
+int sl_strv_split(const char *s, char ***ret, size_t *ret_n)
+{
+        size_t n = count_words(s), i = 0;
+        char **l;
+
+        if (n == 0) {
+                *ret = NULL;
+                if (ret_n)
+                        *ret_n = 0;
+                return 0;
+        }
+        /* Counted first and zeroed, so it is NULL-terminated at every
+         * step and sl_strv_free() can take it whole on failure. */
+        l = calloc(n + 1, sizeof(char *));
+        if (!l)
+                return -ENOMEM;
+        while (i < n) {
+                size_t w;
+
+                s += strspn(s, WHITESPACE);
+                w = strcspn(s, WHITESPACE);
+                l[i] = strndup(s, w);
+                if (!l[i]) {
+                        sl_strv_free(l);
+                        return -ENOMEM;
+                }
+                i++;
+                s += w;
+        }
+        *ret = l;
+        if (ret_n)
+                *ret_n = n;
+        return 0;
+}
+
+size_t sl_strv_uniq(char **l)
+{
+        size_t n = 0;
+
+        if (!l)
+                return 0;
+        for (size_t i = 0; l[i]; i++) {
+                bool dup = false;
+
+                for (size_t j = 0; j < n; j++)
+                        if (strcmp(l[j], l[i]) == 0) {
+                                dup = true;
+                                break;
+                        }
+                if (dup)
+                        free(l[i]);
+                else
+                        l[n++] = l[i];
+        }
+        l[n] = NULL;
+        return n;
+}
+
+bool sl_word_in(const char *list, const char *word)
+{
+        size_t wl = strlen(word);
+
+        if (!list || wl == 0)
+                return false;
+        for (const char *p = list; *p;) {
+                size_t len;
+
+                p += strspn(p, WHITESPACE);
+                len = strcspn(p, WHITESPACE);
+                if (len == wl && strncmp(p, word, wl) == 0)
+                        return true;
+                p += len;
+        }
+        return false;
+}
+
+bool sl_session_id_valid(const char *id)
+{
+        if (!id || !*id)
+                return false;
+        for (const char *p = id; *p; p++)
+                if (!isascii((unsigned char)*p) || !isalnum((unsigned char)*p))
+                        return false;
+        return true;
+}
+
+bool sl_filename_valid(const char *name)
+{
+        if (!name || !*name || strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
+                return false;
+        if (strchr(name, '/'))
+                return false;
+        return strlen(name) <= NAME_MAX;
+}
+
+bool sl_hostname_valid(const char *name)
+{
+        /* systemd's hostname_is_valid() with no flags: letters, digits,
+         * '-' and '_' in dot-separated labels, no label empty or starting
+         * or ending with '-', no trailing dot, at most 64 bytes. ".host"
+         * is the container logic's name for the host, not a hostname. */
+        bool dot = true, hyphen = true;
+        size_t len = 0;
+
+        if (!name || !*name || strcmp(name, ".host") == 0)
+                return false;
+        for (const char *p = name; *p; p++, len++) {
+                if (*p == '.') {
+                        if (dot || hyphen)
+                                return false;
+                        dot = true;
+                        hyphen = false;
+                } else if (*p == '-') {
+                        if (dot)
+                                return false;
+                        dot = false;
+                        hyphen = true;
+                } else if (isascii((unsigned char)*p) && (isalnum((unsigned char)*p) || *p == '_')) {
+                        dot = false;
+                        hyphen = false;
+                } else
+                        return false;
+        }
+        return !dot && !hyphen && len <= 64;
+}
+
+bool sl_uid_valid(uid_t uid)
+{
+        /* (uid_t) -1 is "none", and 65535 the 16-bit "none" some
+         * interfaces still use; neither names a user. */
+        return uid != (uid_t)-1 && uid != (uid_t)0xFFFF;
+}
+
+static int parse_ull(const char *s, unsigned long long *ret)
+{
+        unsigned long long v;
+        char *end;
+
+        if (!s || !*s || !isdigit((unsigned char)*s))
+                return -EINVAL;
+        errno = 0;
+        v = strtoull(s, &end, 10);
+        if (errno == ERANGE)
+                return -ERANGE;
+        if (*end)
+                return -EINVAL;
+        *ret = v;
+        return 0;
+}
+
+int sl_safe_atou64(const char *s, unsigned long long *ret)
+{
+        unsigned long long v;
+        int r = parse_ull(s, &v);
+
+        if (r < 0)
+                return r;
+        if (ret)
+                *ret = v;
+        return 0;
+}
+
+int sl_safe_atou(const char *s, unsigned *ret)
+{
+        unsigned long long v;
+        int r = parse_ull(s, &v);
+
+        if (r < 0)
+                return r;
+        if (v > UINT_MAX)
+                return -ERANGE;
+        if (ret)
+                *ret = (unsigned)v;
+        return 0;
+}
+
+int sl_parse_uid(const char *s, uid_t *ret)
+{
+        unsigned long long v;
+        int r = parse_ull(s, &v);
+
+        if (r < 0)
+                return r;
+        if (v > UINT32_MAX)
+                return -ERANGE;
+        if (!sl_uid_valid((uid_t)v))
+                return -ENXIO;
+        if (ret)
+                *ret = (uid_t)v;
+        return 0;
+}
+
+int sl_parse_boolean(const char *s)
+{
+        static const char *const yes[] = { "1", "yes", "y", "true", "t", "on" };
+        static const char *const no[] = { "0", "no", "n", "false", "f", "off" };
+
+        for (size_t i = 0; i < sizeof(yes) / sizeof(yes[0]); i++)
+                if (strcasecmp(s, yes[i]) == 0)
+                        return 1;
+        for (size_t i = 0; i < sizeof(no) / sizeof(no[0]); i++)
+                if (strcasecmp(s, no[i]) == 0)
+                        return 0;
+        return -EINVAL;
+}
+
+int sl_pid_cgroup(pid_t pid, char **ret)
+{
+        char path[PATH_MAX], *buf = NULL, *line, *save = NULL;
+        size_t len = 0;
+        int r;
+
+        if (pid < 0)
+                return -EINVAL;
+        r = sl_path(path, sizeof(path), "/proc/%d/cgroup", pid == 0 ? (int)getpid() : (int)pid);
+        if (r < 0)
+                return r;
+        r = read_small_file(path, &buf, &len);
+        if (r == -ENOENT)
+                return -ESRCH;
+        if (r < 0)
+                return r;
+        for (line = strtok_r(buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+                if (strncmp(line, "0::", 3) != 0)
+                        continue;
+                const char *p = line + 3;
+
+                r = sl_strdup_to(ret, p);
+                free(buf);
+                return r;
+        }
+        free(buf);
+        return -ENOMEDIUM;
+}

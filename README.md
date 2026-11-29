@@ -5,7 +5,9 @@ can log users in without `pam_elogind.so`.** `pam_slinit.so` is loaded
 into `login`, `sshd`, `su` and display managers; at session open it calls
 `CreateSession` on `org.freedesktop.login1`, and at close
 `ReleaseSession`. `slpam-audit` checks a system's PAM stacks before and
-after the change.
+after the change. `libslinit-login` answers the sd-login calls programs
+make through libelogind, from slinit-logind's records, so that
+`libelogind.so.0` can go too ([docs/LIBSLINIT-LOGIN.md](docs/LIBSLINIT-LOGIN.md)).
 
 | Project | Details |
 |---|---|
@@ -24,10 +26,9 @@ It is written in C against `libdbus-1` rather than in Go or against
 `sd-bus`, because it is `dlopen`ed into privileged processes that fork;
 [docs/DESIGN.md](docs/DESIGN.md) has the evidence.
 
-**Deliberately out of scope:** removing the elogind *package* —
-`gnome-shell`, `xfce4` and `kde-plasma` depend on it, and that changes in
-Sunlight's
-packaging, not here; enforcing session resource limits, which the module
+**Deliberately out of scope:** the packaging that removes elogind from a
+system, which is Sunlight's (slpkgs); sd-bus and sd-event, which the
+programs that need them get from basu rather than from here; enforcing session resource limits, which the module
 sends and the daemon would apply (slinit-logind does not yet); systemd's
 user service manager and the session classes that drive it
 (`user-early`, `user-light`, ...); Varlink (`io.systemd.Login`); and
@@ -40,8 +41,9 @@ systemd's JSON user records.
 ## Build and install
 
 ```sh
-make                 # src/pam_slinit.so and tools/slpam-audit
+make                 # src/pam_slinit.so, tools/slpam-audit, lib/libslinit-login.so.0
 make check           # the built object: two symbols, NODELETE, three libraries
+make check-lib       # the library: libelogind's 80 symbols and versions, libc only
 sudo make install    # module, slpam-audit, the two manual pages, NOTICE
 ```
 
@@ -51,6 +53,7 @@ sudo make install    # module, slpam-audit, the two manual pages, NOTICE
 | `slpam-audit` | `$(PREFIX)/bin` (`BINDIR`) |
 | `pam_slinit.8`, `slpam-audit.8` | `$(PREFIX)/share/man/man8` (`MAN8DIR`) |
 | `NOTICE` | `$(PREFIX)/share/doc/slpam` (`DOCDIR`) |
+| `libslinit-login.so.0`, headers, `libslinit-login.pc` | `$(PREFIX)/lib`, `$(PREFIX)/include/slinit-login`, `$(PREFIX)/lib/pkgconfig` |
 
 The system bus address is compiled in (`SYSTEM_BUS_ADDRESS`, by default
 what `dbus-1.pc` says) and never read from the environment; override it
@@ -94,12 +97,15 @@ in [docs/DESIGN.md](docs/DESIGN.md#where-it-still-differs-from-pam_systemd).
 The module opens and releases sessions, and is in use on Sunlight:
 [pam-base 0.4_5](https://github.com/sunlightlinux/slpkgs/blob/21a8fc38ba87061cb9328e69643749ba6e5f66a6/srcpkgs/pam-base/files/system-login) names it in `system-login` (and no longer loads
 `pam_dumb_runtime_dir.so` after it), so console and ssh logins go
-through it, and [sddm 0.21.0_3](https://github.com/sunlightlinux/slpkgs/blob/21a8fc38ba87061cb9328e69643749ba6e5f66a6/srcpkgs/sddm/template) names it in `sddm-greeter`. Both
-templates are on slpkgs' `next` branch. The gdm and
-lightdm greeter stacks still name `pam_elogind.so`, and the elogind
-package stays installed because desktops depend on it. `slpam-audit` on
-a demo VM (November 2026) found no error or warning; no test suite
-covers a display manager or a console login on a real VT.
+through it, and [sddm 0.21.0_3](https://github.com/sunlightlinux/slpkgs/blob/21a8fc38ba87061cb9328e69643749ba6e5f66a6/srcpkgs/sddm/template) names it in `sddm-greeter`. Since
+slpkgs' `next` at [b7a77e0](https://github.com/sunlightlinux/slpkgs/commit/b7a77e033a24afb6455d2c3f60da264ec8f8a05c)
+(2026-11-29) gdm, lightdm and xdm name it too, the desktop metapackages
+depend on `slpam` instead of `elogind`, and the elogind package is no
+longer needed; a demo VM ran SDDM, GDM and LightDM sessions without it.
+`libelogind` is still installed: `libslinit-login` is what replaces it,
+and is not packaged yet. `slpam-audit` on a demo VM (November 2026)
+found no error or warning; no test suite covers a display manager or a
+console login on a real VT.
 [TODO.md](TODO.md) lists what remains;
 the [plan for dropping the elogind
 package](https://github.com/sunlightlinux/sldocs/blob/e87265b7c88cda95b234eb1d42c7e9faa19f2916/plans/slpam-dropping-the-elogind-package.md)
@@ -116,6 +122,7 @@ covers the distribution side.
 | [docs/DESIGN.md](docs/DESIGN.md) | The decisions and their evidence (C, libdbus-1, the session lifetime), what the module sends, what it does not trust, where it differs from `pam_systemd` |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | The source files, what each owns, and where a change goes |
 | [docs/TESTING.md](docs/TESTING.md) | What each test suite runs, against what, and what none of them shows |
+| [docs/LIBSLINIT-LOGIN.md](docs/LIBSLINIT-LOGIN.md) | The library that replaces libelogind: what it answers, where it matches libelogind's oddities and where it differs |
 | [examples/pam.d/](examples/pam.d) | A migrated Void login stack and a greeter stack, to compare against |
 | [TODO.md](TODO.md) | What remains, in order |
 | [CHANGELOG.md](CHANGELOG.md) | Release history, and what an operator will notice |
@@ -141,6 +148,8 @@ make integration LOGIND=...      # login(1) and sshd against slinit-logind, in D
 tests/audit-differential/run.sh  # slpam-audit against libpam and sshd -T (root, in a container)
 make fuzz            # libFuzzer over the parsers, FUZZ_SECONDS (60) long; needs clang
 make lint-man        # the manual pages through mandoc -Tlint, warnings fatal
+make test-lib        # libslinit-login against fixture trees, plain and under ASan/UBSan
+tests/lib/differential.sh LIBELOGIND  # libslinit-login against libelogind, answer by answer
 ```
 
 `make e2e` also needs `dbus-daemon` and python3 with `dbus` and `gi`;

@@ -1,0 +1,1164 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * libslinit-login against a fixture tree: a /run/systemd and a /proc
+ * written here under a temporary root (the test build reads its paths
+ * under sl_root), and real sockets for the notify and journal protocols.
+ * Each call is checked for its answer and for its error, since the error
+ * is what a consumer branches on (polkit treats -ENODATA and -ENXIO
+ * differently).
+ */
+
+#define _GNU_SOURCE
+
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <syslog.h>
+
+#include <systemd/sd-daemon.h>
+#include <systemd/sd-journal.h>
+#include <systemd/sd-login.h>
+
+#include "internal.h"
+
+static int failures, checks;
+static char root[PATH_MAX];
+
+#define CHECK(cond) do {                                                        \
+        checks++;                                                               \
+        if (!(cond)) {                                                          \
+                failures++;                                                     \
+                fprintf(stderr, "%s:%d: FAIL: %s\n", __FILE__, __LINE__, #cond); \
+        }                                                                       \
+} while (0)
+
+#define CHECK_EQ(got, want) do {                                                \
+        long long g_ = (long long)(got), w_ = (long long)(want);                \
+        checks++;                                                               \
+        if (g_ != w_) {                                                         \
+                failures++;                                                     \
+                fprintf(stderr, "%s:%d: FAIL: %s = %lld, want %lld\n",          \
+                        __FILE__, __LINE__, #got, g_, w_);                      \
+        }                                                                       \
+} while (0)
+
+#define CHECK_STR(got, want) do {                                               \
+        const char *g_ = (got), *w_ = (want);                                   \
+        checks++;                                                               \
+        if (!g_ || strcmp(g_, w_) != 0) {                                       \
+                failures++;                                                     \
+                fprintf(stderr, "%s:%d: FAIL: %s = \"%s\", want \"%s\"\n",      \
+                        __FILE__, __LINE__, #got, g_ ? g_ : "(null)", w_);      \
+        }                                                                       \
+} while (0)
+
+static void fx(const char *rel, const char *content)
+{
+        char path[PATH_MAX], *slash;
+        FILE *f;
+
+        snprintf(path, sizeof(path), "%s%s", root, rel);
+        for (slash = strchr(path + strlen(root) + 1, '/'); slash; slash = strchr(slash + 1, '/')) {
+                *slash = '\0';
+                mkdir(path, 0755);
+                *slash = '/';
+        }
+        f = fopen(path, "w");
+        if (!f) {
+                perror(path);
+                exit(2);
+        }
+        fputs(content, f);
+        fclose(f);
+}
+
+static void fx_dir(const char *rel)
+{
+        char path[PATH_MAX];
+
+        snprintf(path, sizeof(path), "%s%s", root, rel);
+        mkdir(path, 0755);
+}
+
+static void fx_rm(const char *rel)
+{
+        char path[PATH_MAX];
+
+        snprintf(path, sizeof(path), "%s%s", root, rel);
+        unlink(path);
+}
+
+static char *fx_path(const char *rel)
+{
+        static char path[PATH_MAX];
+
+        snprintf(path, sizeof(path), "%s%s", root, rel);
+        return path;
+}
+
+static void rm_tree(const char *dir)
+{
+        char cmd[PATH_MAX + 16];
+
+        snprintf(cmd, sizeof(cmd), "rm -rf '%s'", dir);
+        if (system(cmd) != 0)
+                fprintf(stderr, "could not remove %s\n", dir);
+}
+
+static bool strv_has(char **l, const char *s)
+{
+        for (; l && *l; l++)
+                if (strcmp(*l, s) == 0)
+                        return true;
+        return false;
+}
+
+/* --- env-file parsing ---------------------------------------------------- */
+
+static void test_env(void)
+{
+        char *a = NULL, *b = NULL, *c = NULL, *d = NULL, *e = NULL, *f = NULL, *g = NULL;
+
+        fx("/env/x",
+           "# comment\n"
+           "; also a comment \\\n"
+           "  still the comment\n"
+           "A=plain  \n"
+           "B=\"double \\\"quoted\\\" \\n kept\"\n"
+           "C='single $no \\escape'\n"
+           "D=first\n"
+           "D=last\n"
+           "E=con\\\n"
+           "tinued\r\n"
+           "BAD KEY=x\n"
+           "1BAD=x\n"
+           "F=\n"
+           "noequals\n"
+           "G = spaced\n");
+        CHECK_EQ(sl_env_get(fx_path("/env/x"), "A", &a, "B", &b, "C", &c, "D", &d,
+                            "E", &e, "F", &f, "G", &g, NULL), 0);
+        CHECK_STR(a, "plain");
+        CHECK_STR(b, "double \"quoted\" \\n kept");
+        CHECK_STR(c, "single $no \\escape");
+        CHECK_STR(d, "last");
+        CHECK_STR(e, "continued");
+        CHECK_STR(f, "");
+        CHECK_STR(g, "spaced");
+        free(a); free(b); free(c); free(d); free(e); free(f); free(g);
+
+        char *missing = NULL;
+
+        CHECK_EQ(sl_env_get(fx_path("/env/x"), "NOPE", &missing, NULL), 0);
+        CHECK(missing == NULL);
+        CHECK_EQ(sl_env_get(fx_path("/env/none"), "A", &missing, NULL), -ENOENT);
+        CHECK_EQ(sl_env_get(fx_path("/env"), "A", &missing, NULL), -EISDIR);
+
+        /* Unterminated quote at end of file: the value runs to the end. */
+        fx("/env/y", "Q=\"open");
+        CHECK_EQ(sl_env_get(fx_path("/env/y"), "Q", &missing, NULL), 0);
+        CHECK_STR(missing, "open");
+        free(missing);
+}
+
+static void test_parsers(void)
+{
+        uid_t u;
+        unsigned v;
+
+        CHECK_EQ(sl_parse_uid("1000", &u), 0);
+        CHECK_EQ(u, 1000);
+        CHECK_EQ(sl_parse_uid("-1", &u), -EINVAL);
+        CHECK_EQ(sl_parse_uid("4294967295", &u), -ENXIO);
+        CHECK_EQ(sl_parse_uid("65535", &u), -ENXIO);
+        CHECK_EQ(sl_parse_uid("99999999999", &u), -ERANGE);
+        CHECK_EQ(sl_parse_uid(" 1", &u), -EINVAL);
+        CHECK_EQ(sl_parse_uid("1x", &u), -EINVAL);
+        CHECK_EQ(sl_safe_atou("+3", &v), -EINVAL);
+        CHECK_EQ(sl_parse_boolean("YES"), 1);
+        CHECK_EQ(sl_parse_boolean("off"), 0);
+        CHECK_EQ(sl_parse_boolean("2"), -EINVAL);
+        CHECK(sl_session_id_valid("c12"));
+        CHECK(!sl_session_id_valid("c-12"));
+        CHECK(!sl_session_id_valid("../x"));
+        CHECK(!sl_session_id_valid(""));
+        CHECK(sl_filename_valid("seat0"));
+        CHECK(!sl_filename_valid(".."));
+        CHECK(!sl_filename_valid("a/b"));
+        CHECK(sl_hostname_valid("vm1.example"));
+        CHECK(!sl_hostname_valid("a..b"));
+        CHECK(!sl_hostname_valid(".a"));
+        CHECK(!sl_hostname_valid("a."));
+        CHECK(!sl_hostname_valid("bad name"));
+        CHECK(!sl_hostname_valid("-a"));
+        CHECK(!sl_hostname_valid("a-"));
+        CHECK(!sl_hostname_valid("a.-b"));
+        CHECK(!sl_hostname_valid("a-.b"));
+        CHECK(sl_hostname_valid("a-b_c.d"));
+        CHECK(!sl_hostname_valid(".host"));
+        CHECK(sl_word_in("1 22 333", "22"));
+        CHECK(!sl_word_in("1 22 333", "2"));
+        CHECK(!sl_word_in(NULL, "2"));
+}
+
+/* --- sd-login ----------------------------------------------------------- */
+
+#define OTHER_ROOT  4242 /* in the root cgroup */
+#define OTHER_ESC   4243 /* in /_c2/sub: an escaped name */
+#define OTHER_SVC   4244 /* in a slice-like cgroup: no session */
+#define OTHER_V1    4245 /* no unified entry */
+#define OTHER_GONE  4246 /* no such process */
+#define OTHER_NOREC 4247 /* in a session-like cgroup with no record */
+#define OTHER_NOUID 4248 /* in c9, whose record has an empty UID= */
+
+static void login_fixture(void)
+{
+        char rel[64];
+
+        fx("/run/systemd/sessions/c1",
+           "# This is private data. Do not parse.\n"
+           "UID=1000\nUSER=alice\nACTIVE=1\nSTATE=active\nREMOTE=0\nSEAT=seat0\n"
+           "TTY=tty2\nVTNR=2\nSERVICE=sddm\nTYPE=wayland\nCLASS=user\nDESKTOP=KDE\n"
+           "LEADER=123\nREALTIME=1700000000\nMONOTONIC=0\n");
+        fx("/run/systemd/sessions/c2",
+           "UID=1000\nACTIVE=0\nSTATE=online\nREMOTE=yes\nREMOTE_HOST=host.example\n"
+           "REMOTE_USER=bob\nSERVICE=sshd\nTYPE=tty\nCLASS=user\nVTNR=\nDISPLAY=\n");
+        fx("/run/systemd/sessions/c9", "UID=\nACTIVE=\nSTATE=\nREMOTE=\nVTNR=x\n");
+        fx("/run/systemd/sessions/.#c1tmp", "UID=1\n");
+        fx("/run/systemd/sessions/c3~", "UID=1\n");
+        fx("/run/systemd/users/1000",
+           "NAME=alice\nSTATE=active\nDISPLAY=c1\nSESSIONS=c1 c2 c1\n"
+           "ACTIVE_SESSIONS=c1\nONLINE_SESSIONS=c1 c2\nSEATS=seat0\n"
+           "ACTIVE_SEATS=seat0\nONLINE_SEATS=\n");
+        fx("/run/systemd/users/1001", "NAME=carol\nSTATE=\n");
+        fx("/run/systemd/users/notanumber", "x\n");
+        fx("/run/systemd/seats/seat0",
+           "IS_SEAT0=1\nCAN_MULTI_SESSION=1\nCAN_TTY=1\nCAN_GRAPHICAL=1\n"
+           "ACTIVE=c1\nACTIVE_UID=1000\nSESSIONS=c1 c2\nUIDS=1000 1000\n");
+        fx("/run/systemd/seats/seat1", "CAN_TTY=0\nCAN_GRAPHICAL=\nSESSIONS=c5\nUIDS=\n");
+        fx("/run/systemd/seats/seat2", "CAN_TTY=1\n");
+        fx("/run/systemd/machines/vm1", "CLASS=vm\nNETIF=2 3\n");
+        fx("/run/systemd/machines/vm2", "NAME=x\n");
+        fx("/run/systemd/machines/vm3", "CLASS=container\nNETIF=2 zero\n");
+        fx("/run/systemd/machines/unit:vm1.scope", "x\n");
+
+        /* slinit runs as PID 1 in the root cgroup. */
+        fx("/proc/1/cgroup", "0::/\n");
+        snprintf(rel, sizeof(rel), "/proc/%d/cgroup", (int)getpid());
+        fx(rel, "0::/c1\n");
+        snprintf(rel, sizeof(rel), "/proc/%d/cgroup", OTHER_ROOT);
+        fx(rel, "0::/\n");
+        snprintf(rel, sizeof(rel), "/proc/%d/cgroup", OTHER_ESC);
+        fx(rel, "1:name=legacy:/x\n0::/_c2/sub\n");
+        snprintf(rel, sizeof(rel), "/proc/%d/cgroup", OTHER_SVC);
+        fx(rel, "0::/system.slice/sshd\n");
+        snprintf(rel, sizeof(rel), "/proc/%d/cgroup", OTHER_V1);
+        fx(rel, "1:name=legacy:/x\n");
+        snprintf(rel, sizeof(rel), "/proc/%d/cgroup", OTHER_NOREC);
+        fx(rel, "0::/c77\n");
+        snprintf(rel, sizeof(rel), "/proc/%d/cgroup", OTHER_NOUID);
+        fx(rel, "0::/c9\n");
+}
+
+static void test_pid(void)
+{
+        char *s = NULL;
+        uid_t u = 0;
+
+        CHECK_EQ(sd_pid_get_session(0, &s), 0);
+        CHECK_STR(s, "c1");
+        free(s), s = NULL;
+        /* libelogind 252 wants somewhere to put the answer. */
+        CHECK_EQ(sd_pid_get_session(getpid(), NULL), -EINVAL);
+        CHECK_EQ(sd_pid_get_session(-1, &s), -EINVAL);
+        CHECK_EQ(sd_pid_get_session(OTHER_ROOT, &s), -ENODATA);
+        CHECK_EQ(sd_pid_get_session(OTHER_ESC, &s), 0);
+        CHECK_STR(s, "c2");
+        free(s), s = NULL;
+        /* The first component, whatever it is: libelogind does not ask
+         * whether it looks like a session id, and neither does this. */
+        CHECK_EQ(sd_pid_get_session(OTHER_SVC, &s), 0);
+        CHECK_STR(s, "system.slice");
+        free(s), s = NULL;
+        CHECK_EQ(sd_pid_get_session(OTHER_V1, &s), -ENODATA);
+        CHECK_EQ(sd_pid_get_session(OTHER_GONE, &s), -ESRCH);
+        CHECK_EQ(sd_pid_get_session(OTHER_NOREC, &s), 0);
+        CHECK_STR(s, "c77");
+        free(s), s = NULL;
+
+        CHECK_EQ(sd_pid_get_owner_uid(0, &u), 0);
+        CHECK_EQ(u, 1000);
+        CHECK_EQ(sd_pid_get_owner_uid(OTHER_ROOT, &u), -EISDIR); /* sessions/ itself */
+        CHECK_EQ(sd_pid_get_owner_uid(OTHER_NOREC, &u), -ENODATA);
+        CHECK_EQ(sd_pid_get_owner_uid(OTHER_NOUID, &u), -EIO);
+        CHECK_EQ(sd_pid_get_owner_uid(OTHER_ESC, &u), -ENODATA); /* "_c2/sub" */
+        CHECK_EQ(sd_pid_get_owner_uid(OTHER_GONE, &u), -ESRCH);
+        CHECK_EQ(sd_pid_get_owner_uid(-5, &u), -EINVAL);
+        CHECK_EQ(sd_pid_get_owner_uid(0, NULL), -EINVAL);
+
+        /* No units: -ESRCH whatever the process. */
+        CHECK_EQ(sd_pid_get_unit(0, &s), -ESRCH);
+        CHECK_EQ(sd_pid_get_user_unit(0, &s), -ESRCH);
+        CHECK_EQ(sd_pid_get_machine_name(0, &s), -ESRCH);
+        CHECK_EQ(sd_pid_get_unit(-1, &s), -EINVAL);
+        CHECK_EQ(sd_pid_get_unit(0, NULL), -EINVAL);
+
+        /* The "slice" is the whole path below PID 1's cgroup. */
+        CHECK_EQ(sd_pid_get_slice(0, &s), 0);
+        CHECK_STR(s, "c1");
+        free(s), s = NULL;
+        CHECK_EQ(sd_pid_get_user_slice(OTHER_ESC, &s), 0);
+        CHECK_STR(s, "_c2/sub");
+        free(s), s = NULL;
+        CHECK_EQ(sd_pid_get_slice(OTHER_GONE, &s), -ESRCH);
+        CHECK_EQ(sd_pid_get_slice(OTHER_V1, &s), -ENODATA);
+        CHECK(s == NULL);
+
+        CHECK_EQ(sd_pid_get_cgroup(0, &s), 0);
+        CHECK_STR(s, "/c1");
+        free(s), s = NULL;
+        CHECK_EQ(sd_pid_get_cgroup(OTHER_ROOT, &s), 0);
+        CHECK_STR(s, "/");
+        free(s), s = NULL;
+        CHECK_EQ(sd_pid_get_cgroup(OTHER_V1, &s), -ENOMEDIUM);
+        CHECK_EQ(sd_pid_get_cgroup(OTHER_GONE, &s), -ESRCH);
+        CHECK_EQ(sd_pid_get_cgroup(0, NULL), -EINVAL);
+
+        /* PID 1 below the root: paths are taken relative to its cgroup,
+         * less a trailing "/elogind". */
+        fx("/proc/1/cgroup", "0::/init/elogind\n");
+        char rel[64];
+
+        snprintf(rel, sizeof(rel), "/proc/%d/cgroup", OTHER_NOREC);
+        fx(rel, "0::/init/c1/x\n");
+        CHECK_EQ(sd_pid_get_session(OTHER_NOREC, &s), 0);
+        CHECK_STR(s, "c1");
+        free(s), s = NULL;
+        CHECK_EQ(sd_pid_get_cgroup(OTHER_NOREC, &s), 0); /* not shifted */
+        CHECK_STR(s, "/init/c1/x");
+        free(s), s = NULL;
+        /* Not below it: left whole. PID 1's own cgroup: left whole. */
+        CHECK_EQ(sd_pid_get_session(0, &s), 0);
+        CHECK_STR(s, "c1");
+        free(s), s = NULL;
+        fx(rel, "0::/init\n");
+        CHECK_EQ(sd_pid_get_session(OTHER_NOREC, &s), 0);
+        CHECK_STR(s, "init");
+        free(s), s = NULL;
+        fx(rel, "0::/initial/c3\n");
+        CHECK_EQ(sd_pid_get_session(OTHER_NOREC, &s), 0);
+        CHECK_STR(s, "initial");
+        free(s), s = NULL;
+        /* PID 1 out of sight (hidepid): every lookup fails with it. */
+        fx_rm("/proc/1/cgroup");
+        CHECK_EQ(sd_pid_get_session(0, &s), -ESRCH);
+        fx("/proc/1/cgroup", "0::/\n");
+        fx(rel, "0::/c77\n");
+}
+
+static void test_peer(void)
+{
+        int sv[2];
+        char *s = NULL;
+        uid_t u;
+
+        CHECK_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
+        CHECK_EQ(sd_peer_get_session(sv[0], &s), 0);
+        CHECK_STR(s, "c1");
+        free(s), s = NULL;
+        CHECK_EQ(sd_peer_get_owner_uid(sv[0], &u), 0);
+        CHECK_EQ(u, 1000);
+        CHECK_EQ(sd_peer_get_cgroup(sv[0], &s), 0);
+        CHECK_STR(s, "/c1");
+        free(s), s = NULL;
+        CHECK_EQ(sd_peer_get_slice(sv[0], &s), 0);
+        CHECK_STR(s, "c1");
+        free(s), s = NULL;
+        CHECK_EQ(sd_peer_get_user_slice(sv[0], &s), 0);
+        free(s), s = NULL;
+        CHECK_EQ(sd_peer_get_unit(sv[0], &s), -ESRCH);
+        CHECK_EQ(sd_peer_get_user_unit(sv[0], &s), -ESRCH);
+        CHECK_EQ(sd_peer_get_machine_name(sv[0], &s), -ESRCH);
+        CHECK_EQ(sd_peer_get_session(sv[0], NULL), -EINVAL);
+        CHECK_EQ(sd_peer_get_session(-1, &s), -EBADF);
+
+        /* Unlike the pid calls, no mapping to -ENODATA. */
+        char rel[64];
+
+        snprintf(rel, sizeof(rel), "/proc/%d/cgroup", (int)getpid());
+        fx(rel, "0::/\n");
+        CHECK_EQ(sd_peer_get_session(sv[0], &s), -ENXIO);
+        CHECK_EQ(sd_pid_get_session(0, &s), -ENODATA);
+        fx(rel, "0::/c1\n");
+        close(sv[0]);
+        close(sv[1]);
+
+        int fd = open("/dev/null", O_RDONLY);
+
+        CHECK_EQ(sd_peer_get_session(fd, &s), -ENOTSOCK);
+        close(fd);
+}
+
+static void test_uid(void)
+{
+        char *s = NULL, **l = NULL;
+
+        CHECK_EQ(sd_uid_get_state(1000, &s), 0);
+        CHECK_STR(s, "active");
+        free(s), s = NULL;
+        CHECK_EQ(sd_uid_get_state(4000, &s), 0);
+        CHECK_STR(s, "offline");
+        free(s), s = NULL;
+        CHECK_EQ(sd_uid_get_state(1001, &s), -EIO);
+        CHECK_EQ(sd_uid_get_state((uid_t)-1, &s), -EINVAL);
+        CHECK_EQ(sd_uid_get_state(1000, NULL), -EINVAL);
+        CHECK_EQ(sd_uid_get_display(1000, NULL), -EINVAL);
+
+        CHECK_EQ(sd_uid_get_display(1000, &s), 0);
+        CHECK_STR(s, "c1");
+        free(s), s = NULL;
+        CHECK_EQ(sd_uid_get_display(1001, &s), -ENODATA);
+        CHECK_EQ(sd_uid_get_display(4000, &s), -ENODATA);
+
+        /* SESSIONS lists c1 twice; the answer does not. */
+        CHECK_EQ(sd_uid_get_sessions(1000, -1, &l), 2);
+        CHECK(strv_has(l, "c1") && strv_has(l, "c2"));
+        sl_strv_free(l), l = NULL;
+        CHECK_EQ(sd_uid_get_sessions(1000, 1, &l), 1);
+        CHECK_STR(l ? l[0] : NULL, "c1");
+        sl_strv_free(l), l = NULL;
+        CHECK_EQ(sd_uid_get_sessions(1000, 0, NULL), 2);
+        CHECK_EQ(sd_uid_get_sessions(4000, 0, &l), 0);
+        CHECK(l == NULL);
+        CHECK_EQ(sd_uid_get_sessions(1001, 0, &l), 0);
+        CHECK(l == NULL);
+
+        CHECK_EQ(sd_uid_get_seats(1000, -1, &l), 1);
+        sl_strv_free(l), l = NULL;
+        CHECK_EQ(sd_uid_get_seats(1000, 0, &l), 0); /* ONLINE_SEATS= is empty */
+        CHECK(l == NULL);
+
+        CHECK_EQ(sd_uid_is_on_seat(1000, 1, "seat0"), 1);
+        CHECK_EQ(sd_uid_is_on_seat(1000, 0, "seat0"), 1);
+        CHECK_EQ(sd_uid_is_on_seat(100, 0, "seat0"), 0);
+        CHECK_EQ(sd_uid_is_on_seat(1000, 0, "seat1"), 0);
+        CHECK_EQ(sd_uid_is_on_seat(1000, 1, "seat2"), 0);
+        CHECK_EQ(sd_uid_is_on_seat(1000, 0, "nosuchseat"), 0);
+        CHECK_EQ(sd_uid_is_on_seat(1000, 0, "../seat0"), -EINVAL);
+        CHECK_EQ(sd_uid_is_on_seat((uid_t)-1, 0, "seat0"), -EINVAL);
+        /* NULL: the seat of the caller's session (c1, seat0). */
+        CHECK_EQ(sd_uid_is_on_seat(1000, 1, NULL), 1);
+}
+
+static void test_session(void)
+{
+        char *s = NULL;
+        uid_t u = 0;
+        unsigned vt = 0;
+
+        CHECK_EQ(sd_session_is_active("c1"), 1);
+        CHECK_EQ(sd_session_is_active("c2"), 0);
+        CHECK_EQ(sd_session_is_active("c9"), -EIO);
+        CHECK_EQ(sd_session_is_active("c404"), -ENXIO);
+        CHECK_EQ(sd_session_is_active("c-1"), -EINVAL);
+        CHECK_EQ(sd_session_is_active("../x"), -EINVAL);
+        CHECK_EQ(sd_session_is_active(NULL), 1); /* the caller's: c1 */
+
+        CHECK_EQ(sd_session_is_remote("c1"), 0);
+        CHECK_EQ(sd_session_is_remote("c2"), 1);
+        CHECK_EQ(sd_session_is_remote("c9"), -ENODATA);
+
+        CHECK_EQ(sd_session_get_state("c2", &s), 0);
+        CHECK_STR(s, "online");
+        free(s), s = NULL;
+        CHECK_EQ(sd_session_get_state("c9", &s), -EIO);
+        CHECK_EQ(sd_session_get_state("c404", &s), -ENXIO);
+
+        CHECK_EQ(sd_session_get_uid("c1", &u), 0);
+        CHECK_EQ(u, 1000);
+        CHECK_EQ(sd_session_get_uid("c9", &u), -EIO);
+
+        CHECK_EQ(sd_session_get_seat("c1", &s), 0);
+        CHECK_STR(s, "seat0");
+        free(s), s = NULL;
+        CHECK_EQ(sd_session_get_seat("c2", &s), -ENODATA);
+        CHECK_EQ(sd_session_get_service("c2", &s), 0);
+        CHECK_STR(s, "sshd");
+        free(s), s = NULL;
+        CHECK_EQ(sd_session_get_type("c1", &s), 0);
+        CHECK_STR(s, "wayland");
+        free(s), s = NULL;
+        CHECK_EQ(sd_session_get_class("c1", &s), 0);
+        CHECK_STR(s, "user");
+        free(s), s = NULL;
+        CHECK_EQ(sd_session_get_desktop("c1", &s), 0);
+        CHECK_STR(s, "KDE");
+        free(s), s = NULL;
+        CHECK_EQ(sd_session_get_desktop("c2", &s), -ENODATA);
+        CHECK_EQ(sd_session_get_display("c2", &s), -ENODATA);
+        CHECK_EQ(sd_session_get_remote_user("c2", &s), 0);
+        CHECK_STR(s, "bob");
+        free(s), s = NULL;
+        CHECK_EQ(sd_session_get_remote_host("c2", &s), 0);
+        CHECK_STR(s, "host.example");
+        free(s), s = NULL;
+        CHECK_EQ(sd_session_get_remote_host("c1", &s), -ENODATA);
+        CHECK_EQ(sd_session_get_tty("c1", &s), 0);
+        CHECK_STR(s, "tty2");
+        free(s), s = NULL;
+        CHECK_EQ(sd_session_get_tty("c404", &s), -ENXIO);
+
+        CHECK_EQ(sd_session_get_vt("c1", &vt), 0);
+        CHECK_EQ(vt, 2);
+        CHECK_EQ(sd_session_get_vt("c2", &vt), -ENODATA);
+        CHECK_EQ(sd_session_get_vt("c9", &vt), -EINVAL);
+        CHECK_EQ(sd_session_get_tty("c1", NULL), -EINVAL);
+        CHECK_EQ(sd_session_get_uid("c1", NULL), -EINVAL);
+        CHECK_EQ(sd_session_get_vt("c1", NULL), -EINVAL);
+        CHECK_EQ(sd_session_get_state("c1", NULL), -EINVAL);
+        CHECK(s == NULL);
+}
+
+static void test_seat(void)
+{
+        char *s = NULL, **l = NULL;
+        uid_t u = 0, *uids = NULL;
+        unsigned n = 0;
+
+        CHECK_EQ(sd_seat_get_active("seat0", &s, &u), 0);
+        CHECK_STR(s, "c1");
+        CHECK_EQ(u, 1000);
+        free(s), s = NULL;
+        CHECK_EQ(sd_seat_get_active("seat0", NULL, NULL), -EINVAL);
+        CHECK_EQ(sd_seat_get_active("seat1", &s, NULL), -ENODATA);
+        CHECK_EQ(sd_seat_get_active("seat1", NULL, &u), -ENODATA);
+        CHECK_EQ(sd_seat_get_active("seat1", NULL, NULL), -EINVAL);
+        CHECK_EQ(sd_seat_get_active("seatX", &s, NULL), -ENXIO);
+        CHECK_EQ(sd_seat_get_active("a/b", &s, NULL), -EINVAL);
+        CHECK_EQ(sd_seat_get_active(NULL, &s, NULL), 0);
+        CHECK_STR(s, "c1");
+        free(s), s = NULL;
+
+        CHECK_EQ(sd_seat_get_sessions("seat0", &l, &uids, &n), 2);
+        CHECK_EQ(n, 2);
+        CHECK(l && strcmp(l[0], "c1") == 0 && strcmp(l[1], "c2") == 0 && !l[2]);
+        CHECK(uids && uids[0] == 1000 && uids[1] == 1000);
+        sl_strv_free(l), l = NULL;
+        free(uids), uids = NULL;
+        CHECK_EQ(sd_seat_get_sessions("seat0", NULL, NULL, NULL), 2);
+        /* One session, no uid for it: the record is inconsistent. */
+        CHECK_EQ(sd_seat_get_sessions("seat1", &l, &uids, &n), -EUCLEAN);
+        CHECK(l == NULL && uids == NULL);
+        CHECK_EQ(sd_seat_get_sessions("seat1", &l, NULL, &n), 1);
+        CHECK_EQ(n, 1);
+        sl_strv_free(l), l = NULL;
+        CHECK_EQ(sd_seat_get_sessions("seat2", &l, &uids, &n), 0);
+        CHECK(l == NULL && uids == NULL && n == 0);
+        CHECK_EQ(sd_seat_get_sessions("seatX", &l, &uids, &n), -ENXIO);
+
+        CHECK_EQ(sd_seat_can_multi_session("seat0"), 1);
+        CHECK_EQ(sd_seat_can_multi_session("seatX"), 1);
+        CHECK_EQ(sd_seat_can_tty("seat0"), 1);
+        CHECK_EQ(sd_seat_can_tty("seat1"), 0);
+        CHECK_EQ(sd_seat_can_graphical("seat1"), -ENODATA);
+        CHECK_EQ(sd_seat_can_graphical("seat2"), -ENODATA);
+        CHECK_EQ(sd_seat_can_graphical("seatX"), -ENXIO);
+        CHECK_EQ(sd_seat_can_graphical(NULL), 1);
+}
+
+static void test_listings(void)
+{
+        char **l = NULL;
+        uid_t *u = NULL;
+        int *idx = NULL;
+        char *s = NULL;
+
+        /* .#c1tmp and c3~ are not records. */
+        CHECK_EQ(sd_get_sessions(&l), 3);
+        CHECK(strv_has(l, "c1") && strv_has(l, "c2") && strv_has(l, "c9"));
+        sl_strv_free(l), l = NULL;
+        CHECK_EQ(sd_get_sessions(NULL), 3);
+        CHECK_EQ(sd_get_seats(&l), 3);
+        sl_strv_free(l), l = NULL;
+
+        CHECK_EQ(sd_get_uids(&u), 2);
+        CHECK(u && ((u[0] == 1000 && u[1] == 1001) || (u[0] == 1001 && u[1] == 1000)));
+        free(u), u = NULL;
+        CHECK_EQ(sd_get_uids(NULL), 2);
+
+        CHECK_EQ(sd_get_machine_names(&l), 3);
+        CHECK(strv_has(l, "vm1") && !strv_has(l, "unit:vm1.scope"));
+        sl_strv_free(l), l = NULL;
+
+        CHECK_EQ(sd_machine_get_class("vm1", &s), 0);
+        CHECK_STR(s, "vm");
+        free(s), s = NULL;
+        CHECK_EQ(sd_machine_get_class(".host", &s), 0);
+        CHECK_STR(s, "host");
+        free(s), s = NULL;
+        CHECK_EQ(sd_machine_get_class("vm2", &s), -EIO);
+        CHECK_EQ(sd_machine_get_class("nope", &s), -ENXIO);
+        CHECK_EQ(sd_machine_get_class("bad name", &s), -EINVAL);
+        CHECK_EQ(sd_machine_get_class(NULL, &s), -EINVAL);
+        CHECK_EQ(sd_machine_get_class("vm1", NULL), -EINVAL);
+
+        CHECK_EQ(sd_machine_get_ifindices("vm1", &idx), 2);
+        CHECK(idx && idx[0] == 2 && idx[1] == 3);
+        free(idx), idx = NULL;
+        CHECK_EQ(sd_machine_get_ifindices("vm2", &idx), 0);
+        CHECK(idx == NULL);
+        CHECK_EQ(sd_machine_get_ifindices("vm3", &idx), -EUCLEAN);
+        CHECK_EQ(sd_machine_get_ifindices("nope", &idx), -ENXIO);
+
+        /* With no tree at all, there is nothing, not an error. */
+        const char *saved = sl_root;
+
+        sl_root = "/nonexistent-sllogin-root";
+        CHECK_EQ(sd_get_sessions(&l), 0);
+        CHECK(l == NULL);
+        CHECK_EQ(sd_get_uids(&u), 0);
+        CHECK(u == NULL);
+        CHECK_EQ(sd_get_machine_names(&l), 0);
+        sl_root = saved;
+}
+
+static bool readable(int fd)
+{
+        struct pollfd p = { .fd = fd, .events = POLLIN };
+
+        return poll(&p, 1, 0) == 1 && (p.revents & POLLIN);
+}
+
+static void test_monitor(void)
+{
+        sd_login_monitor *m = NULL;
+        uint64_t t = 0;
+        int fd;
+
+        CHECK_EQ(sd_login_monitor_new("bogus", &m), -EINVAL);
+        CHECK_EQ(sd_login_monitor_new(NULL, NULL), -EINVAL);
+        CHECK_EQ(sd_login_monitor_new(NULL, &m), 0);
+        fd = sd_login_monitor_get_fd(m);
+        CHECK(fd >= 0);
+        CHECK_EQ(sd_login_monitor_get_events(m), POLLIN);
+        CHECK_EQ(sd_login_monitor_get_timeout(m, &t), 0);
+        CHECK(t == UINT64_MAX);
+        CHECK(!readable(fd));
+
+        /* Written in place: no event. This is why logind has to write
+         * each record beside it and rename it over. */
+        fx("/run/systemd/sessions/c2", "UID=1000\nACTIVE=1\n");
+        CHECK(!readable(fd));
+
+        /* Renamed into place: an event. */
+        fx("/run/systemd/sessions/.#c5", "UID=1000\n");
+        char from[PATH_MAX];
+
+        snprintf(from, sizeof(from), "%s", fx_path("/run/systemd/sessions/.#c5"));
+        CHECK_EQ(rename(from, fx_path("/run/systemd/sessions/c5")), 0);
+        CHECK(readable(fd));
+        CHECK_EQ(sd_login_monitor_flush(m), 0);
+        CHECK(!readable(fd));
+
+        fx_rm("/run/systemd/sessions/c5");
+        CHECK(readable(fd));
+        CHECK_EQ(sd_login_monitor_flush(m), 0);
+        CHECK(sd_login_monitor_unref(m) == NULL);
+        CHECK(sd_login_monitor_unref(NULL) == NULL);
+        CHECK_EQ(sd_login_monitor_get_fd(NULL), -EINVAL);
+        CHECK_EQ(sd_login_monitor_flush(NULL), -EINVAL);
+
+        /* One category watches only its directory. */
+        CHECK_EQ(sd_login_monitor_new("seat", &m), 0);
+        fd = sd_login_monitor_get_fd(m);
+        fx("/run/systemd/users/.#9", "x\n");
+        snprintf(from, sizeof(from), "%s", fx_path("/run/systemd/users/.#9"));
+        CHECK_EQ(rename(from, fx_path("/run/systemd/users/9")), 0);
+        CHECK(!readable(fd));
+        fx_rm("/run/systemd/users/9");
+        sd_login_monitor_unref(m);
+
+        /* A missing directory fails the monitor, as in sd-login. */
+        const char *saved = sl_root;
+
+        sl_root = "/nonexistent-sllogin-root";
+        CHECK_EQ(sd_login_monitor_new(NULL, &m), -ENOENT);
+        sl_root = saved;
+}
+
+/* --- sd-daemon ---------------------------------------------------------- */
+
+static int bind_dgram(const char *path, struct sockaddr_un *sa)
+{
+        int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+
+        memset(sa, 0, sizeof(*sa));
+        sa->sun_family = AF_UNIX;
+        snprintf(sa->sun_path, sizeof(sa->sun_path), "%s", path);
+        unlink(path);
+        if (fd < 0 || bind(fd, (struct sockaddr *)sa, sizeof(*sa)) < 0) {
+                perror("bind");
+                exit(2);
+        }
+        return fd;
+}
+
+/* One datagram, and the descriptors that came with it. */
+static ssize_t recv_dgram(int fd, char *buf, size_t size, int *fds, int *n_fds)
+{
+        union {
+                struct cmsghdr h;
+                char b[CMSG_SPACE(sizeof(int) * 8)];
+        } ctl;
+        struct iovec iov = { buf, size - 1 };
+        struct msghdr mh = { .msg_iov = &iov, .msg_iovlen = 1,
+                             .msg_control = &ctl, .msg_controllen = sizeof(ctl) };
+        struct pollfd p = { .fd = fd, .events = POLLIN };
+        ssize_t n;
+
+        if (n_fds)
+                *n_fds = 0;
+        if (poll(&p, 1, 2000) != 1)
+                return -1;
+        n = recvmsg(fd, &mh, MSG_CMSG_CLOEXEC);
+        if (n < 0)
+                return -1;
+        buf[n] = '\0';
+        for (struct cmsghdr *c = CMSG_FIRSTHDR(&mh); c; c = CMSG_NXTHDR(&mh, c))
+                if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS && fds) {
+                        *n_fds = (int)((c->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+                        memcpy(fds, CMSG_DATA(c), sizeof(int) * (size_t)*n_fds);
+                }
+        return n;
+}
+
+struct barrier_mgr {
+        int fd;
+        int got;
+};
+
+/* A manager for sd_notify_barrier: takes the message and closes the
+ * descriptor that came with it, which is the reply. */
+static void *barrier_thread(void *arg)
+{
+        struct barrier_mgr *m = arg;
+        char buf[64];
+        int fds[8], n = 0;
+
+        if (recv_dgram(m->fd, buf, sizeof(buf), fds, &n) > 0 && strcmp(buf, "BARRIER=1") == 0 && n == 1) {
+                m->got = 1;
+                close(fds[0]);
+        }
+        return NULL;
+}
+
+static void test_notify(void)
+{
+        char path[PATH_MAX], buf[256];
+        struct sockaddr_un sa;
+        int fd, fds[8], n, p[2];
+
+        snprintf(path, sizeof(path), "%s/notify", root);
+        fd = bind_dgram(path, &sa);
+
+        unsetenv("NOTIFY_SOCKET");
+        CHECK_EQ(sd_notify(0, "READY=1"), 0);
+
+        setenv("NOTIFY_SOCKET", path, 1);
+        CHECK_EQ(sd_notify(0, "READY=1"), 1);
+        CHECK(recv_dgram(fd, buf, sizeof(buf), NULL, NULL) > 0);
+        CHECK_STR(buf, "READY=1");
+
+        CHECK_EQ(sd_notifyf(0, "STATUS=%s %d", "up", 3), 1);
+        CHECK(recv_dgram(fd, buf, sizeof(buf), NULL, NULL) > 0);
+        CHECK_STR(buf, "STATUS=up 3");
+
+        CHECK_EQ(pipe(p), 0);
+        CHECK_EQ(sd_pid_notify_with_fds(0, 0, "FDSTORE=1", &p[0], 1), 1);
+        CHECK(recv_dgram(fd, buf, sizeof(buf), fds, &n) > 0);
+        CHECK_STR(buf, "FDSTORE=1");
+        CHECK_EQ(n, 1);
+        if (n == 1)
+                close(fds[0]);
+        close(p[0]);
+        close(p[1]);
+
+        /* On behalf of another pid: unprivileged, the kernel refuses
+         * the credentials and the message goes as ours. */
+        CHECK_EQ(sd_pid_notify(1, 0, "MAINPID=1"), 1);
+        CHECK(recv_dgram(fd, buf, sizeof(buf), NULL, NULL) > 0);
+        CHECK_STR(buf, "MAINPID=1");
+        CHECK_EQ(sd_pid_notifyf(0, 0, "X=%d", 1), 1);
+        CHECK(recv_dgram(fd, buf, sizeof(buf), NULL, NULL) > 0);
+
+        CHECK_EQ(sd_notify(0, NULL), -EINVAL);
+        CHECK_EQ(sd_pid_notify_with_fds(0, 0, "X=1", NULL, 1), -EINVAL);
+
+        /* The barrier: answered when the manager drops the fd. */
+        struct barrier_mgr mgr = { .fd = fd };
+        pthread_t th;
+
+        pthread_create(&th, NULL, barrier_thread, &mgr);
+        CHECK_EQ(sd_notify_barrier(0, 5 * 1000000ULL), 1);
+        pthread_join(th, NULL);
+        CHECK_EQ(mgr.got, 1);
+
+        /* Nobody answering: a timeout. */
+        CHECK_EQ(sd_notify_barrier(0, 50 * 1000ULL), -ETIMEDOUT);
+        CHECK(recv_dgram(fd, buf, sizeof(buf), fds, &n) > 0);
+        if (n == 1)
+                close(fds[0]);
+
+        CHECK_EQ(sd_notify(1, "READY=1"), 1);
+        CHECK(getenv("NOTIFY_SOCKET") == NULL);
+        CHECK(recv_dgram(fd, buf, sizeof(buf), NULL, NULL) > 0);
+
+        setenv("NOTIFY_SOCKET", "relative/path", 1);
+        CHECK_EQ(sd_notify(0, "READY=1"), -EINVAL);
+        setenv("NOTIFY_SOCKET", "/nonexistent-sllogin/notify", 1);
+        CHECK_EQ(sd_notify(0, "READY=1"), -ENOENT);
+        unsetenv("NOTIFY_SOCKET");
+        close(fd);
+        unlink(path);
+
+        /* Abstract address. */
+        char name[64];
+        int afd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        struct sockaddr_un asa = { .sun_family = AF_UNIX };
+
+        snprintf(name, sizeof(name), "@sllogin-test-%d", (int)getpid());
+        memcpy(asa.sun_path, name, strlen(name));
+        asa.sun_path[0] = '\0';
+        CHECK_EQ(bind(afd, (struct sockaddr *)&asa,
+                      (socklen_t)(offsetof(struct sockaddr_un, sun_path) + strlen(name))), 0);
+        setenv("NOTIFY_SOCKET", name, 1);
+        CHECK_EQ(sd_notify(1, "READY=1"), 1);
+        CHECK(recv_dgram(afd, buf, sizeof(buf), NULL, NULL) > 0);
+        CHECK_STR(buf, "READY=1");
+        close(afd);
+}
+
+static void test_listen(void)
+{
+        char pid[32], **names = NULL;
+        int p[2];
+
+        /* Two descriptors at 3 and 4. */
+        CHECK_EQ(pipe(p), 0);
+        if (p[0] != 3)
+                dup2(p[0], 3), close(p[0]);
+        if (p[1] != 4)
+                dup2(p[1], 4), close(p[1]);
+        snprintf(pid, sizeof(pid), "%d", (int)getpid());
+
+        unsetenv("LISTEN_PID");
+        CHECK_EQ(sd_listen_fds(0), 0);
+
+        setenv("LISTEN_PID", pid, 1);
+        setenv("LISTEN_FDS", "2", 1);
+        CHECK_EQ(sd_listen_fds(0), 2);
+        CHECK(fcntl(3, F_GETFD) & FD_CLOEXEC);
+        CHECK(fcntl(4, F_GETFD) & FD_CLOEXEC);
+
+        CHECK_EQ(sd_listen_fds_with_names(0, &names), 2);
+        CHECK(names && strcmp(names[0], "unknown") == 0 && strcmp(names[1], "unknown") == 0);
+        sl_strv_free(names), names = NULL;
+
+        setenv("LISTEN_FDNAMES", "web:admin", 1);
+        CHECK_EQ(sd_listen_fds_with_names(0, &names), 2);
+        CHECK(names && strcmp(names[0], "web") == 0 && strcmp(names[1], "admin") == 0 && !names[2]);
+        sl_strv_free(names), names = NULL;
+
+        setenv("LISTEN_FDNAMES", "only-one", 1);
+        CHECK_EQ(sd_listen_fds_with_names(0, &names), -EINVAL);
+
+        setenv("LISTEN_FDS", "0", 1);
+        CHECK_EQ(sd_listen_fds(0), -EINVAL);
+        setenv("LISTEN_FDS", "2", 1);
+        unsetenv("LISTEN_FDNAMES");
+        setenv("LISTEN_PID", "0", 1);
+        CHECK_EQ(sd_listen_fds(0), -ERANGE);
+        setenv("LISTEN_PID", "1", 1);
+        CHECK_EQ(sd_listen_fds(0), 0);
+        setenv("LISTEN_PID", "x", 1);
+        CHECK_EQ(sd_listen_fds(0), -EINVAL);
+
+        setenv("LISTEN_PID", pid, 1);
+        CHECK_EQ(sd_listen_fds(1), 2);
+        CHECK(!getenv("LISTEN_PID") && !getenv("LISTEN_FDS") && !getenv("LISTEN_FDNAMES"));
+        close(3);
+        close(4);
+}
+
+static void test_is(void)
+{
+        int p[2], sv[2], fd;
+        struct sockaddr_un sa;
+        struct sockaddr_in in = { .sin_family = AF_INET };
+        socklen_t l = sizeof(in);
+        char path[PATH_MAX];
+
+        CHECK_EQ(pipe(p), 0);
+        CHECK_EQ(sd_is_fifo(p[0], NULL), 1);
+        CHECK_EQ(sd_is_socket(p[0], 0, 0, -1), 0);
+        CHECK_EQ(sd_is_fifo(-1, NULL), -EBADF);
+        close(p[0]);
+        close(p[1]);
+
+        fd = open("/dev/null", O_RDONLY);
+        CHECK_EQ(sd_is_special(fd, NULL), 1);
+        CHECK_EQ(sd_is_special(fd, "/dev/null"), 1);
+        CHECK_EQ(sd_is_special(fd, "/dev/zero"), 0);
+        CHECK_EQ(sd_is_fifo(fd, NULL), 0);
+        CHECK_EQ(sd_is_mq(fd, NULL), -ENOSYS);
+        close(fd);
+
+        CHECK_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
+        CHECK_EQ(sd_is_socket(sv[0], AF_UNIX, SOCK_STREAM, 0), 1);
+        CHECK_EQ(sd_is_socket(sv[0], AF_UNIX, SOCK_DGRAM, -1), 0);
+        CHECK_EQ(sd_is_socket(sv[0], AF_INET, 0, -1), 0);
+        CHECK_EQ(sd_is_socket(sv[0], 0, 0, 1), 0);
+        CHECK_EQ(sd_is_socket_unix(sv[0], SOCK_STREAM, -1, NULL, 0), 1);
+        close(sv[0]);
+        close(sv[1]);
+
+        snprintf(path, sizeof(path), "%s/listen.sock", root);
+        fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        memset(&sa, 0, sizeof(sa));
+        sa.sun_family = AF_UNIX;
+        snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", path);
+        CHECK_EQ(bind(fd, (struct sockaddr *)&sa, sizeof(sa)), 0);
+        CHECK_EQ(listen(fd, 1), 0);
+        CHECK_EQ(sd_is_socket_unix(fd, SOCK_STREAM, 1, path, 0), 1);
+        CHECK_EQ(sd_is_socket_unix(fd, SOCK_STREAM, 1, "/other", 0), 0);
+        CHECK_EQ(sd_is_socket_unix(fd, SOCK_STREAM, 0, path, 0), 0);
+        close(fd);
+
+        fd = socket(AF_INET, SOCK_STREAM, 0);
+        in.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        CHECK_EQ(bind(fd, (struct sockaddr *)&in, sizeof(in)), 0);
+        CHECK_EQ(listen(fd, 1), 0);
+        CHECK_EQ(getsockname(fd, (struct sockaddr *)&in, &l), 0);
+        CHECK_EQ(sd_is_socket_inet(fd, AF_INET, SOCK_STREAM, 1, ntohs(in.sin_port)), 1);
+        CHECK_EQ(sd_is_socket_inet(fd, AF_INET6, SOCK_STREAM, 1, 0), 0);
+        CHECK_EQ(sd_is_socket_inet(fd, 0, SOCK_STREAM, 1, (uint16_t)(ntohs(in.sin_port) + 1)), 0);
+        CHECK_EQ(sd_is_socket_inet(fd, AF_UNIX, 0, -1, 0), -EINVAL);
+        CHECK_EQ(sd_is_socket_sockaddr(fd, SOCK_STREAM, (struct sockaddr *)&in, sizeof(in), 1), 1);
+        struct sockaddr_in other = in;
+
+        other.sin_addr.s_addr = htonl(0x7f000002);
+        CHECK_EQ(sd_is_socket_sockaddr(fd, SOCK_STREAM, (struct sockaddr *)&other, sizeof(other), 1), 0);
+        close(fd);
+}
+
+static void test_booted_watchdog(void)
+{
+        char pid[32];
+        uint64_t u = 0;
+
+        /* Never "booted by systemd", even with its beacon present. */
+        CHECK_EQ(sd_booted(), 0);
+        fx_dir("/run/systemd/system");
+        CHECK_EQ(sd_booted(), 0);
+        rmdir(fx_path("/run/systemd/system"));
+
+        snprintf(pid, sizeof(pid), "%d", (int)getpid());
+        unsetenv("WATCHDOG_USEC");
+        CHECK_EQ(sd_watchdog_enabled(0, &u), 0);
+        setenv("WATCHDOG_USEC", "5000000", 1);
+        setenv("WATCHDOG_PID", pid, 1);
+        CHECK_EQ(sd_watchdog_enabled(0, &u), 1);
+        CHECK(u == 5000000);
+        setenv("WATCHDOG_PID", "1", 1);
+        CHECK_EQ(sd_watchdog_enabled(0, &u), 0);
+        setenv("WATCHDOG_PID", "0", 1);
+        CHECK_EQ(sd_watchdog_enabled(0, &u), -ERANGE);
+        unsetenv("WATCHDOG_PID");
+        CHECK_EQ(sd_watchdog_enabled(0, NULL), 1);
+        setenv("WATCHDOG_USEC", "0", 1);
+        CHECK_EQ(sd_watchdog_enabled(0, &u), -EINVAL);
+        setenv("WATCHDOG_USEC", "abc", 1);
+        CHECK_EQ(sd_watchdog_enabled(1, &u), -EINVAL);
+        CHECK(!getenv("WATCHDOG_USEC"));
+}
+
+/* --- sd-journal ---------------------------------------------------------- */
+
+static int last_priority = -1, n_logged;
+static char last_message[1 << 16];
+
+static void capture(int priority, const char *message)
+{
+        last_priority = priority;
+        snprintf(last_message, sizeof(last_message), "%s", message);
+        n_logged++;
+}
+
+static void reset_log(void)
+{
+        last_priority = -1;
+        last_message[0] = '\0';
+        n_logged = 0;
+}
+
+#undef sd_journal_print
+#undef sd_journal_printv
+#undef sd_journal_send
+#undef sd_journal_sendv
+#undef sd_journal_perror
+
+static int call_send_macro(void)
+{
+        /* Through the header's macros, as a program built against it
+         * calls: the location travels as "CODE_FILE=..." strings. */
+        return sd_journal_send_with_location("CODE_FILE=prog.c", "CODE_LINE=7", "main",
+                                             "PRIORITY=4", "MESSAGE=%s", "from the macro", NULL);
+}
+
+static void test_journal(void)
+{
+        struct iovec iov[4];
+
+        sl_syslog_hook = capture;
+
+        reset_log();
+        CHECK_EQ(sd_journal_print(6, "hello %d \n\n", 5), 0);
+        CHECK_EQ(last_priority, LOG_DAEMON | 6);
+        CHECK_STR(last_message, "hello 5");
+
+        /* Leading whitespace stays, an empty message is not sent. */
+        reset_log();
+        CHECK_EQ(sd_journal_print(3, "  indented"), 0);
+        CHECK_STR(last_message, "  indented");
+        reset_log();
+        CHECK_EQ(sd_journal_print(3, " \n"), 0);
+        CHECK_EQ(n_logged, 0);
+
+        CHECK_EQ(sd_journal_print(8, "x"), -EINVAL);
+        CHECK_EQ(sd_journal_print(-1, "x"), -EINVAL);
+        CHECK_EQ(sd_journal_print(1, NULL), -EINVAL);
+
+        /* Too long to send at all. */
+        size_t big = 1024 * 1024;
+        char *m = malloc(big + 1);
+
+        memset(m, 'q', big);
+        m[big] = '\0';
+        CHECK_EQ(sd_journal_print(6, "%s", m), -ENOBUFS);
+
+        /* With a location: prefixed, and cut at LINE_MAX + 7 first. */
+        reset_log();
+        CHECK_EQ(sd_journal_print_with_location(5, "CODE_FILE=f.c", "CODE_LINE=12", "fn", "m %d", 1), 0);
+        CHECK_EQ(last_priority, LOG_DAEMON | 5);
+        CHECK_STR(last_message, "CODE_FILE=f.c:CODE_LINE=12:fn:m 1");
+        reset_log();
+        CHECK_EQ(sd_journal_print_with_location(5, NULL, NULL, NULL, "bare"), 0);
+        CHECK_STR(last_message, "n/a:n/a:n/a:bare");
+        reset_log();
+        CHECK_EQ(sd_journal_print_with_location(5, "F", "L", "fn", "%s", m), 0);
+        CHECK_EQ(strlen(last_message), strlen("F:L:fn:") + 8 + LINE_MAX - 1);
+        CHECK_EQ(sd_journal_print_with_location(9, "F", "L", "fn", "x"), -EINVAL);
+        free(m);
+
+        /* Structured: only MESSAGE and PRIORITY count; CODE_* make it a
+         * located message, with the bare values this time. */
+        reset_log();
+        CHECK_EQ(sd_journal_send("MESSAGE=%s %d-%lld-%.1f-%c-%zu", "x", 7, 8LL, 1.5, 'z', (size_t)9,
+                                 "PRIORITY=%d", 2, "OTHER=%p", (void *)0, NULL), 0);
+        CHECK_EQ(last_priority, LOG_DAEMON | 2);
+        CHECK_STR(last_message, "x 7-8-1.5-z-9");
+        reset_log();
+        CHECK_EQ(sd_journal_send("MESSAGE=m", "CODE_FILE=a.c", "CODE_LINE=3", "CODE_FUNC=f", NULL), 0);
+        CHECK_EQ(last_priority, LOG_DAEMON | LOG_INFO);
+        CHECK_STR(last_message, "a.c:3:f:m");
+        reset_log();
+        CHECK_EQ(sd_journal_send("MESSAGE=m", "PRIORITY=bad", NULL), 0);
+        CHECK_EQ(last_priority, LOG_DAEMON | LOG_NOTICE);
+        reset_log();
+        CHECK_EQ(sd_journal_send("FOO=bar", NULL), 0);
+        CHECK_EQ(n_logged, 0);
+        CHECK_EQ(sd_journal_send("MESSAGE=m", "PRIORITY=9", NULL), -EINVAL);
+
+        iov[0] = (struct iovec){ (void *)"MESSAGE=v", 9 };
+        iov[1] = (struct iovec){ (void *)"novalue", 7 };
+        CHECK_EQ(sd_journal_sendv(iov, 2), -EINVAL);
+        iov[1] = (struct iovec){ (void *)"=x", 2 };
+        CHECK_EQ(sd_journal_sendv(iov, 2), -EINVAL);
+        iov[1] = (struct iovec){ (void *)"K", 1 };
+        CHECK_EQ(sd_journal_sendv(iov, 2), -EINVAL);
+        CHECK_EQ(sd_journal_sendv(NULL, 1), -EINVAL);
+        CHECK_EQ(sd_journal_sendv(iov, 0), -EINVAL);
+        /* Lengths, not terminators: "MESSAGE=vXYZ" with length 9. */
+        reset_log();
+        iov[0] = (struct iovec){ (void *)"MESSAGE=vXYZ", 9 };
+        CHECK_EQ(sd_journal_sendv(iov, 1), 0);
+        CHECK_STR(last_message, "v");
+
+        reset_log();
+        CHECK_EQ(call_send_macro(), 0);
+        CHECK_EQ(last_priority, LOG_DAEMON | 4);
+        CHECK_STR(last_message, "CODE_FILE=prog.c:CODE_LINE=7:main:from the macro");
+        /* With a location, the first MESSAGE= ends the scan: a PRIORITY=
+         * after it is not seen (libelogind's order). */
+        reset_log();
+        CHECK_EQ(sd_journal_send_with_location("F", "L", "f", "MESSAGE=m", "PRIORITY=2", NULL), 0);
+        CHECK_EQ(last_priority, LOG_DAEMON | LOG_INFO);
+
+        errno = ENOENT;
+        reset_log();
+        CHECK_EQ(sd_journal_perror("opening"), 0);
+        CHECK_EQ(last_priority, LOG_DAEMON | LOG_ERR);
+        CHECK_STR(last_message, "opening: No such file or directory");
+        errno = ENOENT;
+        CHECK_EQ(sd_journal_perror(""), 0);
+        CHECK_STR(last_message, "No such file or directory");
+        errno = EACCES;
+        CHECK_EQ(sd_journal_perror_with_location("CODE_FILE=a", NULL, "f", "m"), 0);
+        CHECK_STR(last_message, "CODE_FILE=a:n/a:f:m: Permission denied");
+
+        CHECK_EQ(sd_journal_stream_fd("myapp", 4, 1), -ENOSYS);
+        sl_syslog_hook = NULL;
+}
+
+int main(void)
+{
+        char tmpl[] = "/tmp/sllogin-test-XXXXXX";
+
+        if (!mkdtemp(tmpl)) {
+                perror("mkdtemp");
+                return 2;
+        }
+        snprintf(root, sizeof(root), "%s", tmpl);
+        sl_root = root;
+
+        test_env();
+        test_parsers();
+        login_fixture();
+        test_pid();
+        test_peer();
+        test_uid();
+        test_session();
+        test_seat();
+        test_listings();
+        test_monitor();
+        test_notify();
+        test_listen();
+        test_is();
+        test_booted_watchdog();
+        test_journal();
+
+        rm_tree(root);
+        printf("libslinit-login: %d checks, %d failed\n", checks, failures);
+        return failures ? 1 : 0;
+}

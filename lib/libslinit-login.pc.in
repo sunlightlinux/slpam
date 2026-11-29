@@ -1,0 +1,10 @@
+prefix=@PREFIX@
+libdir=@LIBDIR@
+includedir=@INCLUDEDIR@/slinit-login
+
+Name: libslinit-login
+Description: sd-login, sd-daemon and the sd-journal writer, from slinit-logind's records
+URL: https://github.com/sunlightlinux/slpam
+Version: 0.1.0
+Libs: -L${libdir} -lslinit-login
+Cflags: -I${includedir}

@@ -1,5 +1,21 @@
 # Changes
 
+## Unreleased
+
+### Added
+
+- **`libslinit-login`, a replacement for `libelogind.so.0`.** The 80
+  sd-login, sd-daemon and journal-writer calls libelogind 252 exports,
+  with the same symbol versions, answered from slinit-logind's records
+  under `/run/systemd` and the process's cgroup. A program already linked
+  against libelogind runs on it unchanged through a `libelogind.so.0`
+  link (`make install-elogind-compat`). It gives the same answers as
+  libelogind, error codes and oddities included, as checked answer by
+  answer against Void's libelogind 252.39 (`tests/lib/differential.sh`);
+  it reads `NOTIFY_SOCKET` and the other variables with `secure_getenv`
+  and does not overrun what it is given. Not included: sd-bus and
+  sd-event (docs/LIBSLINIT-LOGIN.md).
+
 ## 1.11.0 — 2026-11-28
 
 A minor release, not a patch: new module arguments, session resource

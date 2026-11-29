@@ -72,6 +72,23 @@ the terminal, the daemon's record of an ssh session (service, remote
 host, not remote from 127.0.0.1), that both sessions end with the
 logout, and that slpam-audit calls those stacks clean.
 
+## libslinit-login
+
+`make test-lib` runs every call of the library against a fixture
+`/run/systemd` and `/proc` written under a temporary root (the test build
+reads its paths there), real sockets for `sd_notify` and a captured
+syslog for the journal calls, then the same under ASan and UBSan.
+`make check-lib` checks the built library's exports against
+`lib/libslinit-login.sym`, its soname, and that it needs only libc.
+
+`tests/lib/differential.sh /path/to/libelogind.so.0` is the one that
+matters for a drop-in: it mounts a fixture tree over `/run/systemd` in a
+private namespace and asks libelogind and this library the same
+questions, then compares the journal and sd-daemon calls by what reaches
+`/dev/log` and `NOTIFY_SOCKET`. Every line must match. `tests/lib/differential -p`
+does the same for every process in `/proc`, for a live system.
+[docs/LIBSLINIT-LOGIN.md](LIBSLINIT-LOGIN.md) has what it found.
+
 ## What none of it shows
 
 A display manager, a console login on a real VT, and the X display path
@@ -83,5 +100,6 @@ hardware or a VM.
 `.github/workflows/tests.yml` runs all of the above on every push and
 pull request, with gcc and clang, the two static analysers (clang's
 `scan-build` and `gcc -fanalyzer`), the manual pages through mandoc,
-the build as a packager does it, the fuzzer, the real-daemon cases, and
-again on musl (Alpine 3.22).
+the build as a packager does it, the fuzzer, the real-daemon cases,
+libslinit-login's tests and its comparison with Void's libelogind 252.39,
+and again on musl (Alpine 3.22).

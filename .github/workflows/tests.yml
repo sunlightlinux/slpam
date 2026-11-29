@@ -74,6 +74,12 @@ jobs:
       - name: Unit tests under ASan and UBSan
         run: make CC=${{ matrix.cc }} test-san
 
+      - name: libslinit-login, its exports
+        run: make check-lib
+
+      - name: libslinit-login, unit tests (plain, then ASan and UBSan)
+        run: make CC=${{ matrix.cc }} test-lib
+
       # v1.10.0 shipped with this broken. xbps-src passes CFLAGS and
       # LDFLAGS on make's command line, a command-line variable discards a
       # plain `+=`, and the module's own flags — -fPIC, -shared, the
@@ -94,6 +100,12 @@ jobs:
           test -x _pkg/usr/bin/slpam-audit
           test -f _pkg/usr/share/man/man8/slpam-audit.8
           test -f _pkg/usr/share/doc/slpam/NOTICE
+          make "${flags[@]}" check-lib
+          test -x _pkg/usr/lib/libslinit-login.so.0
+          test -L _pkg/usr/lib/libslinit-login.so
+          test -f _pkg/usr/include/slinit-login/systemd/sd-login.h
+          grep -q '^Libs: .*-lslinit-login' _pkg/usr/lib/pkgconfig/libslinit-login.pc
+          test ! -e _pkg/usr/lib/libelogind.so.0
 
   static-analysis:
     runs-on: ubuntu-latest
@@ -217,6 +229,39 @@ jobs:
   # layouts read by libpam, the same sshd_config read by `sshd -T`, and the
   # audit must call one unsafe exactly when the real reader makes it so. As root in a throwaway container, since
   # it writes /root/.pam_environment.
+  # libslinit-login against libelogind 252.39, the library it replaces on
+  # Sunlight (Void's package, which Sunlight ships): the same questions on
+  # the same records and every answer compared, then the journal writer
+  # and sd-daemon calls compared by what reaches syslog and NOTIFY_SOCKET
+  # (tests/lib/differential.sh). Pinned by checksum; when Void moves on,
+  # move the pin.
+  libelogind-differential:
+    runs-on: ubuntu-latest
+    env:
+      LIBELOGIND_XBPS: libelogind-252.39_1.x86_64.xbps
+      LIBELOGIND_SHA256: 1604e55819be32df1e9c33551c272a50fc0193f2cb57fe95cd0e754e08a7fcb4
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Fetch libelogind
+        run: |
+          curl -fsSLO "https://repo-default.voidlinux.org/current/$LIBELOGIND_XBPS"
+          echo "$LIBELOGIND_SHA256  $LIBELOGIND_XBPS" | sha256sum -c -
+          mkdir _elogind
+          tar --zstd -xf "$LIBELOGIND_XBPS" -C _elogind
+
+      # The comparison mounts over /run/systemd and /dev/log in a private
+      # mount namespace: in a throwaway privileged container, not on the
+      # runner, whose AppArmor refuses unprivileged user namespaces.
+      - name: Compare with libelogind
+        run: |
+          docker run --rm --privileged -v "$PWD:/src:ro" ubuntu:24.04 sh -c '
+            apt-get update -qq &&
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential \
+              libpam0g-dev libdbus-1-dev pkg-config libcap2 >/dev/null &&
+            cp -a /src /w && cd /w && make -s lib &&
+            tests/lib/differential.sh /w/_elogind/usr/lib/libelogind.so.0'
+
   audit-differential:
     runs-on: ubuntu-latest
     steps:
@@ -275,6 +320,13 @@ jobs:
 
       - name: slpam-audit against its fixtures
         run: make test-audit
+
+      # Not test-lib: musl has no ASan for its sanitizer half.
+      - name: libslinit-login, exports and unit tests
+        run: |
+          make check-lib
+          make tests/lib/test_lib
+          tests/lib/test_lib
 
       - name: End-to-end tests
         run: make e2e

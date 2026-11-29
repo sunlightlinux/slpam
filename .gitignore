@@ -10,3 +10,6 @@ tools/slpam-audit
 tools/slpam-audit-san
 # slpam-audit fixtures: empty stand-ins for installed modules
 !/tests/audit/*/root/usr/lib/security/*.so
+lib/libslinit-login.so.0
+tests/lib/test_lib
+tests/lib/test_lib_san

@@ -50,6 +50,19 @@ MODULE = src/pam_slinit.so
 AUDIT  = tools/slpam-audit
 AUDIT_SRCS = tools/slpam-audit.c tools/pamconf.c tools/sshconf.c src/options.c src/caps.c
 AUDIT_SAN  = tools/slpam-audit-san
+# libslinit-login: sd-login, sd-daemon and the sd-journal writer for
+# programs built against libelogind, answered from slinit-logind's records
+# (docs/LIBSLINIT-LOGIN.md). Its own flags: the module's LDFLAGS carry the
+# module's version script and -z nodelete, neither of which belongs here.
+LIB_SONAME = libslinit-login.so.0
+LIB        = lib/$(LIB_SONAME)
+LIB_SRCS   = lib/util.c lib/login.c lib/daemon.c lib/journal.c
+LIB_HDRS   = lib/internal.h include/systemd/sd-login.h include/systemd/sd-daemon.h \
+             include/systemd/sd-journal.h
+LIBDIR     ?= $(PREFIX)/lib
+INCLUDEDIR ?= $(PREFIX)/include
+PKGCONFIGDIR ?= $(LIBDIR)/pkgconfig
+
 # pam_slinit.c is the order of things; each other file is one concern.
 # docs/ARCHITECTURE.md says which and why the line falls where it does.
 SRCS   = src/pam_slinit.c src/pamutil.c src/options.c src/login1.c src/display.c \
@@ -57,7 +70,7 @@ SRCS   = src/pam_slinit.c src/pamutil.c src/options.c src/login1.c src/display.c
 HDRS   = src/pamutil.h src/options.h src/login1.h src/display.h src/environment.h \
          src/marker.h src/caps.h src/resources.h src/context.h src/osc.h src/area.h
 
-all: $(MODULE) $(AUDIT)
+all: $(MODULE) $(AUDIT) $(LIB)
 
 # The Makefile too: a changed link flag must not leave the old object in place.
 $(MODULE): $(SRCS) $(HDRS) src/pam_slinit.sym Makefile
@@ -75,6 +88,60 @@ $(AUDIT): $(AUDIT_SRCS) src/options.h src/caps.h tools/pamconf.h tools/sshconf.h
 		-pie -Wl,-z,relro,-z,now
 
 audit: $(AUDIT)
+
+# -z defs as for the module; the version script names every symbol and
+# the node libelogind 252 gives it, so a binary linked against libelogind
+# resolves here unchanged.
+$(LIB): $(LIB_SRCS) $(LIB_HDRS) lib/libslinit-login.sym Makefile
+	$(CC) $(filter-out -fvisibility=hidden,$(CFLAGS)) -fPIC -fvisibility=hidden -Iinclude \
+		$(LIB_SRCS) -o $@ -shared -Wl,-soname,$(LIB_SONAME) \
+		-Wl,--version-script=lib/libslinit-login.sym -Wl,-z,defs,-z,relro,-z,now
+
+lib: $(LIB)
+
+# The library's sources built straight into a test program, with sl_root a
+# variable so the tests can give it a fixture tree.
+TEST_LIB     = tests/lib/test_lib
+TEST_LIB_SAN = tests/lib/test_lib_san
+
+$(TEST_LIB): tests/lib/test_lib.c $(LIB_SRCS) $(LIB_HDRS)
+	$(CC) -O0 -g -Wall -Wextra -Wno-format-truncation -DSLLOGIN_TESTING -Iinclude -Ilib \
+		tests/lib/test_lib.c $(LIB_SRCS) -o $@ -pthread
+
+$(TEST_LIB_SAN): tests/lib/test_lib.c $(LIB_SRCS) $(LIB_HDRS)
+	$(CC) -O1 -g -Wall -Wextra -Wno-format-truncation -DSLLOGIN_TESTING -Iinclude -Ilib \
+		-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
+		tests/lib/test_lib.c $(LIB_SRCS) -o $@ -pthread
+
+test-lib: $(TEST_LIB) $(TEST_LIB_SAN)
+	./$(TEST_LIB)
+	./$(TEST_LIB_SAN)
+
+# What the built library must be: exactly the symbols, each at the node,
+# the version script lists; nothing else global; its soname; libc and
+# nothing else.
+check-lib: $(LIB)
+	@want=$$(mktemp) got=$$(mktemp); \
+	awk '/^LIBSYSTEMD_[0-9]+ \{/{v=$$1} /^ +sd_[a-z0-9_]+;/{sub(/;/,"",$$1); print $$1"@"v}' \
+		lib/libslinit-login.sym | sort > $$want; \
+	readelf -W --dyn-syms $(LIB) | awk '$$7!="UND" && $$8 ~ /^sd_/ {sub(/@@/,"@",$$8); print $$8}' \
+		| sort > $$got; \
+	if ! cmp -s $$want $$got; then \
+		echo "exported symbols differ from lib/libslinit-login.sym:" >&2; \
+		diff $$want $$got >&2; rm -f $$want $$got; exit 1; \
+	fi; \
+	echo "exports exactly the $$(wc -l < $$want) symbols of lib/libslinit-login.sym"; \
+	rm -f $$want $$got
+	@other=$$(readelf -W --dyn-syms $(LIB) | awk '$$7!="UND" && $$5=="GLOBAL" && $$8 !~ /^sd_/ && $$8 !~ /^LIBSYSTEMD_/ {print $$8}'); \
+	if [ -n "$$other" ]; then echo "exports more than sd_*: $$other" >&2; exit 1; fi
+	@so=$$(readelf -d $(LIB) | sed -n 's/.*(SONAME).*\[\(.*\)\]/\1/p'); \
+	if [ "$$so" != "$(LIB_SONAME)" ]; then echo "soname is '$$so'" >&2; exit 1; fi; \
+	echo "soname: $$so"
+	@got=$$(readelf -d $(LIB) | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' \
+		| sed -e 's/\.so.*//' -e 's/^libc\.musl-.*/libc/' | sort | tr '\n' ' '); \
+	if [ "$$got" != "libc " ]; then echo "needs '$$got', want 'libc '" >&2; exit 1; fi; \
+	echo "needs exactly: $$got"
+
 
 # Fixture trees under tests/audit, each with the findings it must produce.
 test-audit: $(AUDIT)
@@ -173,12 +240,26 @@ check: $(MODULE)
 	fi; \
 	echo "needs exactly: $$got"
 
-install: $(MODULE) $(AUDIT)
+install: $(MODULE) $(AUDIT) $(LIB)
 	install -Dm755 $(MODULE) $(DESTDIR)$(SECURITYDIR)/pam_slinit.so
 	install -Dm755 $(AUDIT) $(DESTDIR)$(BINDIR)/slpam-audit
 	install -d $(DESTDIR)$(MAN8DIR)
 	install -m644 $(MAN8) $(DESTDIR)$(MAN8DIR)/
 	install -Dm644 NOTICE $(DESTDIR)$(DOCDIR)/NOTICE
+	install -Dm755 $(LIB) $(DESTDIR)$(LIBDIR)/$(LIB_SONAME)
+	ln -sf $(LIB_SONAME) $(DESTDIR)$(LIBDIR)/libslinit-login.so
+	install -d $(DESTDIR)$(INCLUDEDIR)/slinit-login/systemd
+	install -m644 include/systemd/sd-login.h include/systemd/sd-daemon.h \
+		include/systemd/sd-journal.h $(DESTDIR)$(INCLUDEDIR)/slinit-login/systemd/
+	install -d $(DESTDIR)$(PKGCONFIGDIR)
+	sed -e 's|@PREFIX@|$(PREFIX)|' -e 's|@LIBDIR@|$(LIBDIR)|' -e 's|@INCLUDEDIR@|$(INCLUDEDIR)|' \
+		lib/libslinit-login.pc.in > $(DESTDIR)$(PKGCONFIGDIR)/libslinit-login.pc
+
+# Programs linked against libelogind find this library under its name.
+# Not part of `install`: the link replaces a file libelogind's package owns.
+install-elogind-compat:
+	install -d $(DESTDIR)$(LIBDIR)
+	ln -sf $(LIB_SONAME) $(DESTDIR)$(LIBDIR)/libelogind.so.0
 
 # The manual pages, as mandoc reads them: a warning is an error, so that a
 # page does not slowly drift into what only groff can make sense of.
@@ -187,7 +268,8 @@ lint-man:
 
 clean:
 	rm -f $(MODULE) $(AUDIT) $(AUDIT_SAN) $(TEST) $(TEST_SAN) $(FUZZ)
+	rm -f $(LIB) $(TEST_LIB) $(TEST_LIB_SAN)
 	rm -rf tests/fuzz/corpus
 	rm -rf tests/e2e/_build
 
-.PHONY: all audit check fuzz integration test test-san test-audit e2e install lint-man clean
+.PHONY: all audit check check-lib lib test-lib install-elogind-compat fuzz integration test test-san test-audit e2e install lint-man clean
