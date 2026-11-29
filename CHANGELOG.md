@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 1.12.0 — 2026-11-29
+
+A minor release, not a patch: a new library, `libslinit-login`, which
+answers the sd-login calls programs make through libelogind from
+slinit-logind's records. Nothing the module or `slpam-audit` does
+changes. On a Sunlight VM, polkitd ran on the library in place of
+libelogind and took the same 56 decisions, and the library gave the same
+answers as libelogind about every live session and process. Against
+slinit-logind, 4.4.1 or later is recommended: earlier versions write
+their records in place, and an `sd_login_monitor` (the library's or
+libelogind's) is not told when a session begins.
+
 ### Added
 
 - **`libslinit-login`, a replacement for `libelogind.so.0`.** The 80

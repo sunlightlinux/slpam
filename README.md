@@ -11,7 +11,7 @@ make through libelogind, from slinit-logind's records, so that
 
 | Project | Details |
 |---|---|
-| **Latest release** | v1.11.0 (2026-11-28) — see [CHANGELOG.md](CHANGELOG.md) |
+| **Latest release** | v1.12.0 (2026-11-29) — see [CHANGELOG.md](CHANGELOG.md) |
 | **Works with** | slinit-logind 3.16+ (`CreateSessionWithPIDFD`; older versions get `CreateSession` and the pid). For the session's cgroup to be removed at logout: 4.0.6+ on the 4.0 line, and on the 4.1 line the first release after 4.1.0 — 4.1.0 itself leaves an empty cgroup per logout. elogind works too (its session FIFO is kept until logout) |
 | **Requires** | `libpam` and `libdbus-1` (`pam-devel`, `dbus-devel` to build); the built module needs exactly libc, libdbus-1 and libpam |
 | **License** | [Apache 2.0](LICENSE), except the functions `slpam-audit` ported from Linux-PAM (`tools/pamconf.c`) and OpenSSH (`tools/sshconf.c`), under their own licences ([NOTICE](NOTICE)) |
@@ -102,8 +102,10 @@ slpkgs' `next` at [b7a77e0](https://github.com/sunlightlinux/slpkgs/commit/b7a77
 (2026-11-29) gdm, lightdm and xdm name it too, the desktop metapackages
 depend on `slpam` instead of `elogind`, and the elogind package is no
 longer needed; a demo VM ran SDDM, GDM and LightDM sessions without it.
-`libelogind` is still installed: `libslinit-login` is what replaces it,
-and is not packaged yet. `slpam-audit` on a demo VM (November 2026)
+`libelogind` is still installed: `libslinit-login`, packaged from 1.12.0
+(`libslinit-login` and `libslinit-login-devel` in slpkgs), is what is to
+replace it, and is installed beside it for now; programs that also use
+sd-bus have to be rebuilt against basu first. `slpam-audit` on a demo VM (November 2026)
 found no error or warning; no test suite covers a display manager or a
 console login on a real VT.
 [TODO.md](TODO.md) lists what remains;
