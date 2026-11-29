@@ -22,6 +22,7 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -283,6 +284,14 @@ static void journal_and_daemon(const char *dir)
         /* Our own /dev/log, so that what the library logs can be read. */
         snprintf(path, sizeof(path), "%s/log", dir);
         log_fd = bind_dgram(path);
+        /* A container may have no /dev/log at all: then there is
+         * nothing to hide, and an empty file to mount over will do. */
+        if (access("/dev/log", F_OK) < 0 && errno == ENOENT) {
+                int fd = open("/dev/log", O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+
+                if (fd >= 0)
+                        close(fd);
+        }
         if (!realpath("/dev/log", devlog) || mount(path, devlog, NULL, MS_BIND, NULL) < 0) {
                 perror("bind /dev/log");
                 exit(2);
