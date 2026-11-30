@@ -24,6 +24,7 @@ import pty
 import re
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -280,6 +281,39 @@ class UserRecord(Case):
         m = re.search(rb"EMAIL=(\S*) VAR=(\S*) LANG=(\S*) UMASK=(\S*)", r.stdout)
         self.assertIsNotNone(m, r.stdout)
         self.assertEqual(m.groups(), (b"t@example.org", b"yes", b"C.UTF-8", b"0027"))
+
+
+class Varlink(Case):
+    """Registration over io.systemd.Login, which needs no dbus-daemon."""
+
+    def setUp(self):
+        if not os.path.exists("/run/systemd/io.systemd.Login"):
+            self.skipTest("this slinit-logind serves no Varlink (before 4.10.0)")
+        # dbus-daemon stopped: a login that needed it would wait for the
+        # module's bus deadline and register nothing.
+        os.kill(SYSTEM.bus_daemon.pid, signal.SIGSTOP)
+        self.addCleanup(os.kill, SYSTEM.bus_daemon.pid, signal.SIGCONT)
+
+    def test_a_console_login_registers_with_dbus_stopped(self):
+        started = time.monotonic()
+        out = Login.run_login(self, b"echo SID=$XDG_SESSION_ID; exit\n")
+        found = re.findall(rb"SID=(c\d+)", out)
+        self.assertTrue(found, "no session while dbus-daemon was stopped:\n%r" % out[-600:])
+        self.assertLess(time.monotonic() - started, 8, "the login waited on the stopped bus")
+
+    def test_an_ssh_login_registers_with_dbus_stopped(self):
+        # ssh as the user without su: su's own stack, Ubuntu's
+        # common-session, runs pam_systemd.so, which on Ubuntu 24.04's
+        # systemd 255 reaches logind over D-Bus only (Varlink came in v256)
+        # and so waits on the stopped bus. Not the stack under test.
+        home = os.path.expanduser("~" + USER)
+        r = subprocess.run(
+            ["setpriv", "--reuid=" + USER, "--regid=" + USER, "--init-groups", "env", "HOME=" + home,
+             "ssh", "-p", str(SSHD_PORT), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+             "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", "127.0.0.1", "echo SID=$XDG_SESSION_ID"],
+            capture_output=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr.decode(errors="replace"))
+        self.assertRegex(r.stdout, rb"SID=c\d+")
 
 
 class Audit(Case):
