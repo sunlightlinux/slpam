@@ -22,6 +22,10 @@
   session root's and active to sd-login, polkit included. The stack has
   to let the user set the variable (DESIGN.md, "The environment is
   input"); slinit-logind is fixed too.
+- **`sd_notify_barrier()`** waited for ever when the timeout was just
+  over `INT_MAX` milliseconds (the rounding overflowed `poll`'s `int`),
+  and restarted the full timeout after a signal; it now waits for what
+  is left of it.
 
 ### Added
 

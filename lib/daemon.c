@@ -594,11 +594,28 @@ SL_PUBLIC int sd_notify_barrier(int unset_environment, uint64_t timeout)
         }
         p.fd = pipefd[0];
         p.events = 0;
-        for (;;) {
-                int ms = timeout == UINT64_MAX ? -1 :
-                         timeout / 1000 > INT_MAX ? INT_MAX : (int)((timeout + 999) / 1000);
-                int n = poll(&p, 1, ms);
+        /* A deadline, so an interrupted poll waits only for what is left. */
+        struct timespec now;
+        uint64_t deadline = UINT64_MAX;
 
+        if (timeout != UINT64_MAX && clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
+                uint64_t t = (uint64_t) now.tv_sec * 1000000 + (uint64_t) now.tv_nsec / 1000;
+
+                deadline = timeout > UINT64_MAX - 1 - t ? UINT64_MAX - 1 : t + timeout;
+        }
+        for (;;) {
+                uint64_t left = timeout;
+                int ms, n;
+
+                if (deadline != UINT64_MAX && clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
+                        uint64_t t = (uint64_t) now.tv_sec * 1000000 + (uint64_t) now.tv_nsec / 1000;
+
+                        left = deadline > t ? deadline - t : 0;
+                }
+                /* Rounded up to whole milliseconds; capped where poll's int ends. */
+                ms = left == UINT64_MAX ? -1 :
+                     left / 1000 >= (uint64_t) INT_MAX ? INT_MAX : (int) ((left + 999) / 1000);
+                n = poll(&p, 1, ms);
                 if (n < 0 && errno == EINTR)
                         continue;
                 r = n < 0 ? -errno : n == 0 ? -ETIMEDOUT : (p.revents & POLLHUP) ? 1 : -EIO;
