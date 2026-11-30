@@ -1,0 +1,111 @@
+# Per-user settings with systemd user records
+
+`pam_slinit.so` reads the same JSON user records `pam_systemd` reads,
+and applies the same fields at login. On Sunlight there is no userdbd
+and no homed: a record is a file you write. This page is the practical
+side; `man pam_slinit`, "USER RECORDS", is the reference, and
+[DESIGN.md](DESIGN.md) says where the module differs from `pam_systemd`
+and why.
+
+## Where the file goes
+
+`/etc/userdb/<user>.user`, one file per user, owned by root and
+writable by nobody else:
+
+```sh
+install -d -m 0755 /etc/userdb
+install -m 0644 /dev/stdin /etc/userdb/alice.user <<'EOF'
+{
+        "userName": "alice",
+        "uid": 1000,
+        "umask": 23,
+        "environment": [ "EDITOR=vi" ],
+        "emailAddress": "alice@example.org",
+        "timeZone": "Europe/Bucharest",
+        "preferredLanguage": "ro_RO.UTF-8",
+        "additionalLanguages": [ "en_US.UTF-8" ],
+        "niceLevel": 5,
+        "resourceLimits": {
+                "RLIMIT_NOFILE": { "cur": 4096, "max": 8192 },
+                "RLIMIT_CORE": { "cur": 0, "max": null }
+        }
+}
+EOF
+```
+
+The module also looks in `/run/userdb`, `/run/host/userdb`,
+`/usr/local/lib/userdb` and `/usr/lib/userdb`, in that order; the first
+file found for the user is the one used, so a package can ship a record
+in `/usr/lib/userdb` and the administrator override it in `/etc/userdb`.
+
+`userName` must be the user's name. `uid` is optional; if it is given and
+is not the uid in `/etc/passwd`, the record is not used.
+
+## What it sets, at each login
+
+| Field | Effect |
+|---|---|
+| `umask` | The login's umask (a number: `23` is `027`). |
+| `environment` | `NAME=value` strings, exported into the session. |
+| `emailAddress` | `EMAIL`. |
+| `timeZone` | `TZ=:<zone>`, if `/usr/share/zoneinfo/<zone>` is installed. |
+| `preferredLanguage`, `additionalLanguages` | `LANG`, and `LANGUAGE` when there are more, if the first is an installed locale. |
+| `niceLevel` | The nice level, -20 to 19. |
+| `resourceLimits` | `RLIMIT_*` limits, each `{"cur": n, "max": n}`, `null` for infinity. |
+| `capabilityBoundingSet`, `capabilityAmbientSet` | Capability names, in place of the module's `default-capability-*` arguments. |
+| `disposition` | `regular`, `system`, `intrinsic`, ...: with the uid, decides the session class picked (`user-light` for a system user's text session, and so on). |
+| `defaultArea` | The area to log into when the login names none (`~/Areas/<area>`). |
+
+`login`, `sshd` and the display managers keep what the module sets for the
+shell they start; slpam's integration suite checks it through `login -f`
+and `ssh`.
+
+Fields slpam does not read are ignored, so a record written for systemd
+works unchanged. Session resource limits (`memoryMax` and the like on the
+user's slice) are systemd-logind's, not the PAM module's; slinit-logind
+does not read records.
+
+## One machine differently
+
+A `perMachine` array holds sections that apply only where they match:
+
+```json
+"perMachine": [
+        { "matchHostname": "build-box", "niceLevel": 10 },
+        { "matchMachineId": "0123456789abcdef0123456789abcdef", "timeZone": "UTC" }
+]
+```
+
+`matchHostname` and `matchMachineId` (a string or an array), and
+`matchNotHostname` and `matchNotMachineId`: a section applies when any
+of its conditions holds, and its fields replace the top level's. A field
+set to `null` there clears it.
+
+## Check it before anyone logs in
+
+```sh
+slpam-audit
+```
+
+reports a record the module would not use (an error: not root's,
+writable by others, not JSON, another user's, a uid that is not
+passwd's), each field it would leave out (a warning), and a time zone
+that is not installed. On an installer's target, `slpam-audit --root
+/mnt` reads that system's `/etc/machine-id` and hostname for the
+`perMachine` sections.
+
+## See what was applied
+
+Add `debug` to the module's line in `/etc/pam.d` and log in once:
+
+```
+user record /etc/userdb/alice.user applies
+umask 0027 from the user record
+EDITOR=vi from the user record
+EMAIL=alice@example.org from the user record
+TZ=:Europe/Bucharest from the user record
+```
+
+A record or a field that cannot be used is logged at `warning` without
+`debug`; the login goes on without it. [TROUBLESHOOTING.md](TROUBLESHOOTING.md)
+lists the messages.

@@ -126,6 +126,7 @@ covers the distribution side.
 | `man pam_slinit` ([man/pam_slinit.8](man/pam_slinit.8)) | The administrator's reference: every argument, variable, return value, example stacks |
 | `man slpam-audit` ([man/slpam-audit.8](man/slpam-audit.8)) | What the audit checks, and why each finding matters |
 | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Every message the module logs, what it means and what to do |
+| [docs/USER-RECORDS.md](docs/USER-RECORDS.md) | Per-user settings (umask, environment, language, time zone, limits) with systemd JSON user records in `/etc/userdb` |
 | [docs/DESIGN.md](docs/DESIGN.md) | The decisions and their evidence (C, libdbus-1, the session lifetime), what the module sends, what it does not trust, where it differs from `pam_systemd` |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | The source files, what each owns, and where a change goes |
 | [docs/TESTING.md](docs/TESTING.md) | What each test suite runs, against what, and what none of them shows |
