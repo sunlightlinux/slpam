@@ -81,6 +81,23 @@ module is. The plan is in sldocs:
   socket the module connected. Closing it means connecting without
   libdbus (`dbus_connection_open` has no fd variant).
 
+## 8. After the night of 2026-12-01 (branch `dev/features-20261201`)
+
+- **Per-user limits from user records.** systemd-logind puts a record's
+  `memoryMax`, `tasksMax`, `cpuWeight` and `ioWeight` on the user's
+  slice. slinit-logind's sessions are not under the user's slice (the
+  flat `c<N>` layout, for libelogind's parser), so neither the module
+  nor the daemon applies them. elogind made its session cgroup prefix
+  configurable in October 2026 (`session_cgroup_prefix`, elogind
+  4192ee496); nesting slinit-logind's sessions under
+  `user.slice/user-<uid>.slice` would allow it once every client reads
+  sessions through libslinit-login or a prefix-aware libelogind. A
+  layout decision, not taken.
+- **A user record's `homeDirectory`** is not used: the home is still the
+  passwd entry's (areas included), where pam_systemd takes the record's.
+- **The display manager itself** (its stacks, its VT switch) is still not
+  run by any test; the daemon's half of the hand-off is.
+
 ## Testing notes
 
 - `make check` asserts the module exports exactly two symbols. It exists
