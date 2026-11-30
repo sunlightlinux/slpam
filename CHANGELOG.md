@@ -4,6 +4,10 @@
 
 ### Added
 
+- **`debug` says where each `XDG_*` value came from** (the PAM
+  environment, the process's, or a module argument), as `pam_systemd`
+  does since v263: the first question when a session comes out a greeter
+  or on the wrong seat.
 - **`slpam-audit --migrate`** prints, as a unified diff for `patch -p1`,
   the change that moves every session stack from `pam_elogind.so` or
   `pam_systemd.so` to `pam_slinit.so`, so a migration no longer means

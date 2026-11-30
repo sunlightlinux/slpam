@@ -55,12 +55,17 @@ static inline bool slpam_empty(const char *s)
 }
 
 /*
- * The PAM environment first, then the process's own, then fallback. Empty
- * counts as unset. A service started with XDG_SESSION_CLASS=greeter in its
- * environment gets a greeter session without its PAM stack being
- * rewritten; secure_getenv because the module runs inside su and sudo.
+ * The PAM environment first, then the process's own, then fallback (a
+ * module argument, at every caller). Empty counts as unset. A service
+ * started with XDG_SESSION_CLASS=greeter in its environment gets a
+ * greeter session without its PAM stack being rewritten; secure_getenv
+ * because the module runs inside su and sudo.
+ *
+ * With debug, says which of the three the value came from, as
+ * pam_systemd does since v263: "why is this session a greeter" is the
+ * question it answers.
  */
-const char *slpam_env(pam_handle_t *handle, const char *key, const char *fallback);
+const char *slpam_env(pam_handle_t *handle, bool debug, const char *key, const char *fallback);
 
 /* A string PAM item, or NULL. */
 const char *slpam_item(pam_handle_t *handle, int type);

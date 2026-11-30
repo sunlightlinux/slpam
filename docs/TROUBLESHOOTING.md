@@ -76,10 +76,21 @@ terminal's session-end marker. The main ones tell the story of one login
 in order:
 
 ```
+XDG_SESSION_TYPE='wayland' from the PAM environment
+XDG_SEAT='seat0' from the process environment
+XDG_SESSION_CLASS unset, 'user' from the module's arguments
 CreateSession uid=1000 service=login type=tty class=user desktop= seat= vtnr=0 tty=tty2 …
 session c3 path=/org/freedesktop/login1/session/c3 runtime=/run/user/1000 seat=seat0 vtnr=2 existing=no
 released session c3
 ```
+
+The first lines say where each `XDG_*` value came from: the PAM
+environment (a display manager, or another module, put it there), the
+process's own environment (the service was started with it), or the
+module's arguments in `/etc/pam.d`. A session that came out a `greeter`
+or on the wrong seat is answered there: a variable the module did not
+expect to find usually came from the PAM environment, and
+`slpam-audit` says which module in the stack can put it there.
 
 `existing=yes` means the daemon handed back a session somebody else
 created; the module will not release it at logout. `seat=` empty means

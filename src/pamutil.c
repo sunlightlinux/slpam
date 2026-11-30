@@ -14,15 +14,23 @@
 
 #include "pamutil.h"
 
-const char *slpam_env(pam_handle_t *handle, const char *key, const char *fallback)
+const char *slpam_env(pam_handle_t *handle, bool debug, const char *key, const char *fallback)
 {
         const char *v = pam_getenv(handle, key);
 
-        if (!slpam_empty(v))
+        if (!slpam_empty(v)) {
+                if (debug)
+                        pam_syslog(handle, LOG_DEBUG, "%s='%s' from the PAM environment", key, v);
                 return v;
+        }
         v = secure_getenv(key);
-        if (!slpam_empty(v))
+        if (!slpam_empty(v)) {
+                if (debug)
+                        pam_syslog(handle, LOG_DEBUG, "%s='%s' from the process environment", key, v);
                 return v;
+        }
+        if (debug && fallback != NULL)
+                pam_syslog(handle, LOG_DEBUG, "%s unset, '%s' from the module's arguments", key, fallback);
         return fallback;
 }
 

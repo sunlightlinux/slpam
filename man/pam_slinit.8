@@ -149,7 +149,10 @@ Out of memory.
 .Bl -tag -width Ds
 .It Cm debug , Cm debug= Ns Ar bool
 Log what is sent and received at
-.Dv LOG_DEBUG .
+.Dv LOG_DEBUG ,
+and where each variable under
+.Sx ENVIRONMENT
+was read from: the PAM environment, the process's own, or an argument.
 .Ar bool
 is one of
 .Ql 1 ,

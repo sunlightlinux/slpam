@@ -347,7 +347,7 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
 {
         struct slpam_options o = { 0 };
         struct slpam_context c = { 0 };
-        const char *user = NULL, *inhibit, *inhibit_why, *extra;
+        const char *user = NULL, *inhibit, *inhibit_why, *extra, *area_name;
         const struct passwd *pw;
         char *area = NULL, *runtime = NULL, *session_id = NULL;
         bool on_tty, environment_set = false;
@@ -389,18 +389,18 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
         c.display = slpam_utf8(handle, "the display", slpam_item(handle, PAM_XDISPLAY));
         c.remote_user = slpam_item(handle, PAM_RUSER);
         c.remote_host = slpam_item(handle, PAM_RHOST);
-        c.seat = slpam_utf8(handle, "XDG_SEAT", slpam_env(handle, "XDG_SEAT", NULL));
-        c.vtnr = slpam_parse_vtnr(slpam_env(handle, "XDG_VTNR", NULL));
-        c.type = slpam_utf8(handle, "the session type", slpam_env(handle, "XDG_SESSION_TYPE", o.type));
+        c.seat = slpam_utf8(handle, "XDG_SEAT", slpam_env(handle, o.debug, "XDG_SEAT", NULL));
+        c.vtnr = slpam_parse_vtnr(slpam_env(handle, o.debug, "XDG_VTNR", NULL));
+        c.type = slpam_utf8(handle, "the session type", slpam_env(handle, o.debug, "XDG_SESSION_TYPE", o.type));
         c.session_class = slpam_utf8(handle, "the session class",
-                                     slpam_env(handle, "XDG_SESSION_CLASS", o.session_class));
+                                     slpam_env(handle, o.debug, "XDG_SESSION_CLASS", o.session_class));
         c.desktop = slpam_utf8(handle, "the session desktop",
-                               slpam_env(handle, "XDG_SESSION_DESKTOP", o.desktop));
-        inhibit = slpam_utf8(handle, "the inhibit list", slpam_env(handle, "XDG_SESSION_INHIBIT", o.inhibit));
+                               slpam_env(handle, o.debug, "XDG_SESSION_DESKTOP", o.desktop));
+        inhibit = slpam_utf8(handle, "the inhibit list", slpam_env(handle, o.debug, "XDG_SESSION_INHIBIT", o.inhibit));
         inhibit_why = slpam_utf8(handle, "the inhibit reason",
-                                 slpam_env(handle, "XDG_SESSION_INHIBIT_WHY", o.inhibit_why));
+                                 slpam_env(handle, o.debug, "XDG_SESSION_INHIBIT_WHY", o.inhibit_why));
         {
-                const char *v = slpam_env(handle, "XDG_SESSION_INCOMPLETE", NULL);
+                const char *v = slpam_env(handle, o.debug, "XDG_SESSION_INCOMPLETE", NULL);
                 int b = v != NULL ? slpam_parse_bool(v) : 0;
 
                 if (b < 0)
@@ -435,8 +435,9 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
          * below rewrite under them.
          */
         on_tty = strcmp(c.type, "tty") == 0;
-        if (slpam_env(handle, "XDG_AREA", o.area) != NULL) {
-                area = strdup(slpam_env(handle, "XDG_AREA", o.area));
+        area_name = slpam_env(handle, o.debug, "XDG_AREA", o.area);
+        if (area_name != NULL) {
+                area = strdup(area_name);
                 if (area == NULL)
                         return PAM_BUF_ERR;
                 if (!slpam_area_name_ok(area)) {
@@ -458,7 +459,7 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
          * Varlink interface takes the list itself; the variable is what
          * reaches a compositor either way.
          */
-        extra = slpam_env(handle, "XDG_SESSION_EXTRA_DEVICE_ACCESS", NULL);
+        extra = slpam_env(handle, o.debug, "XDG_SESSION_EXTRA_DEVICE_ACCESS", NULL);
         if (extra != NULL && pam_getenv(handle, "XDG_SESSION_EXTRA_DEVICE_ACCESS") == NULL)
                 r = slpam_put(handle, "XDG_SESSION_EXTRA_DEVICE_ACCESS", extra);
         if (r == PAM_SUCCESS)
