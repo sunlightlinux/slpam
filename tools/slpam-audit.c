@@ -777,7 +777,7 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
 /* The variables whose value decides what a session is and may do. */
 static const char *const guarded[] = {
         "XDG_SESSION_CLASS", "XDG_SESSION_TYPE", "XDG_SESSION_DESKTOP", "XDG_SEAT", "XDG_VTNR",
-        "XDG_AREA", "XDG_SESSION_INHIBIT", "XDG_SESSION_INHIBIT_WHY",
+        "XDG_AREA", "XDG_SESSION_INHIBIT", "XDG_SESSION_INHIBIT_WHY", "XDG_SESSION_EXTRA_DEVICE_ACCESS",
 };
 
 static void sshd_file(const char *path, int depth);

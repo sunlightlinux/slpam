@@ -4,3 +4,5 @@ AcceptEnv COLORTERM NO_COLOR
 Include sshd_config.d/*.conf
 Match User build
     AcceptEnv "XDG_SEAT"
+Match Address 10.0.0.0/8
+    AcceptEnv XDG_SESSION_EXTRA_DEVICE_ACCESS

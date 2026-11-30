@@ -79,6 +79,10 @@
 
 ### Changed
 
+- **`slpam-audit` reports `AcceptEnv` or `PermitUserEnvironment`
+  reaching `XDG_SESSION_EXTRA_DEVICE_ACCESS`**, which the module now
+  reads and sends: an ssh client could otherwise name the udev
+  `xaccess-` device groups its session asks for.
 - **The session class is picked as `pam_systemd` picks it** when none
   was asked for: `user-early` for root, `user-light` for a system user's
   session that is not graphical and for a regular user's in an area,
