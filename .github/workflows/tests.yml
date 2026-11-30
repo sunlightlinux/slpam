@@ -179,12 +179,12 @@ jobs:
   # baseline. The container's processes leave its root cgroup first, as
   # under systemd: the kernel will not enable memory or io in a namespace
   # root that holds processes, and slinit-logind after 4.8.0 writes the
-  # session's limits there (docs/TESTING.md). With the tag past 4.8.0, set
-  # SLPAM_E2E_LIMITS=1 so the limit cases run.
+  # session's limits there (docs/TESTING.md), which the limit cases
+  # (SLPAM_E2E_LIMITS=1) check from v4.9.0 on.
   real-daemon:
     runs-on: ubuntu-latest
     env:
-      SLINIT_TAG: v4.8.0
+      SLINIT_TAG: v4.9.0
     steps:
       - uses: actions/checkout@v7
 
@@ -209,7 +209,7 @@ jobs:
                 echo $p > /sys/fs/cgroup/init/cgroup.procs 2>/dev/null || true
               done &&
               cp -a /src /w && cd /w &&
-              SLPAM_E2E_LOGIND=/usr/local/bin/slinit-logind make e2e'
+              SLPAM_E2E_LIMITS=1 SLPAM_E2E_LOGIND=/usr/local/bin/slinit-logind make e2e'
 
       # login(1) and sshd themselves, with the module in /etc/pam.d/login
       # and /etc/pam.d/sshd, against the same daemon.

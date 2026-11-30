@@ -67,13 +67,10 @@ module is. The plan is in sldocs:
 
 ## 7. After the 2026-11-30 work (1.13.0)
 
-- **Releases.** slpam 1.13.0 is cut (2026-11-30). slinit-logind's limits
-  and CreateSession checks are on slinit `main` after 4.8.0, for the
-  next slinit release.
-- **CI pin.** Once a slinit release carries those changes, move
-  `SLINIT_TAG` in `.github/workflows/tests.yml` to it and set
-  `SLPAM_E2E_LIMITS=1` in the real-daemon job; the job already leaves
-  the container's root cgroup, which the limit cases need.
+- **Releases.** slpam 1.13.0 and slinit 4.9.0, which carries the
+  limits and CreateSession checks, are cut (2026-11-30).
+- **CI pin.** Done: CI builds slinit-logind v4.9.0 and runs the limit
+  cases (`SLPAM_E2E_LIMITS=1`).
 - **pamapp does not record the conversation.** No e2e case can check a
   message the user is shown (the area fallback's, for one).
 - **`pam_systemd_loadkey`** (a key from the kernel keyring as
