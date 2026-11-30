@@ -141,10 +141,18 @@ int slpam_setup_environment(pam_handle_t *handle, int flags, const struct slpam_
 
                         pam_syslog(handle, LOG_WARNING, "area '%s' under %s %s (%s), using the home directory",
                                    area, home, why, strerror(-e));
-                        /* PAM_SILENT: the application asked for no messages. */
+                        /*
+                         * PAM_SILENT: the application asked for no messages.
+                         * One message whatever the reason: root opened the
+                         * path through the user's own symlinks, and "not
+                         * owned" against "not accessible" would tell the
+                         * user, one login at a time, whether a path they
+                         * cannot read exists as a directory. pam_systemd
+                         * tells them; the log above keeps the reason.
+                         */
                         if (!(flags & PAM_SILENT))
-                                pam_info(handle, "Area '%s' %s, reverting to regular home directory.",
-                                         area, why);
+                                pam_info(handle, "Area '%s' cannot be used, reverting to regular home "
+                                         "directory.", area);
                         area = NULL;
                 } else {
                         if (o->debug)

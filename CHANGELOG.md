@@ -22,6 +22,12 @@
   session root's and active to sd-login, polkit included. The stack has
   to let the user set the variable (DESIGN.md, "The environment is
   input"); slinit-logind is fixed too.
+- **The message a user gets for an area that cannot be used no longer
+  says why.** It said "is not owned by the user" for a directory and "is
+  not accessible" for anything else, after root had opened the path
+  through the user's own symlinks: one bit a login on whether a path the
+  user cannot read exists as a directory. `pam_systemd` sends the same
+  two messages. The log keeps the reason.
 - **`sd_notify_barrier()`** waited for ever when the timeout was just
   over `INT_MAX` milliseconds (the rounding overflowed `poll`'s `int`),
   and restarted the full timeout after a signal; it now waits for what

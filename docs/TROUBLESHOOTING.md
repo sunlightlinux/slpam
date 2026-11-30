@@ -51,7 +51,7 @@ the login goes on without a session; with `required` it is refused.
 | `… has a control character in it, ignoring it` | warning | A PAM item or `XDG_*` value has a newline, tab or DEL; it is left out, as is invalid UTF-8. | Whoever sets the variable; `debug` says where it came from. |
 | `… is not valid UTF-8, ignoring it` | warning | A PAM item or `XDG_*` value cannot go into a D-Bus message; it is left out. | Usually a remote host name from reverse DNS. |
 | `area '…' is not a valid file name, ignoring` | warning | `area=` or `XDG_AREA` has a `/`, is `.`/`..`, or is too long. | Fix the name. |
-| `area '…' under … is not owned by the user / not accessible (…), using the home directory` | warning | `~/Areas/<area>` is missing or not the user's. The user is told (unless `PAM_SILENT`). | Create it, owned by the user. |
+| `area '…' under … is not owned by the user / not accessible (…), using the home directory` | warning | `~/Areas/<area>` is missing or not the user's. The user is told only that the area cannot be used (unless `PAM_SILENT`); the reason is in this line, not theirs. | Create it, owned by the user. |
 | `cannot create …/Areas/…: …` | err | The area's runtime directory could not be made safely. The login fails. | Something in `$XDG_RUNTIME_DIR/Areas` is not a plain directory the user owns. |
 | `cannot set the ambient capabilities, ignoring: …` / `… bounding …` | err | The kernel refused (the process is not root, or lacks `CAP_SETPCAP`). The login goes on. | Expected when the service does not run as root. |
 | `cannot parse systemd.…, ignoring: …` | warning | A resource limit another module left does not parse; it is not sent. | Fix the module that sets it; `man pam_slinit`, "RESOURCE LIMITS", has the spellings. |
