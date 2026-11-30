@@ -173,6 +173,20 @@ does not give one:
 or
 .Ql none ,
 which registers nothing and succeeds.
+With neither, the module picks one as
+.Sy pam_systemd
+does:
+.Ql user-early
+for root,
+.Ql user-light
+for a system user's session that is not graphical and for a regular
+user's in an area,
+.Ql background-light
+for such users' background sessions, else
+.Ql user
+or
+.Ql background .
+slinit-logind starts no user service manager for a light class.
 .It Cm type= Ns Ar type
 The session type when
 .Ev XDG_SESSION_TYPE

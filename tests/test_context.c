@@ -643,6 +643,45 @@ int main(void)
                   "tty", "greeter", "tty7", NULL, 0, 0 },
                 { "incomplete background stays background", { .incomplete = true },
                   "unspecified", "background", NULL, NULL, 0, 0 },
+                /* The class pam_systemd picks when none was asked for. */
+                { "root on a console", { .tty = "tty1", .uid = 0, .disposition = SLPAM_USER_INTRINSIC },
+                  "tty", "user-early", "tty1", NULL, 0, 0 },
+                { "a system user on a console", { .tty = "tty1", .uid = 120, .disposition = SLPAM_USER_SYSTEM },
+                  "tty", "user-light", "tty1", NULL, 0, 0 },
+                { "a system user's graphical session",
+                  { .tty = "tty1", .type = "wayland", .uid = 120, .disposition = SLPAM_USER_SYSTEM },
+                  "wayland", "user", "tty1", NULL, 0, 0 },
+                { "root's X session is early too", { .tty = ":0", .uid = 0, .disposition = SLPAM_USER_INTRINSIC },
+                  "x11", "user-early", NULL, ":0", 0, 0 },
+                { "nobody is intrinsic, not root", { .tty = "tty1", .uid = 65534, .disposition = SLPAM_USER_INTRINSIC },
+                  "tty", "user-light", "tty1", NULL, 0, 0 },
+                { "a system user in the background", { .uid = 120, .disposition = SLPAM_USER_SYSTEM },
+                  "unspecified", "background-light", NULL, NULL, 0, 0 },
+                { "a dynamic user", { .tty = "pts/1", .uid = 61200, .disposition = SLPAM_USER_DYNAMIC },
+                  "tty", "user-light", "pts/1", NULL, 0, 0 },
+                { "a regular user", { .tty = "tty2", .uid = 1000, .disposition = SLPAM_USER_REGULAR },
+                  "tty", "user", "tty2", NULL, 0, 0 },
+                { "a regular user into an area",
+                  { .tty = "tty2", .uid = 1000, .disposition = SLPAM_USER_REGULAR, .area = "work" },
+                  "tty", "user-light", "tty2", NULL, 0, 0 },
+                { "a regular user's background job in an area",
+                  { .uid = 1000, .disposition = SLPAM_USER_REGULAR, .area = "work" },
+                  "unspecified", "background-light", NULL, NULL, 0, 0 },
+                { "root over ssh keeps the class ssh sets",
+                  { .tty = "ssh", .remote_host = "10.0.0.5", .uid = 0, .disposition = SLPAM_USER_INTRINSIC },
+                  "tty", "user", NULL, NULL, 0, 1 },
+                { "root's cron job keeps background",
+                  { .tty = "cron", .uid = 0, .disposition = SLPAM_USER_INTRINSIC },
+                  "unspecified", "background", NULL, NULL, 0, 0 },
+                { "a class asked for is kept",
+                  { .tty = "tty1", .session_class = "user", .uid = 0, .disposition = SLPAM_USER_INTRINSIC },
+                  "tty", "user", "tty1", NULL, 0, 0 },
+                { "a container user is left alone",
+                  { .tty = "tty1", .uid = 600000, .disposition = SLPAM_USER_CONTAINER },
+                  "tty", "user", "tty1", NULL, 0, 0 },
+                { "root, incomplete: early, not incomplete",
+                  { .tty = "tty1", .uid = 0, .disposition = SLPAM_USER_INTRINSIC, .incomplete = true },
+                  "tty", "user-early", "tty1", NULL, 0, 0 },
         };
 
         for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
@@ -685,6 +724,23 @@ int main(void)
                         failures++;
                 }
         }
+
+        static const struct { uint32_t uid; enum slpam_disposition want; } dispositions[] = {
+                { 0, SLPAM_USER_INTRINSIC }, { 65534, SLPAM_USER_INTRINSIC }, { 1, SLPAM_USER_SYSTEM },
+                { 999, SLPAM_USER_SYSTEM }, { 1000, SLPAM_USER_REGULAR }, { 60577, SLPAM_USER_REGULAR },
+                { 60578, SLPAM_USER_DYNAMIC }, { 60705, SLPAM_USER_DYNAMIC }, { 60706, SLPAM_USER_REGULAR },
+                { 61183, SLPAM_USER_REGULAR }, { 61184, SLPAM_USER_DYNAMIC }, { 65519, SLPAM_USER_DYNAMIC },
+                { 65520, SLPAM_USER_REGULAR }, { 524287, SLPAM_USER_REGULAR }, { 524288, SLPAM_USER_CONTAINER },
+                { 1879048191, SLPAM_USER_CONTAINER }, { 1879048192, SLPAM_USER_REGULAR },
+                { 2147352576, SLPAM_USER_FOREIGN }, { 2147418111, SLPAM_USER_FOREIGN },
+                { 2147418112, SLPAM_USER_REGULAR }, { 2147483648u, SLPAM_USER_RESERVED },
+        };
+        for (size_t i = 0; i < SLPAM_TEST_N(dispositions); i++)
+                if (slpam_disposition_from_uid(dispositions[i].uid) != dispositions[i].want) {
+                        printf("FAIL disposition(%u) = %d, want %d\n", (unsigned) dispositions[i].uid,
+                               (int) slpam_disposition_from_uid(dispositions[i].uid), (int) dispositions[i].want);
+                        failures++;
+                }
 
         static const struct { const char *in; uint32_t want; } vtnrs[] = {
                 { "1", 1 }, { "63", 63 }, { "", 0 }, { NULL, 0 }, { "3abc", 0 },

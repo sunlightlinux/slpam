@@ -124,6 +124,47 @@ uint32_t slpam_vtnr_from_stat(const char *stat)
         return major == 4 && minor >= 1 && minor <= 63 ? minor : 0;
 }
 
+enum slpam_disposition slpam_disposition_from_uid(uint32_t uid)
+{
+        if (uid == 0 || uid == 65534)
+                return SLPAM_USER_INTRINSIC;
+        if (uid <= 999)
+                return SLPAM_USER_SYSTEM;
+        if ((uid >= 60578 && uid <= 60705) || (uid >= 61184 && uid <= 65519))
+                return SLPAM_USER_DYNAMIC;
+        if (uid >= 0x80000u && uid <= 0x6FFF0000u + 0xFFFFu)
+                return SLPAM_USER_CONTAINER;
+        if (uid >= 0x7FFE0000u && uid <= 0x7FFE0000u + 0xFFFFu)
+                return SLPAM_USER_FOREIGN;
+        if (uid > INT32_MAX)
+                return SLPAM_USER_RESERVED;
+        return SLPAM_USER_REGULAR;
+}
+
+/* pam_systemd's choice of class, made only when none was asked for. */
+static const char *pick_class(const struct slpam_context *c)
+{
+        bool background = strcmp(c->type, "unspecified") == 0;
+        bool graphical = strcmp(c->type, "x11") == 0 || strcmp(c->type, "wayland") == 0 ||
+                         strcmp(c->type, "mir") == 0;
+
+        switch (c->disposition) {
+        case SLPAM_USER_INTRINSIC:
+        case SLPAM_USER_SYSTEM:
+        case SLPAM_USER_DYNAMIC:
+                if (background)
+                        return "background-light";
+                return c->uid == 0 ? "user-early" : graphical ? "user" : "user-light";
+        case SLPAM_USER_REGULAR:
+                if (!empty(c->area))
+                        return background ? "background-light" : "user-light";
+                break;
+        default:
+                break;
+        }
+        return background ? "background" : "user";
+}
+
 void slpam_context_settle(struct slpam_context *c)
 {
         if (!empty(c->tty) && strchr(c->tty, ':') != NULL) {
@@ -151,7 +192,7 @@ void slpam_context_settle(struct slpam_context *c)
                 c->type = !empty(c->display) ? "x11" :
                           !empty(c->tty) ? "tty" : "unspecified";
         if (empty(c->session_class))
-                c->session_class = strcmp(c->type, "unspecified") == 0 ? "background" : "user";
+                c->session_class = pick_class(c);
         /* After the default, as pam_systemd does: a class left to the
          * module is as incomplete as one the display manager named. */
         if (c->incomplete && strcmp(c->session_class, "user") == 0)

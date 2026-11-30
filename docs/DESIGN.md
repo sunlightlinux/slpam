@@ -112,7 +112,17 @@ looks the same to slinit-logind whichever module registered it
 - a tty containing `:` is an X display; `cron` and `ssh` are not ttys;
   a `/dev/` prefix is dropped;
 - type defaults to `x11`, `tty` or `unspecified`; class to `background`
-  for `unspecified`, else `user`;
+  for `unspecified`, else `user`, and then, when no class was asked for,
+  as `pam_systemd` picks it from what the user is (systemd's disposition,
+  from the uid: 0 and 65534 intrinsic, up to 999 system, 60578-60705 and
+  61184-65519 dynamic): for root, `user-early`; for another intrinsic,
+  system or dynamic user, `user-light` unless the session is graphical
+  (`x11`, `wayland`, `mir`), and `background-light` for `background`; for
+  a regular user logging into an area, `user-light` or
+  `background-light`. A light class gets no user service manager from
+  slinit-logind (since 4.8.0 it starts one, as systemd starts
+  `user@UID.service`), and an early one may log in before the system is
+  up. cron and ssh set their class themselves, so it stays;
 - for a tty, seat and VT number are left to slinit-logind, which derives
   them from a virtual-console tty as systemd-logind does;
 - for an X display with no `XDG_VTNR`, the module asks the X server: it
@@ -301,10 +311,9 @@ rest.
   the OSC `start` sequence. This module logs it and carries on: a marker
   for the terminal's benefit is not worth a refused login.
 
-- **Session classes.** No `user-early`, `user-light` or
-  `background-light`. In systemd they decide whether a user service
-  manager is started; Sunlight has none, and slinit-logind stores the
-  class as given without acting on it.
+- **Session classes from a user record.** The class is picked from the
+  uid alone: a user record's `disposition`, which `pam_systemd` prefers,
+  is not read.
 - **Release.** `pam_systemd` no longer reads `existing` and releases
   whatever `XDG_SESSION_ID` names. This module releases only a session it
   created: slinit-logind lets root release any session, and matches an

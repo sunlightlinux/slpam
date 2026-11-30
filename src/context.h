@@ -7,6 +7,32 @@
 #include <stdint.h>
 
 /*
+ * What kind of account a user is, as systemd's user_record_disposition()
+ * derives it from the uid when the user record does not say. Only
+ * INTRINSIC (root, nobody), SYSTEM and DYNAMIC change the session class
+ * the module picks; UNKNOWN changes nothing.
+ */
+enum slpam_disposition {
+        SLPAM_USER_UNKNOWN = 0,
+        SLPAM_USER_INTRINSIC,
+        SLPAM_USER_SYSTEM,
+        SLPAM_USER_DYNAMIC,
+        SLPAM_USER_REGULAR,
+        SLPAM_USER_CONTAINER,
+        SLPAM_USER_FOREIGN,
+        SLPAM_USER_RESERVED,
+};
+
+/*
+ * The disposition of uid by systemd's default ranges: 0 and 65534 are
+ * intrinsic; up to 999 system (SYS_UID_MAX, which slinit-logind uses
+ * too); 60578-60705 (greeters) and 61184-65519 dynamic; 524288-1879048191
+ * container; 2147352576-2147418111 foreign; above INT32_MAX reserved; the
+ * rest regular.
+ */
+enum slpam_disposition slpam_disposition_from_uid(uint32_t uid);
+
+/*
  * What a session is registered as. Filled from the PAM items, then the
  * module arguments and the XDG_* environment, then completed by
  * slpam_context_settle(), which is pure so it can be tested without PAM
@@ -34,6 +60,14 @@ struct slpam_context {
          * the session's owner later upgrades with Session.SetClass("user").
          */
         bool incomplete;
+        /*
+         * The user, for the class settle() picks when none was asked for:
+         * uid (0 is root) and its disposition, and the area the login
+         * goes into (NULL for none).
+         */
+        uint32_t uid;
+        enum slpam_disposition disposition;
+        const char *area;
 };
 
 /*
@@ -51,6 +85,13 @@ struct slpam_context {
  *   - type defaults to x11 with a display, tty with a tty, else
  *     unspecified; class to background for unspecified, else user;
  *   - remote means a remote host was given and it is not this machine;
+ *   - with no class asked for, as pam_systemd picks one: for root, a
+ *     system or a dynamic user, user becomes user-early (root) or
+ *     user-light (unless the session is graphical: x11, wayland, mir),
+ *     and background becomes background-light; for a regular user
+ *     logging into an area, user-light and background-light. No user
+ *     service manager is started for a light class. cron and ssh set
+ *     their class themselves, so theirs stays;
  *   - an incomplete session of class user becomes user-incomplete; of
  *     any other class it stays as it is, and the caller says so
  *     (slpam_context_incomplete_ignored()).

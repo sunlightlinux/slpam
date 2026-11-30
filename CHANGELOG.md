@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Changed
+
+- **The session class is picked as `pam_systemd` picks it** when none
+  was asked for: `user-early` for root, `user-light` for a system user's
+  session that is not graphical and for a regular user's in an area,
+  `background-light` for their background sessions. The classes came out
+  `user` and `background` for everyone, so slinit-logind (since 4.8.0
+  it starts each user's service manager, as systemd does) had to guess
+  them again for itself, and `XDG_SESSION_CLASS` said something else.
+  A class given by `class=` or `XDG_SESSION_CLASS`, and the ones cron and
+  ssh set, stay as they are.
+
 ## 1.13.0 — 2026-11-30
 
 A minor release, not a patch: `slpam-audit --migrate`, which prints the

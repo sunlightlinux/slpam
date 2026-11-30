@@ -129,6 +129,13 @@ class Login:
         return [c for c in self.calls if c["call"] == name]
 
 
+# The class the module picks for a console login by whoever runs the
+# tests: pam_systemd's choice, user-early for root, user for a regular
+# user (tests/test_context.c has the rest of the rules). CI runs the suite
+# as root.
+CONSOLE_CLASS = "user-early" if os.getuid() == 0 else "user"
+
+
 class Case(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="slpam-e2e-")
@@ -225,13 +232,13 @@ class Registration(Case):
         self.assertEqual((r.status, r.opened, r.closed), (0, PAM_SUCCESS, PAM_SUCCESS))
         create, = r.called("CreateSessionWithPIDFD")
         self.assertEqual((create["uid"], create["type"], create["class"], create["tty"]),
-                         (os.getuid(), "tty", "user", "tty3"))
+                         (os.getuid(), "tty", CONSOLE_CLASS, "tty3"))
         self.assertEqual(create["flags"], 0)
         self.assertFalse(create["remote"])
         self.assertEqual(r.called("CreateSession"), [], "the pid fallback was used for no reason")
         self.assertEqual(r.env["XDG_SESSION_ID"], "c7")
         self.assertEqual((r.env["XDG_SEAT"], r.env["XDG_VTNR"]), ("seat0", "3"))
-        self.assertEqual((r.env["XDG_SESSION_TYPE"], r.env["XDG_SESSION_CLASS"]), ("tty", "user"))
+        self.assertEqual((r.env["XDG_SESSION_TYPE"], r.env["XDG_SESSION_CLASS"]), ("tty", CONSOLE_CLASS))
         self.assertEqual(r.env["XDG_RUNTIME_DIR"], self.runtime)
         self.assertEqual([c["id"] for c in r.called("ReleaseSession")], ["c7"])
 
@@ -290,7 +297,7 @@ class Registration(Case):
                          ("greeter", "wayland", "gnome"))
 
     def test_an_incomplete_session_is_user_incomplete(self):
-        r = self.login(pamenv=["XDG_SESSION_INCOMPLETE=yes"])
+        r = self.login(pamenv=["XDG_SESSION_CLASS=user", "XDG_SESSION_INCOMPLETE=yes"])
         create, = r.called("CreateSessionWithPIDFD")
         self.assertEqual(create["class"], "user-incomplete")
         self.assertEqual(r.env["XDG_SESSION_CLASS"], "user-incomplete")
@@ -303,7 +310,7 @@ class Registration(Case):
     def test_a_daemon_without_user_incomplete_gets_user(self):
         # elogind 252 refuses the class; the session is opened as user,
         # and exported as user, as before XDG_SESSION_INCOMPLETE was read.
-        r = self.login(mode="noincomplete", pamenv=["XDG_SESSION_INCOMPLETE=yes"])
+        r = self.login(mode="noincomplete", pamenv=["XDG_SESSION_CLASS=user", "XDG_SESSION_INCOMPLETE=yes"])
         self.assertEqual(r.opened, PAM_SUCCESS)
         classes = [c["class"] for c in r.called("CreateSessionWithPIDFD")]
         self.assertEqual(classes, ["user-incomplete", "user"])
@@ -313,13 +320,14 @@ class Registration(Case):
     def test_the_class_retry_keeps_the_limits(self):
         # The class refusal is not the limits': both retries, in that
         # order, and the limits go only when the daemon refuses them.
-        r = self.login(mode="noprops", pamenv=["XDG_SESSION_INCOMPLETE=yes"], data=["systemd.tasks_max=50"])
+        r = self.login(mode="noprops", pamenv=["XDG_SESSION_CLASS=user", "XDG_SESSION_INCOMPLETE=yes"],
+                       data=["systemd.tasks_max=50"])
         self.assertEqual(r.opened, PAM_SUCCESS)
         calls = [(c["class"], len(c["properties"])) for c in r.called("CreateSessionWithPIDFD")]
         self.assertEqual(calls, [("user-incomplete", 1), ("user", 1), ("user", 0)])
 
     def test_an_unreadable_incomplete_flag_is_no(self):
-        r = self.login(pamenv=["XDG_SESSION_INCOMPLETE=maybe"])
+        r = self.login(pamenv=["XDG_SESSION_CLASS=user", "XDG_SESSION_INCOMPLETE=maybe"])
         create, = r.called("CreateSessionWithPIDFD")
         self.assertEqual(create["class"], "user")
 
@@ -571,8 +579,10 @@ class NotTrusted(Case):
                                b"XDG_SESSION_CLASS=\xfe", b"XDG_SEAT=seat\xff"])
         self.assertEqual(r.status, 0, "the process was ended by signal %d" % -r.status)
         create, = r.called("CreateSessionWithPIDFD")
+        # Each value left out is as if none had been given.
+        plain, = self.login().called("CreateSessionWithPIDFD")
         self.assertEqual((create["type"], create["class"], create["desktop"], create["seat"]),
-                         ("tty", "user", "", ""))
+                         ("tty", plain["class"], "", ""))
 
     def test_session_strings_with_a_control_character(self):
         # A newline in a session string could add lines to a daemon's
@@ -857,7 +867,7 @@ class RealDaemon:
         sid = r.env["XDG_SESSION_ID"]
         self.assertNotIn(sid, before)
         self.assertEqual((r.env["XDG_SEAT"], r.env["XDG_VTNR"]), ("seat0", "3"))
-        self.assertEqual((r.env["XDG_SESSION_TYPE"], r.env["XDG_SESSION_CLASS"]), ("tty", "user"))
+        self.assertEqual((r.env["XDG_SESSION_TYPE"], r.env["XDG_SESSION_CLASS"]), ("tty", CONSOLE_CLASS))
         self.assertEqual(r.env["XDG_RUNTIME_DIR"], "/run/user/%d" % os.getuid())
         self.assertTrue(self.wait_gone(sid))
 
@@ -961,7 +971,7 @@ class RealDaemon:
     def test_an_incomplete_session_opens_whatever_the_daemon_knows(self):
         # user-incomplete on a daemon that knows it; user on one that does
         # not (elogind 252 refuses the class): a session either way.
-        r = self.login(mode="real", tty="tty9", pamenv=["XDG_SESSION_INCOMPLETE=yes"])
+        r = self.login(mode="real", tty="tty9", pamenv=["XDG_SESSION_CLASS=user", "XDG_SESSION_INCOMPLETE=yes"])
         self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
         self.assertIn("XDG_SESSION_ID", r.env)
         self.assertIn(r.env["XDG_SESSION_CLASS"], ("user-incomplete", "user"))
@@ -1066,7 +1076,8 @@ class SlinitLogind(RealDaemon, Case):
         greeter, g = self.paused_login([], "tty1", options="class=greeter", name="greeter")
         self.assertEqual((g.env["XDG_SESSION_CLASS"], g.env["XDG_SEAT"], g.env["XDG_VTNR"]),
                          ("greeter", "seat0", "1"))
-        user, u = self.paused_login([], "tty1", name="user")
+        # A display manager names the class of the session it opens.
+        user, u = self.paused_login([], "tty1", name="user", pamenv=["XDG_SESSION_CLASS=user"])
         self.assertIn("XDG_SESSION_ID", u.env, "the user's session was refused the greeter's VT")
         self.assertNotEqual(u.env["XDG_SESSION_ID"], g.env["XDG_SESSION_ID"])
         self.assertEqual((u.env["XDG_SESSION_CLASS"], u.env["XDG_VTNR"]), ("user", "1"))

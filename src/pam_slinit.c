@@ -348,6 +348,7 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
         struct slpam_options o = { 0 };
         struct slpam_context c = { 0 };
         const char *user = NULL, *inhibit, *inhibit_why, *extra, *area_name;
+        bool class_asked;
         const struct passwd *pw;
         char *area = NULL, *runtime = NULL, *session_id = NULL;
         bool on_tty, environment_set = false;
@@ -419,7 +420,21 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
                                    "XDG_SESSION_INCOMPLETE=%s is not yes or no, taking no", v);
                 c.incomplete = b > 0;
         }
+        /*
+         * For the class settle() picks when none was asked for, as
+         * pam_systemd picks it: who the user is, and whether the login goes
+         * into an area (a name that cannot be one counts as none, here as
+         * below).
+         */
+        c.uid = pw->pw_uid;
+        c.disposition = slpam_disposition_from_uid(pw->pw_uid);
+        area_name = slpam_env(handle, o.debug, "XDG_AREA", o.area);
+        c.area = area_name != NULL && slpam_area_name_ok(area_name) ? area_name : NULL;
+        class_asked = !slpam_empty(c.session_class);
         slpam_context_settle(&c);
+        if (o.debug && !class_asked)
+                pam_syslog(handle, LOG_DEBUG, "session class %s chosen for uid %u", c.session_class,
+                           (unsigned) pw->pw_uid);
         if (slpam_context_incomplete_ignored(&c))
                 pam_syslog(handle, LOG_WARNING,
                            "a session of class %s cannot be incomplete, XDG_SESSION_INCOMPLETE ignored",
@@ -446,7 +461,6 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
          * below rewrite under them.
          */
         on_tty = strcmp(c.type, "tty") == 0;
-        area_name = slpam_env(handle, o.debug, "XDG_AREA", o.area);
         if (area_name != NULL) {
                 area = strdup(area_name);
                 if (area == NULL)
