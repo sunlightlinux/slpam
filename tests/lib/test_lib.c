@@ -166,7 +166,7 @@ static void test_env(void)
         CHECK_EQ(sl_env_get(fx_path("/env"), "A", &missing, NULL), -EISDIR);
 
         /*
-         * A record as slinit-logind (after 4.7.0) and systemd write a
+         * A record as slinit-logind (after 4.8.0) and systemd write a
          * value with a newline in it: quoted, so the newline belongs to
          * the value and the lines inside cannot assign anything. Unquoted,
          * the last UID= would win and the session would be root's.

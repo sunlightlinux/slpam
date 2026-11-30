@@ -178,8 +178,8 @@ jobs:
   # of sunlightlinux/slinit; move the tag when a newer one should be the
   # baseline. The container's processes leave its root cgroup first, as
   # under systemd: the kernel will not enable memory or io in a namespace
-  # root that holds processes, and slinit-logind after 4.7.0 writes the
-  # session's limits there (docs/TESTING.md). With the tag past 4.7.0, set
+  # root that holds processes, and slinit-logind after 4.8.0 writes the
+  # session's limits there (docs/TESTING.md). With the tag past 4.8.0, set
   # SLPAM_E2E_LIMITS=1 so the limit cases run.
   real-daemon:
     runs-on: ubuntu-latest

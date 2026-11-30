@@ -136,7 +136,7 @@ slinit-logind: write, then rename. **Fixed in slinit-logind 4.4.1**
 (slinit `70eb58f0`), which writes each record beside the old one and
 renames it over.
 
-A second one, fixed after 4.7.0: slinit-logind wrote a session's strings
+A second one, fixed after 4.8.0: slinit-logind wrote a session's strings
 into these records unquoted, so a value with a newline in it (a desktop
 name taken from `XDG_SESSION_DESKTOP`, say) added lines of its own, and
 the parser here, like libelogind's, keeps the last `UID=` or `ACTIVE=`

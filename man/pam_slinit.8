@@ -365,7 +365,7 @@ and
 .Sy RuntimeMaxUSec .
 A value that cannot be parsed is logged and left out.
 Whether a limit holds is up to the daemon.
-slinit-logind after 4.7.0 writes them to the session's cgroup
+slinit-logind after 4.8.0 writes them to the session's cgroup
 .Pq Pa memory.max , Pa pids.max , Pa cpu.weight No or Pa cpu.idle , Pa io.weight No and Pa io.bfq.weight
 and ends the session when its run time is up;
 a limit the kernel will not take is logged there and the others hold, as

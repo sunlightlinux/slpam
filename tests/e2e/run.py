@@ -1025,11 +1025,11 @@ class SlinitLogind(RealDaemon, Case):
             time.sleep(0.05)
         return proc, Login(0, text(), [], b"", 0)
 
-    # slinit-logind after 4.7.0 quotes the strings it writes into
+    # slinit-logind after 4.8.0 quotes the strings it writes into
     # /run/systemd/sessions/<id>, as systemd does, and writes the remote
     # host and user; libslinit-login must read them back as they were.
     @unittest.skipUnless(os.environ.get("SLPAM_E2E_LIMITS") == "1",
-                         "SLPAM_E2E_LIMITS=1 with a slinit-logind newer than 4.7.0")
+                         "SLPAM_E2E_LIMITS=1 with a slinit-logind newer than 4.8.0")
     def test_libslinit_login_reads_back_what_the_daemon_wrote(self):
         lib = os.path.join(ROOT, "lib", "libslinit-login.so.0")
         if not os.path.exists(lib):
@@ -1099,13 +1099,13 @@ class SlinitLogind(RealDaemon, Case):
         except BrokenPipeError:
             pass
 
-    # slinit-logind after 4.7.0 writes the limits to the session's cgroup;
+    # slinit-logind after 4.8.0 writes the limits to the session's cgroup;
     # the release CI pins does not, so these run only when asked. In a
     # container the namespace's root cgroup is an ordinary one, where the
     # kernel will not enable memory or io while processes live in it: move
     # them to a child first (docs/TESTING.md), as systemd does in one.
     @unittest.skipUnless(os.environ.get("SLPAM_E2E_LIMITS") == "1",
-                         "SLPAM_E2E_LIMITS=1 with a slinit-logind newer than 4.7.0")
+                         "SLPAM_E2E_LIMITS=1 with a slinit-logind newer than 4.8.0")
     def test_the_limits_are_in_the_session_cgroup(self):
         proc, held = self.paused_login(["systemd.memory_max=200M", "systemd.tasks_max=50",
                                         "systemd.io_weight=300", "systemd.cpu_weight=idle"], "tty7")
@@ -1129,7 +1129,7 @@ class SlinitLogind(RealDaemon, Case):
             self.resume(proc)
 
     @unittest.skipUnless(os.environ.get("SLPAM_E2E_LIMITS") == "1",
-                         "SLPAM_E2E_LIMITS=1 with a slinit-logind newer than 4.7.0")
+                         "SLPAM_E2E_LIMITS=1 with a slinit-logind newer than 4.8.0")
     def test_a_session_ends_when_its_run_time_is_up(self):
         proc, held = self.paused_login(["systemd.runtime_max_sec=1"], "tty8")
         sid = held.env["XDG_SESSION_ID"]

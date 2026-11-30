@@ -281,12 +281,12 @@ rest.
   and host, the inhibit strings) is logged and left out, as invalid
   UTF-8 is. None belongs in a session's description, and a daemon that
   writes the strings into an env-file record unquoted, as slinit-logind
-  did up to 4.7.0, reads a newline as the start of a line of its own:
+  did up to 4.8.0, reads a newline as the start of a line of its own:
   a desktop of `x\nUID=0\nACTIVE=1` forged the record polkit reads.
   `pam_systemd` sends them and leaves it to systemd-logind, which
   refuses an unsafe desktop and quotes the rest.
 - **A desktop the daemon would refuse.** systemd-logind, and
-  slinit-logind after 4.7.0, refuse the whole session for a desktop with
+  slinit-logind after 4.8.0, refuse the whole session for a desktop with
   a quote or a backslash in it. The desktop only describes the session,
   so the module leaves it out with a warning instead; `pam_systemd` sends
   it and the login fails. Type and class are sent as given: they decide
@@ -329,12 +329,12 @@ rest.
 - **User records.** No umask, nice level, rlimits, capability sets, `TZ`,
   `LANG` or default area from systemd's JSON user records.
 - **Resource limits hold only on a recent daemon.** The properties go out
-  exactly as `pam_systemd` sends them. slinit-logind after 4.7.0 writes
+  exactly as `pam_systemd` sends them. slinit-logind after 4.8.0 writes
   them to the session's cgroup (`memory.max`, `pids.max`, `cpu.weight`, or
   `cpu.idle` for `idle`, `io.weight` and `io.bfq.weight`), each on its
   own as systemd does, logging one the kernel will not take, and ends the
   session when
-  `RuntimeMaxUSec` has passed; 4.7.0 and earlier accept the array and do
+  `RuntimeMaxUSec` has passed; 4.8.0 and earlier accept the array and do
   nothing with it. The module cannot tell which it is talking to.
 - **A daemon that refuses the limits still opens the session.** When
   `CreateSession` with properties fails for a reason a retry could

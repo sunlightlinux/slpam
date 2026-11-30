@@ -69,7 +69,7 @@ bool slpam_context_incomplete_ignored(const struct slpam_context *c);
 
 /*
  * What systemd-logind accepts in CreateSession, and slinit-logind after
- * 4.7.0 with it (manager_create_session_by_bus): a type from its table, a
+ * 4.8.0 with it (manager_create_session_by_bus): a type from its table, a
  * class from its table other than "none" (which the module handles
  * itself, by registering nothing), and a desktop that passes
  * string_is_safe() with globs allowed: no control character, quote or

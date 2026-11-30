@@ -16,7 +16,7 @@
 - **Control characters in a session's strings are no longer sent.** A
   newline, tab or DEL in the type, class, desktop, seat, tty, display,
   remote user or host, or the inhibit strings is logged and left out,
-  as invalid UTF-8 already was. slinit-logind up to 4.7.0 wrote these
+  as invalid UTF-8 already was. slinit-logind up to 4.8.0 wrote these
   strings unquoted into `/run/systemd/sessions/<id>`, where a newline
   became a line of its own: a desktop of `x\nUID=0\nACTIVE=1` made the
   session root's and active to sd-login, polkit included. The stack has
@@ -37,7 +37,7 @@
 
 - **A desktop with a quote or a backslash in it is left out**, with a
   warning, rather than sent: systemd-logind, and slinit-logind after
-  4.7.0, refuse the whole session for it, and the desktop only describes
+  4.8.0, refuse the whole session for it, and the desktop only describes
   the session.
 - **`debug` says where each `XDG_*` value came from** (the PAM
   environment, the process's, or a module argument), as `pam_systemd`
@@ -45,7 +45,7 @@
   or on the wrong seat.
 - **`slpam-audit` reports a `class=` or `type=` the daemon would
   refuse**: outside systemd's tables, which systemd-logind refuses in
-  `CreateSession`, as slinit-logind does after 4.7.0. An error on a
+  `CreateSession`, as slinit-logind does after 4.8.0. An error on a
   `required` or `requisite` line, where every login through it would
   fail; a warning otherwise. A `desktop=` with a quote, a backslash or a
   control character is a warning: the module leaves it out.

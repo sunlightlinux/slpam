@@ -82,7 +82,7 @@ const char *slpam_utf8(pam_handle_t *handle, const char *what, const char *s);
  * The same function refuses a control character too (a newline, a tab,
  * DEL), logged the same way. None belongs in a session's description, and
  * a daemon that writes these strings into an env-file record unquoted (as
- * slinit-logind did up to 4.7.0) would read a newline as the start of a
+ * slinit-logind did up to 4.8.0) would read a newline as the start of a
  * line of its own, which could forge the record's UID= or ACTIVE=.
  */
 

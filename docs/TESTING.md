@@ -52,7 +52,7 @@ remote login. CI runs them against slinit-logind built from a pinned
 release (`SLINIT_TAG` in `.github/workflows/tests.yml`) and against
 the elogind package of Alpine 3.22.
 
-With `SLPAM_E2E_LIMITS=1` and a slinit-logind newer than 4.7.0, three more
+With `SLPAM_E2E_LIMITS=1` and a slinit-logind newer than 4.8.0, three more
 cases run. Two check that the limits hold: `memory.max`, `pids.max`,
 `cpu.idle` and `io.weight` in the session's cgroup while the login is
 open, and a session ending once `systemd.runtime_max_sec` has passed.

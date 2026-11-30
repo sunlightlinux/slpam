@@ -27,7 +27,7 @@ credentials, `debug=`. docs/DESIGN.md lists what still differs and why.
 `pam_slinit.8` is written (`man/`, installed by `make install`). `MemoryMax`
 and the other limits are now sent as
 `pam_systemd` sends them; slinit-logind applies them to the session's
-cgroup (`/sys/fs/cgroup/<id>`) from the release after 4.7.0
+cgroup (`/sys/fs/cgroup/<id>`) from the release after 4.8.0
 (sunlightlinux/slinit branch `dev/logind-session-limits-20261130`). Still
 to do: a login on a real system with a limit set, and the `RealDaemon`
 e2e pin moved to that release so CI checks the cgroup files.
