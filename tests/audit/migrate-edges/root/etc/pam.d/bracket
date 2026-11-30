@@ -1,0 +1,4 @@
+#%PAM-1.0
+auth      required  pam_unix.so
+session   [success=ok default=ignore]   /usr/lib/security/pam_elogind.so class=greeter # was pam_systemd.so
+session   required  pam_unix.so

@@ -8,6 +8,7 @@
  * hand.
  *
  *   slpam-audit [--root DIR] [--strict] [--quiet]
+ *   slpam-audit [--root DIR] --migrate
  *
  * Findings are printed as FILE:LINE: LEVEL: MESSAGE, the way a compiler
  * prints them, so an editor can jump to each. Exit status: 0 when there is
@@ -15,7 +16,10 @@
  * configuration could not be read at all.
  *
  * It reads; it never writes. It runs no PAM module and opens no bus, so it
- * is safe on a mounted target from an installer (--root /mnt).
+ * is safe on a mounted target from an installer (--root /mnt). --migrate
+ * does not write either: it prints the change that moves every stack from
+ * pam_elogind.so or pam_systemd.so to pam_slinit.so as a unified diff, for
+ * the administrator to read and apply with patch(1).
  */
 
 #define _GNU_SOURCE
@@ -37,6 +41,7 @@
 #include <sys/syscall.h>
 
 #include "../src/options.h"
+#include "migrate.h"
 #include "pamconf.h"
 #include "sshconf.h"
 
@@ -520,6 +525,75 @@ static bool is_module(const struct pamline *l, const char *module)
         return strcmp(l->module, module) == 0;
 }
 
+/* --- --migrate: what to change ------------------------------------------ */
+
+/* A line that registers sessions through the module pam_slinit.so replaces. */
+struct target {
+        char *path;     /* the file, resolved: what patch(1) will open */
+        int lineno;
+        char *module;
+};
+
+static bool migrating;
+static struct target *targets;
+static size_t n_targets, cap_targets;
+
+/*
+ * The file path names, with every symlink resolved, inside the root: patch
+ * refuses to change a symlink, and two services that reach one file
+ * through different names must change it once. NULL when it cannot be
+ * resolved.
+ */
+static char *resolved(const char *path)
+{
+        char proc[64], buf[4096], *real_root = NULL, *r = NULL;
+        int fd = open_in_root(path, O_PATH);
+        ssize_t n;
+
+        if (fd < 0)
+                return NULL;
+        snprintf(proc, sizeof(proc), "/proc/self/fd/%d", fd);
+        n = readlink(proc, buf, sizeof(buf) - 1);
+        close(fd);
+        if (n <= 0 || buf[0] != '/')
+                return NULL;
+        buf[n] = '\0';
+        if (strcmp(root, "/") == 0)
+                return xstrdup(buf);
+        /* Back to the form the other paths take: root, then the path on the target. */
+        real_root = realpath(root, NULL);
+        if (real_root != NULL) {
+                size_t k = strlen(real_root);
+
+                if (strncmp(buf, real_root, k) == 0 && buf[k] == '/' &&
+                    asprintf(&r, "%s%s", root, buf + k) < 0)
+                        r = NULL;
+        }
+        free(real_root);
+        return r;
+}
+
+static void add_target(const struct pamline *l)
+{
+        char *path = resolved(l->file);
+
+        if (path == NULL) {
+                report(l->file, l->lineno, NULL, WARNING,
+                       "cannot tell which file this is; change %s here by hand", l->module);
+                return;
+        }
+        for (size_t i = 0; i < n_targets; i++)
+                if (targets[i].lineno == l->lineno && strcmp(targets[i].path, path) == 0) {
+                        free(path);
+                        return;
+                }
+        if (!grow(&targets, &cap_targets, n_targets, sizeof(*targets))) {
+                free(path);
+                return;
+        }
+        targets[n_targets++] = (struct target) { path, l->lineno, xstrdup(l->module) };
+}
+
 /* --- the checks ---------------------------------------------------------- */
 
 struct option_warning {
@@ -583,6 +657,11 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
                 if (auth.seen == 0)
                         load("other", "auth", service, 0, &auth, NULL, 0);
         }
+        if (migrating)
+                for (size_t i = 0; i < session.n; i++)
+                        if (is_module(&session.lines[i], "pam_elogind.so") ||
+                            is_module(&session.lines[i], "pam_systemd.so"))
+                                add_target(&session.lines[i]);
         for (size_t i = 0; i < session.n; i++)
                 if (is_module(&session.lines[i], "pam_slinit.so")) {
                         slinit = &session.lines[i];
@@ -822,6 +901,184 @@ static void sshd_file(const char *path, int depth)
         free(all);
 }
 
+/* --- --migrate: the diff ------------------------------------------------- */
+
+#define MIGRATE_MAX_FILE (4 << 20) /* far past any pam.d file; a bound, not a guess */
+#define CONTEXT 3
+
+static int compare_targets(const void *a, const void *b)
+{
+        const struct target *x = a, *y = b;
+        int r = strcmp(x->path, y->path);
+
+        return r != 0 ? r : x->lineno - y->lineno;
+}
+
+/* The whole file, its lines split in place; NULL when it cannot be read. */
+static char *read_lines(const char *path, char ***lines, size_t *n, bool *final_newline)
+{
+        FILE *f = fopen_in_root(path);
+        char *data = NULL, **v = NULL;
+        size_t len = 0, cap = 0, count = 0, vcap = 0;
+
+        if (f == NULL)
+                return NULL;
+        for (;;) {
+                size_t got;
+
+                if (len + 4096 + 1 > cap) {
+                        char *q;
+
+                        if (cap >= MIGRATE_MAX_FILE || (q = realloc(data, cap + 65536)) == NULL) {
+                                free(data);
+                                fclose(f);
+                                errno = EFBIG;
+                                return NULL;
+                        }
+                        data = q;
+                        cap += 65536;
+                }
+                got = fread(data + len, 1, 4096, f);
+                len += got;
+                if (got < 4096)
+                        break;
+        }
+        if (ferror(f)) {
+                free(data);
+                fclose(f);
+                errno = EIO;
+                return NULL;
+        }
+        fclose(f);
+        data[len] = '\0';
+        *final_newline = len == 0 || data[len - 1] == '\n';
+        for (char *p = data; p < data + len;) {
+                char *nl = memchr(p, '\n', (size_t) (data + len - p));
+
+                if (!grow(&v, &vcap, count, sizeof(*v))) {
+                        free(v);
+                        free(data);
+                        errno = ENOMEM;
+                        return NULL;
+                }
+                v[count++] = p;
+                if (nl == NULL)
+                        break;
+                *nl = '\0';
+                p = nl + 1;
+        }
+        *lines = v;
+        *n = count;
+        return data;
+}
+
+static void diff_line(char mark, const char *text, bool last, bool final_newline)
+{
+        printf("%c%s\n", mark, text);
+        if (last && !final_newline)
+                puts("\\ No newline at end of file");
+}
+
+/*
+ * One file's changes, targets[from, to), as a unified diff patch -p1
+ * applies from the root. Returns the lines left for a person to change.
+ */
+static unsigned migrate_file(size_t from, size_t to, unsigned *changed)
+{
+        const char *path = targets[from].path, *name = shown(path);
+        char *data, **lines = NULL, **repl;
+        size_t n = 0;
+        bool final_newline = true;
+        unsigned by_hand = 0;
+
+        data = read_lines(path, &lines, &n, &final_newline);
+        if (data == NULL) {
+                fprintf(stderr, "slpam-audit: %s: %s; not changed\n", name, strerror(errno));
+                return (unsigned) (to - from);
+        }
+        repl = calloc(n > 0 ? n : 1, sizeof(*repl));
+        if (repl == NULL) {
+                oom = true;
+                free(lines);
+                free(data);
+                return (unsigned) (to - from);
+        }
+        for (size_t t = from; t < to; t++) {
+                size_t i = (size_t) targets[t].lineno - 1;
+                int r = targets[t].lineno >= 1 && i < n ? slpam_migrate_line(lines[i], &repl[i]) : 0;
+
+                if (r == -2)
+                        oom = true;
+                if (r != 1) {
+                        fprintf(stderr, "%s:%d: %s: change it to pam_slinit.so by hand\n", name,
+                                targets[t].lineno,
+                                r == -1 ? "the module is on a continuation line" :
+                                "the file changed since it was read, or the line is not one --migrate can rewrite");
+                        by_hand++;
+                }
+        }
+
+        /* Hunks: changes closer than twice the context share one. */
+        for (size_t i = 0, header = 0; i < n; i++) {
+                size_t first, last, start, end;
+
+                if (repl[i] == NULL)
+                        continue;
+                if (header++ == 0)
+                        printf("--- a%s\n+++ b%s\n", name, name);
+                first = last = i;
+                for (size_t j = i + 1; j < n && j <= last + 2 * CONTEXT; j++)
+                        if (repl[j] != NULL)
+                                last = j;
+                start = first > CONTEXT ? first - CONTEXT : 0;
+                end = last + CONTEXT + 1 < n ? last + CONTEXT + 1 : n;
+                printf("@@ -%zu,%zu +%zu,%zu @@\n", start + 1, end - start, start + 1, end - start);
+                for (size_t k = start; k < end; k++) {
+                        bool at_end = k == n - 1;
+
+                        if (repl[k] == NULL) {
+                                diff_line(' ', lines[k], at_end, final_newline);
+                                continue;
+                        }
+                        diff_line('-', lines[k], at_end, final_newline);
+                        diff_line('+', repl[k], at_end, final_newline);
+                        (*changed)++;
+                }
+                i = last;
+        }
+
+        for (size_t i = 0; i < n; i++)
+                free(repl[i]);
+        free(repl);
+        free(lines);
+        free(data);
+        return by_hand;
+}
+
+/* Every target, file by file. Returns the lines left for a person. */
+static unsigned migrate(unsigned *changed, unsigned *files)
+{
+        unsigned by_hand = 0;
+
+        if (n_targets > 0)
+                qsort(targets, n_targets, sizeof(*targets), compare_targets);
+        for (size_t from = 0, to; from < n_targets; from = to) {
+                unsigned before = *changed;
+
+                for (to = from + 1; to < n_targets && strcmp(targets[to].path, targets[from].path) == 0; to++)
+                        ;
+                by_hand += migrate_file(from, to, changed);
+                if (*changed > before)
+                        (*files)++;
+        }
+        for (size_t i = 0; i < n_targets; i++) {
+                free(targets[i].path);
+                free(targets[i].module);
+        }
+        free(targets);
+        return by_hand;
+}
+
 /* --- main ---------------------------------------------------------------- */
 
 /* Findings in file order, then line order, so a file reads top to bottom. */
@@ -887,6 +1144,7 @@ static char **services(size_t *count)
 static void usage(FILE *f)
 {
         fputs("Usage: slpam-audit [--root DIR] [--strict] [--quiet]\n"
+              "       slpam-audit [--root DIR] --migrate\n"
               "\n"
               "Checks the PAM stacks in /etc/pam.d and sshd_config for what makes\n"
               "pam_slinit.so unsafe or ineffective. Reads only.\n"
@@ -894,9 +1152,13 @@ static void usage(FILE *f)
               "  --root DIR   audit the system mounted at DIR (an installer's target)\n"
               "  --strict     exit 1 on a warning too, not only on an error\n"
               "  --quiet      print errors and warnings, not notes or the summary\n"
+              "  --migrate    print, as a diff for patch -p1, the change from\n"
+              "               pam_elogind.so or pam_systemd.so to pam_slinit.so;\n"
+              "               findings go to standard error\n"
               "  --help       this text\n"
               "\n"
-              "Exit status: 0 nothing wrong, 1 something to fix, 2 nothing to audit.\n", f);
+              "Exit status: 0 nothing wrong, 1 something to fix, 2 nothing to audit.\n"
+              "With --migrate, 1 also when a line has to be changed by hand.\n", f);
 }
 
 int main(int argc, char **argv)
@@ -905,16 +1167,18 @@ int main(int argc, char **argv)
                 { "root", required_argument, NULL, 'r' },
                 { "strict", no_argument, NULL, 's' },
                 { "quiet", no_argument, NULL, 'q' },
+                { "migrate", no_argument, NULL, 'm' },
                 { "help", no_argument, NULL, 'h' },
                 { 0 },
         };
         bool strict = false, quiet = false;
         size_t n_services, counts[3] = { 0 };
-        unsigned checked = 0, candidates = 0;
+        unsigned checked = 0, candidates = 0, changed = 0, files = 0, by_hand = 0;
+        FILE *out = stdout;
         char **names, *sshd;
         int c;
 
-        while ((c = getopt_long(argc, argv, "r:sqh", longopts, NULL)) != -1) {
+        while ((c = getopt_long(argc, argv, "r:sqmh", longopts, NULL)) != -1) {
                 switch (c) {
                 case 'r':
                         root = optarg;
@@ -925,6 +1189,9 @@ int main(int argc, char **argv)
                 case 'q':
                         quiet = true;
                         break;
+                case 'm':
+                        migrating = true;
+                        break;
                 case 'h':
                         usage(stdout);
                         return 0;
@@ -933,9 +1200,14 @@ int main(int argc, char **argv)
                         return 2;
                 }
         }
-        if (optind != argc) {
+        if (optind != argc || (migrating && (strict || quiet))) {
                 usage(stderr);
                 return 2;
+        }
+        /* The diff is what goes to standard output; what to know about it, the other way. */
+        if (migrating) {
+                out = stderr;
+                quiet = true;
         }
 
         if (strcmp(root, "/") != 0) {
@@ -967,10 +1239,24 @@ int main(int argc, char **argv)
                 counts[f->level]++;
                 if (quiet && f->level == NOTE)
                         continue;
-                printf("%s: %s: %s", f->where, level_names[f->level], f->message);
+                fprintf(out, "%s: %s: %s", f->where, level_names[f->level], f->message);
                 if (*f->services != '\0')
-                        printf(" [%s]", f->services);
-                putchar('\n');
+                        fprintf(out, " [%s]", f->services);
+                fputc('\n', out);
+        }
+        if (migrating) {
+                by_hand = migrate(&changed, &files);
+                if (changed == 0 && by_hand == 0)
+                        fprintf(stderr, "slpam-audit: nothing to migrate: no session stack names "
+                                "pam_elogind.so or pam_systemd.so\n");
+                else if (changed > 0)
+                        fprintf(stderr, "slpam-audit: %u line%s in %u file%s; review, then apply with\n"
+                                "  slpam-audit%s%s --migrate | patch -d %s -p1\n"
+                                "and run slpam-audit%s%s again\n",
+                                changed, changed == 1 ? "" : "s", files, files == 1 ? "" : "s",
+                                strcmp(root, "/") == 0 ? "" : " --root ", strcmp(root, "/") == 0 ? "" : root,
+                                root,
+                                strcmp(root, "/") == 0 ? "" : " --root ", strcmp(root, "/") == 0 ? "" : root);
         }
         if (!quiet) {
                 printf("slpam-audit: %zu service%s, %u with pam_slinit.so: %zu error%s, %zu warning%s, "
@@ -995,5 +1281,5 @@ int main(int argc, char **argv)
                 fprintf(stderr, "slpam-audit: out of memory, the report is incomplete\n");
                 return 2;
         }
-        return counts[ERROR] > 0 || (strict && counts[WARNING] > 0) ? 1 : 0;
+        return counts[ERROR] > 0 || (strict && counts[WARNING] > 0) || by_hand > 0 ? 1 : 0;
 }

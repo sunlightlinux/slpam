@@ -48,7 +48,7 @@ MAN8        = man/pam_slinit.8 man/slpam-audit.8
 
 MODULE = src/pam_slinit.so
 AUDIT  = tools/slpam-audit
-AUDIT_SRCS = tools/slpam-audit.c tools/pamconf.c tools/sshconf.c src/options.c src/caps.c
+AUDIT_SRCS = tools/slpam-audit.c tools/migrate.c tools/pamconf.c tools/sshconf.c src/options.c src/caps.c
 AUDIT_SAN  = tools/slpam-audit-san
 # libslinit-login: sd-login, sd-daemon and the sd-journal writer for
 # programs built against libelogind, answered from slinit-logind's records
@@ -83,7 +83,7 @@ $(MODULE): $(SRCS) $(HDRS) src/pam_slinit.sym Makefile
 # Its own link flags: the module's LDFLAGS make a shared object. A
 # packager's LDFLAGS are not applied here, since `override` has already
 # folded -shared and the version script into them.
-$(AUDIT): $(AUDIT_SRCS) src/options.h src/caps.h tools/pamconf.h tools/sshconf.h Makefile
+$(AUDIT): $(AUDIT_SRCS) src/options.h src/caps.h tools/migrate.h tools/pamconf.h tools/sshconf.h Makefile
 	$(CC) $(filter-out -fPIC -fvisibility=hidden,$(CFLAGS)) -fPIE $(AUDIT_SRCS) -o $@ \
 		-pie -Wl,-z,relro,-z,now
 
@@ -153,9 +153,9 @@ TEST = tests/test_context
 
 # Only the files with neither PAM nor libdbus in them: what is tested here
 # is the logic, not the plumbing, which `make e2e` covers.
-TEST_SRCS = tests/test_context.c src/context.c src/osc.c src/area.c src/options.c src/caps.c src/resources.c
+TEST_SRCS = tests/test_context.c src/context.c src/osc.c src/area.c src/options.c src/caps.c src/resources.c tools/migrate.c tools/pamconf.c
 
-$(TEST): $(TEST_SRCS) $(HDRS)
+$(TEST): $(TEST_SRCS) $(HDRS) tools/migrate.h tools/pamconf.h
 	$(CC) -O0 -g -Wall -Wextra -Isrc $(TEST_SRCS) -o $@
 
 test: $(TEST)
@@ -167,7 +167,7 @@ test: $(TEST)
 # should go unnoticed.
 TEST_SAN = tests/test_context_san
 
-$(TEST_SAN): $(TEST_SRCS) $(HDRS)
+$(TEST_SAN): $(TEST_SRCS) $(HDRS) tools/migrate.h tools/pamconf.h
 	$(CC) -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all \
 		-fno-omit-frame-pointer -Isrc $(TEST_SRCS) -o $@
 
@@ -177,7 +177,7 @@ test-san: $(TEST_SAN) $(AUDIT_SAN)
 
 # slpam-audit parses files an administrator wrote, with includes and
 # continuation lines: the same sanitizers, over the same fixtures.
-$(AUDIT_SAN): $(AUDIT_SRCS) src/options.h src/caps.h tools/pamconf.h tools/sshconf.h
+$(AUDIT_SAN): $(AUDIT_SRCS) src/options.h src/caps.h tools/migrate.h tools/pamconf.h tools/sshconf.h
 	$(CC) -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all \
 		-fno-omit-frame-pointer $(AUDIT_SRCS) -o $@
 
@@ -187,9 +187,9 @@ $(AUDIT_SAN): $(AUDIT_SRCS) src/options.h src/caps.h tools/pamconf.h tools/sshco
 FUZZ = tests/fuzz/fuzz_parsers
 FUZZ_SECONDS ?= 60
 FUZZ_SRCS = tests/fuzz/fuzz_parsers.c src/options.c src/caps.c src/resources.c \
-            src/context.c src/osc.c src/area.c tools/pamconf.c tools/sshconf.c
+            src/context.c src/osc.c src/area.c tools/migrate.c tools/pamconf.c tools/sshconf.c
 
-$(FUZZ): $(FUZZ_SRCS) $(HDRS) tools/pamconf.h tools/sshconf.h
+$(FUZZ): $(FUZZ_SRCS) $(HDRS) tools/migrate.h tools/pamconf.h tools/sshconf.h
 	clang -O1 -g -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all -Isrc \
 		$(FUZZ_SRCS) -o $@
 

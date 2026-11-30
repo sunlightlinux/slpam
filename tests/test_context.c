@@ -12,6 +12,7 @@
 #include "area.h"
 #include "caps.h"
 #include "context.h"
+#include "../tools/migrate.h"
 #include "options.h"
 #include "osc.h"
 #include "resources.h"
@@ -499,6 +500,46 @@ static void test_area(void)
         expect_int("no temporary directories left", system(path), 0);
 }
 
+static void test_migrate(void)
+{
+        static const struct { const char *in, *want; int rc; } cases[] = {
+                { "session optional pam_elogind.so", "session optional pam_slinit.so", 1 },
+                { "-session\toptional\tpam_systemd.so ", "-session\toptional\tpam_slinit.so ", 1 },
+                { "Session required /lib/security/pam_elogind.so class=greeter # pam_systemd.so",
+                  "Session required /lib/security/pam_slinit.so class=greeter # pam_systemd.so", 1 },
+                { "session [success=1 default=ignore] pam_systemd.so debug",
+                  "session [success=1 default=ignore] pam_slinit.so debug", 1 },
+                { "session [a \\] b] pam_elogind.so", "session [a \\] b] pam_slinit.so", 1 },
+                /* Not ours: another type, an include, a comment, a lookalike, already done. */
+                { "auth optional pam_elogind.so", NULL, 0 },
+                { "session include pam_elogind.so", NULL, 0 },
+                { "# session optional pam_elogind.so", NULL, 0 },
+                { "session optional # pam_elogind.so", NULL, 0 },
+                { "session optional pam_elogind.so.bak", NULL, 0 },
+                { "session optional pam_slinit.so", NULL, 0 },
+                { "", NULL, 0 },
+                /* The module is on the next line: a person's job. */
+                { "session optional \\", NULL, -1 },
+                { "session optional # \\", NULL, 0 },
+        };
+
+        for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+                char *out = NULL;
+                int rc = slpam_migrate_line(cases[i].in, &out);
+
+                if (rc != cases[i].rc) {
+                        printf("FAIL migrate(%s) = %d, want %d\n", cases[i].in, rc, cases[i].rc);
+                        failures++;
+                } else if (rc == 1)
+                        expect_str(cases[i].in, "migrated", out, cases[i].want);
+                else if (out != NULL) {
+                        printf("FAIL migrate(%s) set out without a rewrite\n", cases[i].in);
+                        failures++;
+                }
+                free(out);
+        }
+}
+
 int main(void)
 {
         static const struct tcase cases[] = {
@@ -616,9 +657,10 @@ int main(void)
         test_resources();
         test_osc();
         test_area();
+        test_migrate();
 
         if (failures == 0)
-                printf("ok: %zu table cases, options, capabilities, resources, osc and area\n", sizeof(cases) / sizeof(cases[0]) +
+                printf("ok: %zu table cases, options, capabilities, resources, osc, area and migrate\n", sizeof(cases) / sizeof(cases[0]) +
                        sizeof(vtnrs) / sizeof(vtnrs[0]) + sizeof(stats) / sizeof(stats[0]));
         return failures != 0;
 }

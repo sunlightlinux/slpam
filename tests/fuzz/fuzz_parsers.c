@@ -16,6 +16,7 @@
  *   make fuzz FUZZ_SECONDS=60
  */
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,6 +28,7 @@
 #include "options.h"
 #include "osc.h"
 #include "resources.h"
+#include "../../tools/migrate.h"
 #include "../../tools/pamconf.h"
 #include "../../tools/sshconf.h"
 
@@ -208,6 +210,44 @@ static void fuzz_sshconf(char *s, size_t len)
         sshconf_argv_free(av, ac);
 }
 
+/*
+ * slpam-audit --migrate on each line: a rewrite changes the module's
+ * basename and nothing else (one byte shorter, the same before it), and a
+ * rewritten line is not rewritten again.
+ */
+static void fuzz_migrate(const char *data, size_t len)
+{
+        char *copy = malloc(len + 1), *line, *save = NULL;
+
+        if (copy == NULL)
+                return;
+        memcpy(copy, data, len);
+        copy[len] = '\0';
+        for (line = strtok_r(copy, "\n", &save); line != NULL; line = strtok_r(NULL, "\n", &save)) {
+                char *out = NULL, *again = NULL;
+                int r = slpam_migrate_line(line, &out);
+                size_t n = strlen(line);
+                bool ok = false;
+
+                CHECK(r >= -2 && r <= 1);
+                if (r != 1) {
+                        CHECK(out == NULL);
+                        continue;
+                }
+                CHECK(strlen(out) == n - 1);
+                /* line = before + old basename + after, out = before + pam_slinit.so + after. */
+                for (size_t k = 0; !ok && k + 14 <= n; k++)
+                        ok = (strncmp(line + k, "pam_elogind.so", 14) == 0 ||
+                              strncmp(line + k, "pam_systemd.so", 14) == 0) &&
+                             memcmp(out, line, k) == 0 && strncmp(out + k, "pam_slinit.so", 13) == 0 &&
+                             strcmp(out + k + 13, line + k + 14) == 0;
+                CHECK(ok);
+                CHECK(slpam_migrate_line(out, &again) == 0);
+                free(out);
+        }
+        free(copy);
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
         char *s;
@@ -238,6 +278,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         case 5:
                 /* Raw bytes, NULs and all: a pam.d file is not a C string. */
                 fuzz_pamconf((const char *) data + 1, size - 1);
+                fuzz_migrate((const char *) data + 1, size - 1);
                 break;
         default:
                 fuzz_sshconf(s, size - 1);

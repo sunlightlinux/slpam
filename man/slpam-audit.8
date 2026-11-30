@@ -1,5 +1,5 @@
 .\" SPDX-License-Identifier: Apache-2.0
-.Dd November 27, 2026
+.Dd November 30, 2026
 .Dt SLPAM-AUDIT 8
 .Os Sunlight Linux
 .Sh NAME
@@ -10,6 +10,9 @@
 .Op Fl -root Ar dir
 .Op Fl -strict
 .Op Fl -quiet
+.Nm
+.Op Fl -root Ar dir
+.Fl -migrate
 .Sh DESCRIPTION
 .Nm
 reads every service in
@@ -57,6 +60,36 @@ on a kernel older than 5.6, as plain paths).
 Exit with status 1 on a warning as well as on an error.
 .It Fl -quiet
 Print errors and warnings only: no notes and no summary.
+.It Fl -migrate
+Print, on standard output, the change that moves every session stack from
+.Nm pam_elogind.so
+or
+.Nm pam_systemd.so
+to
+.Nm pam_slinit.so ,
+as a unified diff for
+.Xr patch 1
+.Fl p1 ,
+applied from the root.
+Only the module's name changes: a leading
+.Ql - ,
+the control, the arguments, comments and blanks stay as they were.
+A file reached through a symbolic link is changed where the link points,
+since
+.Xr patch 1
+refuses to change a link.
+A
+.Ql -session
+line whose module is not installed is left alone, as libpam skips it.
+A line whose module is on a continuation line is not rewritten; it is
+named on standard error, to be changed by hand.
+.Pp
+Nothing is written: the diff is for the administrator to read first.
+Errors and warnings, and what to run next, go to standard error.
+Cannot be combined with
+.Fl -strict
+or
+.Fl -quiet .
 .It Fl -help
 Print a summary of the options.
 .El
@@ -211,6 +244,9 @@ no warning).
 At least one error (or, with
 .Fl -strict ,
 warning).
+With
+.Fl -migrate ,
+also a line that has to be changed by hand.
 .It 2
 There was nothing to audit: no PAM services under the root, or the program
 was used wrongly.
@@ -229,7 +265,23 @@ From an installer, failing the step on anything worth a look:
 .Bd -literal -offset indent
 slpam-audit --root /mnt --strict --quiet || exit 1
 .Ed
+.Pp
+Moving a system from
+.Nm pam_elogind.so :
+read the change, apply it, then audit again:
+.Bd -literal -offset indent
+slpam-audit --migrate | less
+slpam-audit --migrate | patch -d / -p1 --dry-run
+slpam-audit --migrate | patch -d / -p1
+slpam-audit
+.Ed
+.Pp
+The same on an installer's target:
+.Bd -literal -offset indent
+slpam-audit --root /mnt --migrate | patch -d /mnt -p1
+.Ed
 .Sh SEE ALSO
+.Xr patch 1 ,
 .Xr pam.conf 5 ,
 .Xr sshd_config 5 ,
 .Xr pam_env 8 ,

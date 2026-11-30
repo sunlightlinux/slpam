@@ -1,0 +1,30 @@
+--- a/etc/pam.d/bracket
++++ b/etc/pam.d/bracket
+@@ -1,4 +1,4 @@
+ #%PAM-1.0
+ auth      required  pam_unix.so
+-session   [success=ok default=ignore]   /usr/lib/security/pam_elogind.so class=greeter # was pam_systemd.so
++session   [success=ok default=ignore]   /usr/lib/security/pam_slinit.so class=greeter # was pam_systemd.so
+ session   required  pam_unix.so
+--- a/etc/pam.d/twice
++++ b/etc/pam.d/twice
+@@ -1,4 +1,4 @@
+-session optional pam_elogind.so
++session optional pam_slinit.so
+ session required pam_unix.so
+ session required pam_limits.so
+ session required pam_env.so
+@@ -6,4 +6,4 @@
+ session required pam_lastlog.so
+ session required pam_motd.so
+ session required pam_mail.so
+-session optional pam_elogind.so debug
++session optional pam_slinit.so debug
+--- a/usr/share/slpam-fixture/shared
++++ b/usr/share/slpam-fixture/shared
+@@ -1,2 +1,2 @@
+ session required pam_unix.so
+--session optional pam_systemd.so
+\ No newline at end of file
++-session optional pam_slinit.so
+\ No newline at end of file

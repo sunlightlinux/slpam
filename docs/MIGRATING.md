@@ -47,6 +47,21 @@ says why each one matters.
 
 ## 2. Change the line
 
+`slpam-audit --migrate` prints the whole change as a diff, every file that
+names `pam_elogind.so` or `pam_systemd.so` in a session stack included,
+and writes nothing itself:
+
+```sh
+slpam-audit --migrate                          # read it
+slpam-audit --migrate | patch -d / -p1 --dry-run
+slpam-audit --migrate | patch -d / -p1
+```
+
+It changes the module's name and nothing else, and names on standard
+error any line it leaves to you (one whose module is on a continuation
+line). The rest of this section is what that diff does, and what to do
+by hand where `patch` is not wanted.
+
 In `/etc/pam.d/system-login` (Void's name for the shared login stack;
 Debian-style systems call it `common-session`):
 

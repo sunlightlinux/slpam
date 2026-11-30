@@ -4,6 +4,16 @@
 
 ### Added
 
+- **`slpam-audit --migrate`** prints, as a unified diff for `patch -p1`,
+  the change that moves every session stack from `pam_elogind.so` or
+  `pam_systemd.so` to `pam_slinit.so`, so a migration no longer means
+  finding and editing each file by hand. Only the module's name changes;
+  a file reached through a symlink is changed where the link points (patch
+  refuses links); a `-session` line whose module is not installed is left
+  alone; a line whose module is on a continuation line is named on
+  standard error and left to the administrator, with exit status 1. It
+  writes nothing. On Void's own `/etc/pam.d` the patched tree is
+  identical to the hand-migrated fixture.
 - **`XDG_SESSION_INCOMPLETE`**, as `pam_systemd` reads it since v258: a
   display manager that has not finished setting a session up gets one of
   class `user-incomplete`, which its owner upgrades to `user` with

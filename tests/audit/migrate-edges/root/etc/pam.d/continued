@@ -1,0 +1,3 @@
+#%PAM-1.0
+session optional \
+        pam_elogind.so

@@ -1,0 +1,10 @@
+--- a/etc/pam.d/system-login
++++ b/etc/pam.d/system-login
+@@ -15,6 +15,6 @@
+ session    optional   pam_motd.so          motd=/etc/motd
+ session    optional   pam_mail.so          dir=/var/mail standard quiet
+ -session   optional   pam_turnstile.so
+--session   optional   pam_elogind.so
++-session   optional   pam_slinit.so
+ -session   optional   pam_dumb_runtime_dir.so
+ session    required   pam_env.so

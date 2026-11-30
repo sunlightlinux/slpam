@@ -14,6 +14,11 @@ Where the configuration comes from:
 - `ubuntu-*`: Ubuntu 24.04's, from `ubuntu:24.04` with login,
   openssh-server and libpam-systemd installed, and the list of modules
   that put in `/usr/lib/x86_64-linux-gnu/security` as empty stand-ins.
+- `migrate-void` runs `--migrate` on `void-unmigrated` (its root is a
+  link to that tree); `migrate-edges` has what the rewrite must get right:
+  a bracketed control, a full module path, a comment naming the other
+  module, two hunks in one file, a file reached through a symlink, no
+  final newline, and a continuation it must leave alone.
 - Everything else is written for the one thing it checks; the case's name
   says what.
 

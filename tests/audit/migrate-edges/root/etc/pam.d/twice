@@ -1,0 +1,9 @@
+session optional pam_elogind.so
+session required pam_unix.so
+session required pam_limits.so
+session required pam_env.so
+session required pam_umask.so
+session required pam_lastlog.so
+session required pam_motd.so
+session required pam_mail.so
+session optional pam_elogind.so debug
