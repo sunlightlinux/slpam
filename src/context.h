@@ -130,6 +130,15 @@ bool slpam_desktop_safe(const char *desktop);
  */
 bool slpam_bus_unix_socket(const char *address, char *out, size_t n, bool *abstract);
 
+/*
+ * The class a session of `session_class` is registered as by a login
+ * daemon that does not know it: elogind 252 and systemd-logind before
+ * v256 know user, greeter, lock-screen and background only. user-early,
+ * user-light, user-early-light and user-incomplete fall back to user,
+ * background-light to background; NULL for any other class.
+ */
+const char *slpam_class_fallback(const char *session_class);
+
 /* True for the names a remote host takes when it is in fact this machine. */
 bool slpam_is_localhost(const char *host);
 

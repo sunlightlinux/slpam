@@ -329,6 +329,27 @@ class Registration(Case):
         self.assertEqual(r.env["XDG_SESSION_CLASS"], "user")
         self.assertIn("XDG_SESSION_ID", r.env)
 
+    def test_a_daemon_without_the_light_classes_gets_the_older_one(self):
+        # elogind 252 knows user and background, not user-light,
+        # background-light or user-early: the session is opened as the
+        # class each falls back to.
+        rec = os.path.join(USERDB, "etc", "userdb")
+        os.makedirs(rec, exist_ok=True)
+        path = os.path.join(rec, USER + ".user")
+        self.addCleanup(lambda: os.path.exists(path) and os.unlink(path))
+        with open(path, "w") as f:
+            json.dump({"userName": USER, "disposition": "system"}, f)
+        r = self.login(mode="oldclasses", tty="tty3")
+        self.assertEqual(r.opened, PAM_SUCCESS)
+        classes = [c["class"] for c in r.called("CreateSessionWithPIDFD")]
+        first = "user-early" if os.getuid() == 0 else "user-light"
+        self.assertEqual(classes, [first, "user"])
+        self.assertEqual(r.env["XDG_SESSION_CLASS"], "user")
+        # A background session of a system user: background-light, then background.
+        r = self.login(mode="oldclasses", tty=None)
+        classes = [c["class"] for c in r.called("CreateSessionWithPIDFD")]
+        self.assertEqual(classes, ["background-light", "background"])
+
     def test_the_class_retry_keeps_the_limits(self):
         # The class refusal is not the limits': both retries, in that
         # order, and the limits go only when the daemon refuses them.
@@ -946,6 +967,7 @@ class RealDaemon:
     """
 
     COMMAND = None  # set by each daemon's class
+    NEW_CLASSES = True  # knows systemd v256's classes (user-early, user-light, ...)
 
     @classmethod
     def setUpClass(cls):
@@ -993,7 +1015,9 @@ class RealDaemon:
         sid = r.env["XDG_SESSION_ID"]
         self.assertNotIn(sid, before)
         self.assertEqual((r.env["XDG_SEAT"], r.env["XDG_VTNR"]), ("seat0", "3"))
-        self.assertEqual((r.env["XDG_SESSION_TYPE"], r.env["XDG_SESSION_CLASS"]), ("tty", CONSOLE_CLASS))
+        # elogind 252 knows no user-early: the module falls back to user.
+        want = CONSOLE_CLASS if self.NEW_CLASSES else "user"
+        self.assertEqual((r.env["XDG_SESSION_TYPE"], r.env["XDG_SESSION_CLASS"]), ("tty", want))
         self.assertEqual(r.env["XDG_RUNTIME_DIR"], "/run/user/%d" % os.getuid())
         self.assertTrue(self.wait_gone(sid))
 
@@ -1281,6 +1305,7 @@ class SlinitLogind(RealDaemon, Case):
                  real_daemon_missing(ELOGIND, "SLPAM_E2E_ELOGIND") or "")
 class Elogind(RealDaemon, Case):
     COMMAND = [ELOGIND]
+    NEW_CLASSES = False
 
 
 class Credentials(Case):

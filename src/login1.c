@@ -297,6 +297,7 @@ static DBusMessage *call_create(pam_handle_t *handle, DBusConnection *conn,
          * and the call without properties.
          */
         for (int attempt = 0; attempt < 4; attempt++) {
+                const char *fallback;
                 DBusError err;
                 DBusMessage *m = dbus_message_new_method_call(SLPAM_LOGIN1_DEST, SLPAM_LOGIN1_PATH,
                                                               SLPAM_LOGIN1_IFACE,
@@ -320,21 +321,25 @@ static DBusMessage *call_create(pam_handle_t *handle, DBusConnection *conn,
                         continue;
                 }
                 /*
-                 * user-incomplete is systemd v256's; elogind 252, which a
+                 * user-early, user-light, background-light and
+                 * user-incomplete are systemd v256's; elogind 252, which a
                  * half-migrated system still runs, answers "Invalid
-                 * session class user-incomplete". The session is what it
-                 * was before XDG_SESSION_INCOMPLETE was read: user. Before
-                 * the properties' retry, which would otherwise drop the
-                 * limits for a refusal that is not theirs.
+                 * session class user-early" and the like. The session is
+                 * then registered as the class it falls back to, what
+                 * the module sent before it picked classes as pam_systemd
+                 * does. Before the properties' retry, which would
+                 * otherwise drop the limits for a refusal that is not
+                 * theirs.
                  */
-                if (c->session_class != NULL && strcmp(c->session_class, "user-incomplete") == 0 &&
-                    dbus_error_has_name(&err, DBUS_ERROR_INVALID_ARGS) && err.message != NULL &&
-                    strstr(err.message, "user-incomplete") != NULL) {
+                fallback = slpam_class_fallback(c->session_class);
+                if (fallback != NULL && dbus_error_has_name(&err, DBUS_ERROR_INVALID_ARGS) &&
+                    err.message != NULL && strstr(err.message, c->session_class) != NULL) {
                         pam_syslog(handle, LOG_WARNING,
-                                   "the login daemon does not know class user-incomplete (%s), "
-                                   "registering the session as class user", err.message);
+                                   "the login daemon does not know class %s (%s), "
+                                   "registering the session as class %s", c->session_class, err.message,
+                                   fallback);
                         dbus_error_free(&err);
-                        c->session_class = "user";
+                        c->session_class = fallback;
                         continue;
                 }
                 /*

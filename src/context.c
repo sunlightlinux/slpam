@@ -75,6 +75,18 @@ bool slpam_bus_unix_socket(const char *address, char *out, size_t n, bool *abstr
         return true;
 }
 
+const char *slpam_class_fallback(const char *session_class)
+{
+        static const char *const to_user[] = { "user-early", "user-light", "user-early-light", "user-incomplete" };
+
+        if (session_class == NULL)
+                return NULL;
+        for (size_t i = 0; i < sizeof(to_user) / sizeof(to_user[0]); i++)
+                if (strcmp(session_class, to_user[i]) == 0)
+                        return "user";
+        return strcmp(session_class, "background-light") == 0 ? "background" : NULL;
+}
+
 bool slpam_is_localhost(const char *host)
 {
         static const char *const names[] = {

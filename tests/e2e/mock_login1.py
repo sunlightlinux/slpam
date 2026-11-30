@@ -119,9 +119,12 @@ class Manager(dbus.service.Object):
                 MODE == "fifoexisting")
 
     def refuse(self, props=(), cls=""):
-        # elogind 252 and systemd-logind before v256 have no user-incomplete.
-        if MODE in ("noincomplete", "noprops") and cls == "user-incomplete":
-            raise Error("org.freedesktop.DBus.Error.InvalidArgs", "Invalid session class user-incomplete")
+        # elogind 252 and systemd-logind before v256 know these classes only.
+        if MODE in ("oldclasses", "noincomplete") and cls not in ("", "user", "greeter", "lock-screen",
+                                                                "background"):
+            raise Error("org.freedesktop.DBus.Error.InvalidArgs", "Invalid session class %s" % cls)
+        if MODE == "noprops" and cls == "user-incomplete":
+            raise Error("org.freedesktop.DBus.Error.InvalidArgs", "Invalid session class %s" % cls)
         if MODE == "noprops" and len(props) > 0:
             raise Error("System.Error.EBUSY", "Resource busy")
         if MODE == "busy":

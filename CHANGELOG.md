@@ -62,7 +62,10 @@
   it starts each user's service manager, as systemd does) had to guess
   them again for itself, and `XDG_SESSION_CLASS` said something else.
   A class given by `class=` or `XDG_SESSION_CLASS`, and the ones cron and
-  ssh set, stay as they are.
+  ssh set, stay as they are. A daemon that does not know these classes
+  (elogind 252, as on a half-migrated system) refuses them; the module
+  then registers the session as `user` or `background`, with a warning,
+  as it did with `user-incomplete` already.
 
 ## 1.13.0 — 2026-11-30
 

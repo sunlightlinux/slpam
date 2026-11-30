@@ -122,7 +122,10 @@ looks the same to slinit-logind whichever module registered it
   `background-light`. A light class gets no user service manager from
   slinit-logind (since 4.8.0 it starts one, as systemd starts
   `user@UID.service`), and an early one may log in before the system is
-  up. cron and ssh set their class themselves, so it stays;
+  up. cron and ssh set their class themselves, so it stays. A daemon
+  that does not know these classes (elogind 252, systemd-logind before
+  v256) refuses them; the module then registers the session as `user`
+  or `background`, with a warning, as it did before it picked them;
 - for a tty, seat and VT number are left to slinit-logind, which derives
   them from a virtual-console tty as systemd-logind does;
 - for an X display with no `XDG_VTNR`, the module asks the X server: it

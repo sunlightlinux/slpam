@@ -685,6 +685,24 @@ static void test_user_record(void)
         EXPECT("a zone name that leaves the tree", !slpam_time_zone_installed("../../etc/passwd"));
 }
 
+static void test_class_fallback(void)
+{
+        static const struct { const char *in, *want; } cases[] = {
+                { "user-early", "user" }, { "user-light", "user" }, { "user-early-light", "user" },
+                { "user-incomplete", "user" }, { "background-light", "background" },
+                { "user", NULL }, { "greeter", NULL }, { "background", NULL }, { "manager", NULL }, { NULL, NULL },
+        };
+
+        for (size_t i = 0; i < SLPAM_TEST_N(cases); i++) {
+                const char *got = slpam_class_fallback(cases[i].in);
+
+                if ((got == NULL) != (cases[i].want == NULL) || (got != NULL && strcmp(got, cases[i].want) != 0)) {
+                        printf("FAIL class_fallback(%s) = %s\n", show(cases[i].in), show(got));
+                        failures++;
+                }
+        }
+}
+
 static void test_migrate(void)
 {
         static const struct { const char *in, *want; int rc; } cases[] = {
@@ -903,6 +921,7 @@ int main(void)
         test_migrate();
         test_daemon_accepts();
         test_user_record();
+        test_class_fallback();
         test_bus_unix_socket();
 
         if (failures == 0)
