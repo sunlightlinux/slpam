@@ -1,6 +1,6 @@
 /etc/pam.d/locked:1: note: pam_slinit.so is required: when slinit-logind cannot be reached nobody logs in through 'locked'; 'optional' lets the login go on unregistered [locked]
 /etc/pam.d/locked:1: error: pam_slinit.so: class=Admin is not a session class systemd-logind and slinit-logind accept (user, greeter, lock-screen, background, ...): CreateSession is refused, so every login through this line fails [locked]
-/etc/pam.d/locked:1: error: pam_slinit.so: desktop= has a quote, a backslash or a control character, which slinit-logind refuses: CreateSession is refused, so every login through this line fails [locked]
+/etc/pam.d/locked:1: warning: pam_slinit.so: desktop= has a quote, a backslash or a control character, which systemd-logind and slinit-logind refuse; the module leaves it out and the session has no desktop [locked]
 /etc/pam.d/locked:1: error: pam_slinit.so: type=TTY is not a session type systemd-logind and slinit-logind accept (tty, x11, wayland, mir, web, unspecified): CreateSession is refused, so every login through this line fails [locked]
 /etc/pam.d/unlocked:1: warning: pam_slinit.so: class=usr is not a session class systemd-logind and slinit-logind accept (user, greeter, lock-screen, background, ...): CreateSession is refused, so logins through this line go on without a session [unlocked]
-slpam-audit: 3 services, 3 with pam_slinit.so: 3 errors, 1 warning, 1 note
+slpam-audit: 3 services, 3 with pam_slinit.so: 2 errors, 2 warnings, 1 note

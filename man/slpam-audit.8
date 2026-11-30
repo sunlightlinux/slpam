@@ -139,9 +139,11 @@ or
 .Cm desktop=
 that systemd-logind, and slinit-logind after 4.7.0, refuse in
 .Sy CreateSession :
-a class or type not in systemd's tables, or a desktop with a quote, a
-backslash or a control character.
+a class or type not in systemd's tables.
 Each login through the line then fails, or goes on without a session.
+A desktop with a quote, a backslash or a control character is a
+.Sy warning
+only: the module leaves it out, and the session has no desktop.
 .It
 .Sy note :
 the module's control is

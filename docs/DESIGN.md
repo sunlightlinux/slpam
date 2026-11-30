@@ -285,6 +285,13 @@ rest.
   a desktop of `x\nUID=0\nACTIVE=1` forged the record polkit reads.
   `pam_systemd` sends them and leaves it to systemd-logind, which
   refuses an unsafe desktop and quotes the rest.
+- **A desktop the daemon would refuse.** systemd-logind, and
+  slinit-logind after 4.7.0, refuse the whole session for a desktop with
+  a quote or a backslash in it. The desktop only describes the session,
+  so the module leaves it out with a warning instead; `pam_systemd` sends
+  it and the login fails. Type and class are sent as given: they decide
+  what the session is, and `slpam-audit` reports a bad one on the
+  module's line.
 - **`$XDG_RUNTIME_DIR/bus`.** `DBUS_SESSION_BUS_ADDRESS` is exported only
   when that name is itself a socket, not a symlink to something.
 

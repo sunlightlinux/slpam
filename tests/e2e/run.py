@@ -587,6 +587,17 @@ class NotTrusted(Case):
                           create["rhost"], create["ruser"]), ("tty", "user", "", "", "", ""))
         self.assertTrue(create["remote"], "a login from elsewhere was registered as local")
 
+    def test_a_desktop_the_daemon_would_refuse_is_left_out(self):
+        # systemd-logind refuses the session for it; the desktop only
+        # describes the session, so it goes and the session stays.
+        r = self.login(pamenv=["XDG_SESSION_DESKTOP=KDE\"x", "XDG_SESSION_TYPE=wayland"])
+        self.assertEqual(r.opened, PAM_SUCCESS)
+        create, = r.called("CreateSessionWithPIDFD")
+        self.assertEqual((create["desktop"], create["type"]), ("", "wayland"))
+        r = self.login(pamenv=["XDG_SESSION_DESKTOP=KDE:GNOME"])
+        create, = r.called("CreateSessionWithPIDFD")
+        self.assertEqual(create["desktop"], "KDE:GNOME")
+
     def test_a_tty_and_a_display_that_are_not_utf8(self):
         r = self.login(tty=b"tty\xff", args=["--display", b":\xff", "--ruser", b"\xff"])
         self.assertEqual(r.status, 0, "the process was ended by signal %d" % -r.status)

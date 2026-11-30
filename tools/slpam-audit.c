@@ -754,11 +754,12 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
                                "pam_slinit.so: type=%s is not a session type systemd-logind and slinit-logind accept "
                                "(tty, x11, wayland, mir, web, unspecified): CreateSession is refused, "
                                "so %s", o.type, outcome);
+                /* The module leaves such a desktop out rather than send it. */
                 if (!slpam_desktop_safe(o.desktop))
-                        report(slinit->file, slinit->lineno, service, locks_out ? ERROR : WARNING,
+                        report(slinit->file, slinit->lineno, service, WARNING,
                                "pam_slinit.so: desktop= has a quote, a backslash or a control "
-                               "character, which slinit-logind refuses: CreateSession is refused, so %s",
-                               outcome);
+                               "character, which systemd-logind and slinit-logind refuse; the module "
+                               "leaves it out and the session has no desktop");
         }
         if (strcmp(slinit->control, "required") == 0 || strcmp(slinit->control, "requisite") == 0)
                 report(slinit->file, slinit->lineno, service, NOTE,

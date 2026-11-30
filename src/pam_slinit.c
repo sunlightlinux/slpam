@@ -396,6 +396,17 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
                                      slpam_env(handle, o.debug, "XDG_SESSION_CLASS", o.session_class));
         c.desktop = slpam_utf8(handle, "the session desktop",
                                slpam_env(handle, o.debug, "XDG_SESSION_DESKTOP", o.desktop));
+        /*
+         * systemd-logind, and slinit-logind after 4.7.0, refuse the whole
+         * session for a desktop with a quote or a backslash in it. The
+         * desktop only describes the session; it is left out instead, as
+         * a string that is not UTF-8 is.
+         */
+        if (!slpam_desktop_safe(c.desktop)) {
+                pam_syslog(handle, LOG_WARNING,
+                           "the session desktop has a quote or a backslash in it, ignoring it");
+                c.desktop = NULL;
+        }
         inhibit = slpam_utf8(handle, "the inhibit list", slpam_env(handle, o.debug, "XDG_SESSION_INHIBIT", o.inhibit));
         inhibit_why = slpam_utf8(handle, "the inhibit reason",
                                  slpam_env(handle, o.debug, "XDG_SESSION_INHIBIT_WHY", o.inhibit_why));
