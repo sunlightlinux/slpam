@@ -285,15 +285,18 @@ static bool refusal_is_final(const DBusError *err)
 }
 
 static DBusMessage *call_create(pam_handle_t *handle, DBusConnection *conn,
-                                const struct slpam_context *c, uid_t uid,
+                                struct slpam_context *c, uid_t uid,
                                 const struct slpam_property *props, size_t n_props, bool *busy)
 {
         int pidfd = (int) syscall(SYS_pidfd_open, getpid(), 0);
         bool with_pidfd = pidfd >= 0 && dbus_connection_can_send_type(conn, DBUS_TYPE_UNIX_FD);
         DBusMessage *reply = NULL;
 
-        /* At most: the pidfd call, the pid call, and the pid call without properties. */
-        for (int attempt = 0; attempt < 3; attempt++) {
+        /*
+         * At most: the pidfd call, the pid call, the call as class user,
+         * and the call without properties.
+         */
+        for (int attempt = 0; attempt < 4; attempt++) {
                 DBusError err;
                 DBusMessage *m = dbus_message_new_method_call(SLPAM_LOGIN1_DEST, SLPAM_LOGIN1_PATH,
                                                               SLPAM_LOGIN1_IFACE,
@@ -314,6 +317,24 @@ static DBusMessage *call_create(pam_handle_t *handle, DBusConnection *conn,
                 if (with_pidfd && dbus_error_has_name(&err, DBUS_ERROR_UNKNOWN_METHOD)) {
                         dbus_error_free(&err);
                         with_pidfd = false;
+                        continue;
+                }
+                /*
+                 * user-incomplete is systemd v256's; elogind 252, which a
+                 * half-migrated system still runs, answers "Invalid
+                 * session class user-incomplete". The session is what it
+                 * was before XDG_SESSION_INCOMPLETE was read: user. Before
+                 * the properties' retry, which would otherwise drop the
+                 * limits for a refusal that is not theirs.
+                 */
+                if (c->session_class != NULL && strcmp(c->session_class, "user-incomplete") == 0 &&
+                    dbus_error_has_name(&err, DBUS_ERROR_INVALID_ARGS) && err.message != NULL &&
+                    strstr(err.message, "user-incomplete") != NULL) {
+                        pam_syslog(handle, LOG_WARNING,
+                                   "the login daemon does not know class user-incomplete (%s), "
+                                   "registering the session as class user", err.message);
+                        dbus_error_free(&err);
+                        c->session_class = "user";
                         continue;
                 }
                 /*
@@ -354,7 +375,7 @@ static DBusMessage *call_create(pam_handle_t *handle, DBusConnection *conn,
 }
 
 int slpam_login1_create_session(pam_handle_t *handle, DBusConnection *conn,
-                                const struct slpam_context *c, uid_t uid,
+                                struct slpam_context *c, uid_t uid,
                                 const struct slpam_property *props, size_t n_props,
                                 struct slpam_session *out)
 {

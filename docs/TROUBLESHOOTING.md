@@ -48,6 +48,7 @@ the login goes on without a session; with `required` it is refused.
 | `cannot acquire inhibit lock for '…': …` | warning | `inhibit=` was asked for and the daemon said no. The login goes on. | The daemon's reason follows; often a `what` it does not know. |
 | `cannot keep the inhibit lock` / `cannot parse the Inhibit reply: …` | warning | The lock was granted but could not be held. | Report it. |
 | `the system bus is not accepting connections (its listen queue is full); not waiting for it` | err | dbus-daemon has stopped accepting connections and its queue is full. The login goes on (with `optional`) at once instead of hanging. | As for the authentication timeout above: look at dbus-daemon. |
+| `the login daemon does not know class user-incomplete (…), registering the session as class user` | warning | `XDG_SESSION_INCOMPLETE` was set and the daemon (elogind 252, an older systemd-logind) has no such class. The session is opened as `user`. | Nothing; slinit-logind knows the class. |
 | `… has a control character in it, ignoring it` | warning | A PAM item or `XDG_*` value has a newline, tab or DEL; it is left out, as is invalid UTF-8. | Whoever sets the variable; `debug` says where it came from. |
 | `… is not valid UTF-8, ignoring it` | warning | A PAM item or `XDG_*` value cannot go into a D-Bus message; it is left out. | Usually a remote host name from reverse DNS. |
 | `area '…' is not a valid file name, ignoring` | warning | `area=` or `XDG_AREA` has a `/`, is `.`/`..`, or is too long. | Fix the name. |

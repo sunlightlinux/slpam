@@ -158,7 +158,12 @@ says so for a session it has not finished setting up (a password change,
 a first-login wizard), and the session's owner upgrades it with
 `Session.SetClass("user")` once it is. slinit-logind accepts that call
 only from `user-incomplete`, and only from the owner. Asked for any other
-class, the flag is logged and ignored, as `pam_systemd` ignores it.
+class, the flag is logged and ignored, as `pam_systemd` ignores it. A
+daemon that does not know the class (elogind 252, which a half-migrated
+system still runs, and systemd-logind before v256) answers `Invalid
+session class user-incomplete`; the module registers the session as
+`user` instead, with a warning, as it would have been before the flag was
+read. `pam_systemd` needs no such retry: it ships with its logind.
 
 ## What else it does, as `pam_systemd` does
 

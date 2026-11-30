@@ -118,7 +118,10 @@ class Manager(dbus.service.Object):
                 "seat0" if on_seat else "", dbus.UInt32(3 if on_seat else 0),
                 MODE == "fifoexisting")
 
-    def refuse(self, props=()):
+    def refuse(self, props=(), cls=""):
+        # elogind 252 and systemd-logind before v256 have no user-incomplete.
+        if MODE in ("noincomplete", "noprops") and cls == "user-incomplete":
+            raise Error("org.freedesktop.DBus.Error.InvalidArgs", "Invalid session class user-incomplete")
         if MODE == "noprops" and len(props) > 0:
             raise Error("System.Error.EBUSY", "Resource busy")
         if MODE == "busy":
@@ -136,7 +139,7 @@ class Manager(dbus.service.Object):
                properties=properties(props))
         if MODE == "old":
             raise Error("org.freedesktop.DBus.Error.UnknownMethod", "no such method")
-        self.refuse(props)
+        self.refuse(props, str(cls))
         return self.reply(int(uid), str(tty))
 
     @dbus.service.method(IFACE, in_signature="uusssssussbssa(sv)", out_signature="soshusub")

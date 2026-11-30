@@ -60,7 +60,10 @@
   class `user-incomplete`, which its owner upgrades to `user` with
   `Session.SetClass`. Only `user` can be incomplete; for any other class,
   and for a value that is not a yes or no, the module logs a warning and
-  goes on as before.
+  goes on as before. A daemon that does not know the class (elogind 252,
+  systemd-logind before v256) refuses it; the module then registers the
+  session, and exports its class, as `user`, with a warning, rather than
+  fail the login.
 
 ## 1.12.0 — 2026-11-29
 

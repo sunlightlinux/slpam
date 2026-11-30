@@ -300,6 +300,24 @@ class Registration(Case):
         create, = r.called("CreateSessionWithPIDFD")
         self.assertEqual(create["class"], "greeter")
 
+    def test_a_daemon_without_user_incomplete_gets_user(self):
+        # elogind 252 refuses the class; the session is opened as user,
+        # and exported as user, as before XDG_SESSION_INCOMPLETE was read.
+        r = self.login(mode="noincomplete", pamenv=["XDG_SESSION_INCOMPLETE=yes"])
+        self.assertEqual(r.opened, PAM_SUCCESS)
+        classes = [c["class"] for c in r.called("CreateSessionWithPIDFD")]
+        self.assertEqual(classes, ["user-incomplete", "user"])
+        self.assertEqual(r.env["XDG_SESSION_CLASS"], "user")
+        self.assertIn("XDG_SESSION_ID", r.env)
+
+    def test_the_class_retry_keeps_the_limits(self):
+        # The class refusal is not the limits': both retries, in that
+        # order, and the limits go only when the daemon refuses them.
+        r = self.login(mode="noprops", pamenv=["XDG_SESSION_INCOMPLETE=yes"], data=["systemd.tasks_max=50"])
+        self.assertEqual(r.opened, PAM_SUCCESS)
+        calls = [(c["class"], len(c["properties"])) for c in r.called("CreateSessionWithPIDFD")]
+        self.assertEqual(calls, [("user-incomplete", 1), ("user", 1), ("user", 0)])
+
     def test_an_unreadable_incomplete_flag_is_no(self):
         r = self.login(pamenv=["XDG_SESSION_INCOMPLETE=maybe"])
         create, = r.called("CreateSessionWithPIDFD")
@@ -928,6 +946,14 @@ class RealDaemon:
                 break
             time.sleep(0.05)
         self.assertEqual(held, [], "the inhibitor outlived the session and its process")
+
+    def test_an_incomplete_session_opens_whatever_the_daemon_knows(self):
+        # user-incomplete on a daemon that knows it; user on one that does
+        # not (elogind 252 refuses the class): a session either way.
+        r = self.login(mode="real", tty="tty9", pamenv=["XDG_SESSION_INCOMPLETE=yes"])
+        self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+        self.assertIn("XDG_SESSION_ID", r.env)
+        self.assertIn(r.env["XDG_SESSION_CLASS"], ("user-incomplete", "user"))
 
     def test_a_greeter_and_a_remote_login(self):
         r = self.login(mode="real", tty="ssh", args=["--rhost", "198.51.100.7"])

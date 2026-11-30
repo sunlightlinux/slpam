@@ -185,7 +185,7 @@ static size_t session_properties(pam_handle_t *handle, const struct slpam_option
  * slinit-logind answering that the caller is in a session already.
  */
 static int register_session(pam_handle_t *handle, const struct slpam_options *o,
-                            const struct slpam_context *c, const struct passwd *pw,
+                            struct slpam_context *c, const struct passwd *pw,
                             char **runtime_out, char **session_id)
 {
         struct slpam_property props[SLPAM_LIMITS_MAX];

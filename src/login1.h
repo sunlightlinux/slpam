@@ -91,9 +91,13 @@ enum {
  * props are the session's properties (resources.h), n_props of them.
  *
  * SLPAM_CREATE_OK fills *out; anything else leaves it zeroed.
+ *
+ * c->session_class may change: a daemon that does not know class
+ * user-incomplete (elogind 252, systemd-logind before v256) refuses it,
+ * and the session is then registered, and its class exported, as user.
  */
 int slpam_login1_create_session(pam_handle_t *handle, DBusConnection *conn,
-                                const struct slpam_context *c, uid_t uid,
+                                struct slpam_context *c, uid_t uid,
                                 const struct slpam_property *props, size_t n_props,
                                 struct slpam_session *out);
 
