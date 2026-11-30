@@ -789,6 +789,51 @@ class NotTrusted(Case):
         self.assertLess(r.seconds, 20, "the login waited %.1f s on a bus that never answered" % r.seconds)
         self.assertGreater(r.seconds, 9, "gave up before the deadline")
 
+    def test_a_bus_whose_queue_is_full_does_not_hold_the_login(self):
+        # The ten seconds above bound the handshake, not libdbus's connect(),
+        # which blocks for as long as the bus's listen queue stays full: a
+        # dbus-daemon that stopped accepting fills it with the logins that
+        # give up. A module whose bus is a socket nobody accepts on, with
+        # its queue full, must fail the login at once (a probe connect()
+        # that does not block), not wait for ever.
+        d = tempfile.mkdtemp(prefix="slpam-q", dir="/tmp")  # short: sun_path, and libdbus's 99 bytes
+        self.addCleanup(shutil.rmtree, d)
+        sock = os.path.join(d, "bus")
+        listener = socket.socket(socket.AF_UNIX)
+        self.addCleanup(listener.close)
+        listener.bind(sock)
+        listener.listen(0)
+        queued = []
+        for _ in range(4):
+            c = socket.socket(socket.AF_UNIX)
+            c.setblocking(False)
+            try:
+                c.connect(sock)
+            except BlockingIOError:
+                c.close()
+                break
+            queued.append(c)
+            self.addCleanup(c.close)
+        module = os.path.join(BUILD, "pam_slinit_fullqueue.so")
+        run(os.environ.get("MAKE", "make"), "-B", "-s", "-C", ROOT, "MODULE=" + module,
+            "SYSTEM_BUS_ADDRESS=unix:path=" + sock, "USERDB_ROOT=" + USERDB, module)
+        pamd = os.path.join(self.dir, "pam.d-queue")
+        os.makedirs(pamd)
+        with open(os.path.join(pamd, "svc"), "w") as f:
+            f.write("session required %s\n" % module)
+        report = os.path.join(self.dir, "report-queue")
+        started = time.monotonic()
+        proc = subprocess.run([os.path.join(BUILD, "pamapp"), USER, pamd, report, "--tty", "tty3"],
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=60)
+        seconds = time.monotonic() - started
+        with open(report) as f:
+            r = Login(proc.returncode, f.read(), [], b"", seconds)
+        self.assertTrue(queued, "could not fill the listen queue")
+        self.assertEqual(r.status, 0)
+        self.assertNotEqual(r.opened, PAM_SUCCESS)
+        self.assertLess(seconds, 5, "the login waited %.1f s on a bus with a full queue" % seconds)
+
     def test_an_x_server_that_does_not_answer_holds_the_login_two_seconds(self):
         display = 7391
         name = "\0/tmp/.X11-unix/X%d" % display
