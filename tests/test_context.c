@@ -19,6 +19,8 @@
 
 static int failures;
 
+#define SLPAM_TEST_N(a) (sizeof(a) / sizeof((a)[0]))
+
 static const char *show(const char *s)
 {
         return s != NULL ? s : "(null)";
@@ -500,6 +502,36 @@ static void test_area(void)
         expect_int("no temporary directories left", system(path), 0);
 }
 
+static void test_daemon_accepts(void)
+{
+        static const char *const types_ok[] = { NULL, "", "tty", "x11", "wayland", "mir", "web", "unspecified" };
+        static const char *const types_bad[] = { "TTY", "xorg", "tty ", "web\n" };
+        static const char *const classes_ok[] = { NULL, "", "user", "user-incomplete", "greeter", "lock-screen",
+                                                   "background", "background-light", "manager-early", "none" };
+        static const char *const classes_bad[] = { "User", "admin", "user\n", "greeter-" };
+        static const char *const desktops_ok[] = { NULL, "", "GNOME", "KDE:*?[", "Plasma 6", "\xc3\xa9t\xc3\xa9" };
+        static const char *const desktops_bad[] = { "a\"b", "a'b", "a\\b", "a\nUID=0", "a\tb", "a\x7f" };
+
+        for (size_t i = 0; i < SLPAM_TEST_N(types_ok); i++)
+                if (!slpam_session_type_known(types_ok[i]))
+                        printf("FAIL type %s refused\n", show(types_ok[i])), failures++;
+        for (size_t i = 0; i < SLPAM_TEST_N(types_bad); i++)
+                if (slpam_session_type_known(types_bad[i]))
+                        printf("FAIL type %s accepted\n", show(types_bad[i])), failures++;
+        for (size_t i = 0; i < SLPAM_TEST_N(classes_ok); i++)
+                if (!slpam_session_class_known(classes_ok[i]))
+                        printf("FAIL class %s refused\n", show(classes_ok[i])), failures++;
+        for (size_t i = 0; i < SLPAM_TEST_N(classes_bad); i++)
+                if (slpam_session_class_known(classes_bad[i]))
+                        printf("FAIL class %s accepted\n", show(classes_bad[i])), failures++;
+        for (size_t i = 0; i < SLPAM_TEST_N(desktops_ok); i++)
+                if (!slpam_desktop_safe(desktops_ok[i]))
+                        printf("FAIL desktop %s refused\n", show(desktops_ok[i])), failures++;
+        for (size_t i = 0; i < SLPAM_TEST_N(desktops_bad); i++)
+                if (slpam_desktop_safe(desktops_bad[i]))
+                        printf("FAIL desktop %s accepted\n", show(desktops_bad[i])), failures++;
+}
+
 static void test_migrate(void)
 {
         static const struct { const char *in, *want; int rc; } cases[] = {
@@ -658,6 +690,7 @@ int main(void)
         test_osc();
         test_area();
         test_migrate();
+        test_daemon_accepts();
 
         if (failures == 0)
                 printf("ok: %zu table cases, options, capabilities, resources, osc, area and migrate\n", sizeof(cases) / sizeof(cases[0]) +

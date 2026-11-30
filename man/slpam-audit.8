@@ -125,6 +125,24 @@ twice in one stack.
 an argument the module does not know, or cannot parse, which it ignores.
 The check uses the module's own argument parser.
 .It
+.Sy error
+when the line is
+.Cm required
+or
+.Cm requisite ,
+else
+.Sy warning :
+a
+.Cm class= ,
+.Cm type=
+or
+.Cm desktop=
+that systemd-logind, and slinit-logind after 4.7.0, refuse in
+.Sy CreateSession :
+a class or type not in systemd's tables, or a desktop with a quote, a
+backslash or a control character.
+Each login through the line then fails, or goes on without a session.
+.It
 .Sy note :
 the module's control is
 .Cm required

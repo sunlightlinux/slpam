@@ -11,6 +11,44 @@ static bool empty(const char *s)
         return s == NULL || *s == '\0';
 }
 
+bool slpam_session_type_known(const char *type)
+{
+        static const char *const types[] = { "unspecified", "tty", "x11", "wayland", "mir", "web" };
+
+        if (empty(type))
+                return true;
+        for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++)
+                if (strcmp(type, types[i]) == 0)
+                        return true;
+        return false;
+}
+
+bool slpam_session_class_known(const char *session_class)
+{
+        static const char *const classes[] = {
+                "user", "user-early", "user-incomplete", "user-light", "user-early-light", "greeter",
+                "lock-screen", "background", "background-light", "manager", "manager-early", "none",
+        };
+
+        if (empty(session_class))
+                return true;
+        for (size_t i = 0; i < sizeof(classes) / sizeof(classes[0]); i++)
+                if (strcmp(session_class, classes[i]) == 0)
+                        return true;
+        return false;
+}
+
+bool slpam_desktop_safe(const char *desktop)
+{
+        if (empty(desktop))
+                return true;
+        /* UTF-8 validity is the module's to check (slpam_utf8), not this. */
+        for (const unsigned char *p = (const unsigned char *) desktop; *p != '\0'; p++)
+                if (*p < ' ' || *p == 0x7f || *p == '\\' || *p == '"' || *p == '\'')
+                        return false;
+        return true;
+}
+
 bool slpam_is_localhost(const char *host)
 {
         static const char *const names[] = {

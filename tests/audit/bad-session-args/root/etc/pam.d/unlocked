@@ -1,0 +1,1 @@
+session optional pam_slinit.so class=usr

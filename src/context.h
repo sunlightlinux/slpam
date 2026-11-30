@@ -67,6 +67,19 @@ void slpam_context_settle(struct slpam_context *c);
  */
 bool slpam_context_incomplete_ignored(const struct slpam_context *c);
 
+/*
+ * What systemd-logind accepts in CreateSession, and slinit-logind after
+ * 4.7.0 with it (manager_create_session_by_bus): a type from its table, a
+ * class from its table other than "none" (which the module handles
+ * itself, by registering nothing), and a desktop that passes
+ * string_is_safe() with globs allowed: no control character, quote or
+ * backslash. Empty is accepted by all three. For slpam-audit, which
+ * warns about a pam.d line the daemon would refuse.
+ */
+bool slpam_session_type_known(const char *type);
+bool slpam_session_class_known(const char *session_class);
+bool slpam_desktop_safe(const char *desktop);
+
 /* True for the names a remote host takes when it is in fact this machine. */
 bool slpam_is_localhost(const char *host);
 

@@ -40,6 +40,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 
+#include "../src/context.h"
 #include "../src/options.h"
 #include "migrate.h"
 #include "pamconf.h"
@@ -730,9 +731,34 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
 
         {
                 struct option_warning w = { slinit, service };
+                struct slpam_options o = { 0 };
+                bool locks_out = strcmp(slinit->control, "required") == 0 ||
+                                 strcmp(slinit->control, "requisite") == 0;
+                const char *outcome = locks_out ? "every login through this line fails" :
+                                                  "logins through this line go on without a session";
 
-                slpam_options_parse(&(struct slpam_options){ 0 }, slinit->nargs,
-                                           (const char *const *) slinit->args, 0, warn_option, &w);
+                slpam_options_parse(&o, slinit->nargs, (const char *const *) slinit->args, 0,
+                                    warn_option, &w);
+                /*
+                 * The daemon refuses these, as systemd-logind does, and the
+                 * module cannot help it: a typo here is a refused session
+                 * at every login.
+                 */
+                if (!slpam_session_class_known(o.session_class))
+                        report(slinit->file, slinit->lineno, service, locks_out ? ERROR : WARNING,
+                               "pam_slinit.so: class=%s is not a session class systemd-logind and slinit-logind accept "
+                               "(user, greeter, lock-screen, background, ...): CreateSession is refused, "
+                               "so %s", o.session_class, outcome);
+                if (!slpam_session_type_known(o.type))
+                        report(slinit->file, slinit->lineno, service, locks_out ? ERROR : WARNING,
+                               "pam_slinit.so: type=%s is not a session type systemd-logind and slinit-logind accept "
+                               "(tty, x11, wayland, mir, web, unspecified): CreateSession is refused, "
+                               "so %s", o.type, outcome);
+                if (!slpam_desktop_safe(o.desktop))
+                        report(slinit->file, slinit->lineno, service, locks_out ? ERROR : WARNING,
+                               "pam_slinit.so: desktop= has a quote, a backslash or a control "
+                               "character, which slinit-logind refuses: CreateSession is refused, so %s",
+                               outcome);
         }
         if (strcmp(slinit->control, "required") == 0 || strcmp(slinit->control, "requisite") == 0)
                 report(slinit->file, slinit->lineno, service, NOTE,

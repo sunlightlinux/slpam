@@ -1,0 +1,1 @@
+session required pam_slinit.so class=Admin type=TTY desktop=KDE"

@@ -8,6 +8,12 @@
   environment, the process's, or a module argument), as `pam_systemd`
   does since v263: the first question when a session comes out a greeter
   or on the wrong seat.
+- **`slpam-audit` reports a `class=`, `type=` or `desktop=` the daemon
+  would refuse**: a class or type outside systemd's tables, or a desktop
+  with a quote, a backslash or a control character, which systemd-logind
+  refuses in `CreateSession`, as slinit-logind does after 4.7.0. An
+  error on a `required` or `requisite` line, where every login through it
+  would fail; a warning otherwise.
 - **`slpam-audit --migrate`** prints, as a unified diff for `patch -p1`,
   the change that moves every session stack from `pam_elogind.so` or
   `pam_systemd.so` to `pam_slinit.so`, so a migration no longer means
