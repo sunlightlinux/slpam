@@ -184,7 +184,7 @@ jobs:
   real-daemon:
     runs-on: ubuntu-latest
     env:
-      SLINIT_TAG: v4.4.0
+      SLINIT_TAG: v4.8.0
     steps:
       - uses: actions/checkout@v7
 
