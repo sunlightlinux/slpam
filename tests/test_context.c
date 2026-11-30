@@ -532,6 +532,37 @@ static void test_daemon_accepts(void)
                         printf("FAIL desktop %s accepted\n", show(desktops_bad[i])), failures++;
 }
 
+static void test_bus_unix_socket(void)
+{
+        static const struct { const char *in, *want; bool abstract; } cases[] = {
+                { "unix:path=/run/dbus/system_bus_socket", "/run/dbus/system_bus_socket", false },
+                { "unix:path=/run/dbus/s,guid=0123", "/run/dbus/s", false },
+                { "unix:abstract=/tmp/dbus-x", "/tmp/dbus-x", true },
+                /* Left to libdbus: */
+                { "unix:path=/a;unix:path=/b", NULL, false },
+                { "unix:path=/run/a%20b", NULL, false },
+                { "unix:path=", NULL, false },
+                { "tcp:host=localhost,port=1", NULL, false },
+                { "unixexec:path=/bin/sh", NULL, false },
+                { "unix:runtime=yes", NULL, false },
+                { NULL, NULL, false },
+        };
+        char out[108], tiny[4];
+        bool abstract = false;
+
+        for (size_t i = 0; i < SLPAM_TEST_N(cases); i++) {
+                bool ok = slpam_bus_unix_socket(cases[i].in, out, sizeof(out), &abstract);
+
+                if (ok != (cases[i].want != NULL))
+                        printf("FAIL bus_unix_socket(%s) = %d\n", show(cases[i].in), ok), failures++;
+                else if (ok && (strcmp(out, cases[i].want) != 0 || abstract != cases[i].abstract))
+                        printf("FAIL bus_unix_socket(%s) = %s/%d\n", show(cases[i].in), out, abstract),
+                                failures++;
+        }
+        if (slpam_bus_unix_socket("unix:path=/long", tiny, sizeof(tiny), &abstract))
+                printf("FAIL a name that does not fit was accepted\n"), failures++;
+}
+
 static void test_migrate(void)
 {
         static const struct { const char *in, *want; int rc; } cases[] = {
@@ -691,6 +722,7 @@ int main(void)
         test_area();
         test_migrate();
         test_daemon_accepts();
+        test_bus_unix_socket();
 
         if (failures == 0)
                 printf("ok: %zu table cases, options, capabilities, resources, osc, area and migrate\n", sizeof(cases) / sizeof(cases[0]) +

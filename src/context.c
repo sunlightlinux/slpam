@@ -49,6 +49,32 @@ bool slpam_desktop_safe(const char *desktop)
         return true;
 }
 
+bool slpam_bus_unix_socket(const char *address, char *out, size_t n, bool *abstract)
+{
+        const char *v, *end;
+        size_t len;
+
+        if (address == NULL || strchr(address, ';') != NULL || strncmp(address, "unix:", 5) != 0)
+                return false;
+        address += 5;
+        /* The key is the first one; a guid= or other key may follow. */
+        if (strncmp(address, "path=", 5) == 0) {
+                *abstract = false;
+                v = address + 5;
+        } else if (strncmp(address, "abstract=", 9) == 0) {
+                *abstract = true;
+                v = address + 9;
+        } else
+                return false;
+        end = strchr(v, ',');
+        len = end != NULL ? (size_t) (end - v) : strlen(v);
+        if (len == 0 || len >= n || memchr(v, '%', len) != NULL)
+                return false;
+        memcpy(out, v, len);
+        out[len] = '\0';
+        return true;
+}
+
 bool slpam_is_localhost(const char *host)
 {
         static const char *const names[] = {

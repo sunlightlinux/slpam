@@ -45,10 +45,19 @@ const char *slpam_item(pam_handle_t *handle, int type)
 
 const char *slpam_utf8(pam_handle_t *handle, const char *what, const char *s)
 {
-        if (s == NULL || dbus_validate_utf8(s, NULL))
+        if (s == NULL)
                 return s;
-        pam_syslog(handle, LOG_WARNING, "%s is not valid UTF-8, ignoring it", what);
-        return NULL;
+        if (!dbus_validate_utf8(s, NULL)) {
+                pam_syslog(handle, LOG_WARNING, "%s is not valid UTF-8, ignoring it", what);
+                return NULL;
+        }
+        for (const unsigned char *p = (const unsigned char *) s; *p != '\0'; p++)
+                if (*p < ' ' || *p == 0x7f) {
+                        pam_syslog(handle, LOG_WARNING, "%s has a control character in it, ignoring it",
+                                   what);
+                        return NULL;
+                }
+        return s;
 }
 
 int slpam_put(pam_handle_t *handle, const char *key, const char *value)

@@ -3,17 +3,21 @@
 #define _GNU_SOURCE
 
 #include <errno.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <time.h>
 #include <string.h>
 #include <syslog.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/syscall.h>
 
 #include <security/pam_ext.h>
 
+#include "context.h"
 #include "login1.h"
 #include "pamutil.h"
 
@@ -110,11 +114,56 @@ static bool bus_register(pam_handle_t *handle, DBusConnection *conn)
  * run the caller's program as root. sd-bus reads the variable with
  * secure_getenv(); this module does not read it at all.
  */
+/*
+ * Whether the bus can take a connection now, without waiting. libdbus
+ * connects with a blocking connect() and bounds nothing until after it:
+ * when dbus-daemon has stopped accepting and its listen queue is full,
+ * that connect() waits for ever, before the ten-second handshake bound
+ * (bus_register) can start, and every login waits with it. A
+ * non-blocking connect() to a unix socket with a full queue fails at once
+ * with EAGAIN instead. libdbus cannot be handed this socket, so the probe
+ * is closed and libdbus connects on its own: the window between the two
+ * remains, but a queue that is already full is reported, not waited on.
+ * false only for that case; anything else is left for libdbus to report.
+ */
+static bool bus_accepting(pam_handle_t *handle)
+{
+        struct sockaddr_un sa = { .sun_family = AF_UNIX };
+        bool abstract = false;
+        socklen_t len;
+        int fd, r;
+
+        if (!slpam_bus_unix_socket(SLPAM_SYSTEM_BUS_ADDRESS, sa.sun_path + 1, sizeof(sa.sun_path) - 1,
+                                   &abstract))
+                return true;
+        if (!abstract)
+                memmove(sa.sun_path, sa.sun_path + 1, sizeof(sa.sun_path) - 1);
+        len = (socklen_t) (offsetof(struct sockaddr_un, sun_path) + (abstract ? 1 : 0) +
+                           strlen(sa.sun_path + (abstract ? 1 : 0)) + (abstract ? 0 : 1));
+        fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        if (fd < 0)
+                return true;
+        do
+                r = connect(fd, (struct sockaddr *) &sa, len);
+        while (r < 0 && errno == EINTR);
+        if (r < 0 && errno == EAGAIN) {
+                pam_syslog(handle, LOG_ERR,
+                           "the system bus is not accepting connections (its listen queue is full); "
+                           "not waiting for it");
+                close(fd);
+                return false;
+        }
+        close(fd);
+        return true;
+}
+
 DBusConnection *slpam_bus_open(pam_handle_t *handle)
 {
         DBusError err;
         DBusConnection *conn;
 
+        if (!bus_accepting(handle))
+                return NULL;
         dbus_error_init(&err);
         conn = dbus_connection_open_private(SLPAM_SYSTEM_BUS_ADDRESS, &err);
         if (conn == NULL) {

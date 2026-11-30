@@ -80,6 +80,15 @@ bool slpam_session_type_known(const char *type);
 bool slpam_session_class_known(const char *session_class);
 bool slpam_desktop_safe(const char *desktop);
 
+/*
+ * The socket a D-Bus address names, when it is one plain unix:path= or
+ * unix:abstract= address: the name into out (n bytes), *abstract set, and
+ * true. False for anything else (another transport, several addresses,
+ * a %-escaped value, a name that does not fit), which the caller then
+ * leaves to libdbus alone.
+ */
+bool slpam_bus_unix_socket(const char *address, char *out, size_t n, bool *abstract);
+
 /* True for the names a remote host takes when it is in fact this machine. */
 bool slpam_is_localhost(const char *host);
 

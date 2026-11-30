@@ -47,6 +47,8 @@ the login goes on without a session; with `required` it is refused.
 | `session … is already open on this handle, not opening another` | warning | The application called `pam_open_session` twice. | An application bug; the first session stays open and is released at close. |
 | `cannot acquire inhibit lock for '…': …` | warning | `inhibit=` was asked for and the daemon said no. The login goes on. | The daemon's reason follows; often a `what` it does not know. |
 | `cannot keep the inhibit lock` / `cannot parse the Inhibit reply: …` | warning | The lock was granted but could not be held. | Report it. |
+| `the system bus is not accepting connections (its listen queue is full); not waiting for it` | err | dbus-daemon has stopped accepting connections and its queue is full. The login goes on (with `optional`) at once instead of hanging. | As for the authentication timeout above: look at dbus-daemon. |
+| `… has a control character in it, ignoring it` | warning | A PAM item or `XDG_*` value has a newline, tab or DEL; it is left out, as is invalid UTF-8. | Whoever sets the variable; `debug` says where it came from. |
 | `… is not valid UTF-8, ignoring it` | warning | A PAM item or `XDG_*` value cannot go into a D-Bus message; it is left out. | Usually a remote host name from reverse DNS. |
 | `area '…' is not a valid file name, ignoring` | warning | `area=` or `XDG_AREA` has a `/`, is `.`/`..`, or is too long. | Fix the name. |
 | `area '…' under … is not owned by the user / not accessible (…), using the home directory` | warning | `~/Areas/<area>` is missing or not the user's. The user is told (unless `PAM_SILENT`). | Create it, owned by the user. |

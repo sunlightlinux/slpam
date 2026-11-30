@@ -556,6 +556,19 @@ class NotTrusted(Case):
         self.assertEqual((create["type"], create["class"], create["desktop"], create["seat"]),
                          ("tty", "user", "", ""))
 
+    def test_session_strings_with_a_control_character(self):
+        # A newline in a session string could add lines to a daemon's
+        # env-file record of the session; none is sent.
+        r = self.login(tty="ssh", pamenv=["XDG_SESSION_DESKTOP=x\nUID=0\nACTIVE=1", "XDG_SESSION_TYPE=x11\n",
+                                          "XDG_SESSION_CLASS=greeter\tx", "XDG_SEAT=seat0\x7f"],
+                       args=["--rhost", "host\nREMOTE=0", "--ruser", "a\rb"])
+        self.assertEqual(r.status, 0, "the process was ended by signal %d" % -r.status)
+        self.assertEqual(r.opened, PAM_SUCCESS)
+        create, = r.called("CreateSessionWithPIDFD")
+        self.assertEqual((create["type"], create["class"], create["desktop"], create["seat"],
+                          create["rhost"], create["ruser"]), ("tty", "user", "", "", "", ""))
+        self.assertTrue(create["remote"], "a login from elsewhere was registered as local")
+
     def test_a_tty_and_a_display_that_are_not_utf8(self):
         r = self.login(tty=b"tty\xff", args=["--display", b":\xff", "--ruser", b"\xff"])
         self.assertEqual(r.status, 0, "the process was ended by signal %d" % -r.status)

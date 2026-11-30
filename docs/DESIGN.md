@@ -263,7 +263,23 @@ rest.
   every login would hang on a wedged dbus-daemon, the root console
   included. The module drives the handshake itself and gives up after
   ten seconds (`SLPAM_CONNECT_TIMEOUT_MS`); each call after that is
-  bounded by its own timeout.
+  bounded by its own timeout. The `connect()` before it is libdbus's own
+  and blocking: once a wedged dbus-daemon's listen queue is full, it
+  waits for ever. So the module first connects without blocking to the
+  same socket and, if the kernel says the queue is full (`EAGAIN`),
+  fails the call at once. libdbus cannot take over that socket, so the
+  probe is closed and libdbus connects again; a queue that fills between
+  the two still blocks, but one already full is reported, not waited
+  on.
+- **Control characters.** A newline, tab or DEL in any string the
+  module sends (type, class, desktop, seat, tty, display, the remote user
+  and host, the inhibit strings) is logged and left out, as invalid
+  UTF-8 is. None belongs in a session's description, and a daemon that
+  writes the strings into an env-file record unquoted, as slinit-logind
+  did up to 4.7.0, reads a newline as the start of a line of its own:
+  a desktop of `x\nUID=0\nACTIVE=1` forged the record polkit reads.
+  `pam_systemd` sends them and leaves it to systemd-logind, which
+  refuses an unsafe desktop and quotes the rest.
 - **`$XDG_RUNTIME_DIR/bus`.** `DBUS_SESSION_BUS_ADDRESS` is exported only
   when that name is itself a socket, not a symlink to something.
 

@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Fixed
+
+- **A login waited for ever once a wedged dbus-daemon's listen queue was
+  full.** The ten-second bound covered the bus handshake, not libdbus's
+  blocking `connect()` before it, which waits as long as the queue
+  stays full; a stopped dbus-daemon fills it with the logins that time
+  out. The module now connects without blocking first and fails the
+  call at once when the kernel says the queue is full. Found by review;
+  reproduced with a socket that never accepts (before: still waiting
+  after 15 s; after: at once, and a bus that accepts and never answers
+  is still bounded at ten seconds).
+- **Control characters in a session's strings are no longer sent.** A
+  newline, tab or DEL in the type, class, desktop, seat, tty, display,
+  remote user or host, or the inhibit strings is logged and left out,
+  as invalid UTF-8 already was. slinit-logind up to 4.7.0 wrote these
+  strings unquoted into `/run/systemd/sessions/<id>`, where a newline
+  became a line of its own: a desktop of `x\nUID=0\nACTIVE=1` made the
+  session root's and active to sd-login, polkit included. The stack has
+  to let the user set the variable (DESIGN.md, "The environment is
+  input"); slinit-logind is fixed too.
+
 ### Added
 
 - **`debug` says where each `XDG_*` value came from** (the PAM
