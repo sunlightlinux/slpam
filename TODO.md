@@ -63,6 +63,29 @@ Plan both halves or elogind stays installed regardless of how good the
 module is. The plan is in sldocs:
 [plans/slpam-dropping-the-elogind-package.md](https://github.com/sunlightlinux/sldocs/blob/e87265b7c88cda95b234eb1d42c7e9faa19f2916/plans/slpam-dropping-the-elogind-package.md).
 
+## 7. After the 2026-11-30 work (branch `dev/features-20261130`)
+
+- **Releases.** slpam's Unreleased section is a minor release
+  (`--migrate`, `XDG_SESSION_INCOMPLETE`, the audit's argument check);
+  slinit-logind's limits and CreateSession checks are on slinit branch
+  `dev/logind-session-limits-20261130`. Neither is cut: that is the
+  maintainer's call.
+- **CI pin.** Once a slinit release carries those changes, move
+  `SLINIT_TAG` in `.github/workflows/tests.yml` to it and set
+  `SLPAM_E2E_LIMITS=1` in the real-daemon job; the job already leaves
+  the container's root cgroup, which the limit cases need.
+- **pamapp does not record the conversation.** No e2e case can check a
+  message the user is shown (the area fallback's, for one).
+- **`pam_systemd_loadkey`** (a key from the kernel keyring as
+  `PAM_AUTHTOK`, for unlocking a keyring at autologin) is not ported:
+  it reads what systemd-cryptsetup leaves in root's keyring, and nothing
+  on Sunlight puts it there (dracut's crypt module without systemd does
+  not). Port it with whatever starts to.
+- **A connect() that blocks after the probe.** The full-queue probe
+  narrows the window, it does not close it: libdbus cannot take over a
+  socket the module connected. Closing it means connecting without
+  libdbus (`dbus_connection_open` has no fd variant).
+
 ## Testing notes
 
 - `make check` asserts the module exports exactly two symbols. It exists
