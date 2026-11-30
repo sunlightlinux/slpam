@@ -19,6 +19,9 @@ Where the configuration comes from:
   a bracketed control, a full module path, a comment naming the other
   module, two hunks in one file, a file reached through a symlink, no
   final newline, and a continuation it must leave alone.
+- `migrate-apply.sh` applies `--migrate`'s diff with patch(1): Void's tree
+  must become `void-migrated`, a second run must find nothing, and the
+  edge cases must come out as intended.
 - `bad-session-args`: a `class=`, `type=` and `desktop=` the daemon
   refuses, on a `required` line and an `optional` one.
 - Everything else is written for the one thing it checks; the case's name

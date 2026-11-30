@@ -146,6 +146,7 @@ check-lib: $(LIB)
 # Fixture trees under tests/audit, each with the findings it must produce.
 test-audit: $(AUDIT)
 	tests/audit/run.sh $(AUDIT)
+	tests/audit/migrate-apply.sh $(AUDIT)
 
 # The rules that decide what a session is registered as, without PAM or a
 # bus: they are the part most easily got subtly wrong.
@@ -174,6 +175,7 @@ $(TEST_SAN): $(TEST_SRCS) $(HDRS) tools/migrate.h tools/pamconf.h
 test-san: $(TEST_SAN) $(AUDIT_SAN)
 	./$(TEST_SAN)
 	tests/audit/run.sh $(AUDIT_SAN)
+	tests/audit/migrate-apply.sh $(AUDIT_SAN)
 
 # slpam-audit parses files an administrator wrote, with includes and
 # continuation lines: the same sanitizers, over the same fixtures.
