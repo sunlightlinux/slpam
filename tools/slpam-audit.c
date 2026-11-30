@@ -1309,6 +1309,95 @@ static void audit_userdb(void)
         free(seen);
 }
 
+/* --- --json --------------------------------------------------------------- */
+
+/* Length of the valid UTF-8 sequence at s, or 0. */
+static size_t utf8_len(const unsigned char *s)
+{
+        if (s[0] < 0x80)
+                return 1;
+        if (s[0] >= 0xc2 && s[0] <= 0xdf)
+                return (s[1] & 0xc0) == 0x80 ? 2 : 0;
+        if (s[0] >= 0xe0 && s[0] <= 0xef) {
+                if ((s[1] & 0xc0) != 0x80 || (s[2] & 0xc0) != 0x80 || (s[0] == 0xe0 && s[1] < 0xa0) ||
+                    (s[0] == 0xed && s[1] > 0x9f))
+                        return 0;
+                return 3;
+        }
+        if (s[0] >= 0xf0 && s[0] <= 0xf4) {
+                if ((s[1] & 0xc0) != 0x80 || (s[2] & 0xc0) != 0x80 || (s[3] & 0xc0) != 0x80 ||
+                    (s[0] == 0xf0 && s[1] < 0x90) || (s[0] == 0xf4 && s[1] > 0x8f))
+                        return 0;
+                return 4;
+        }
+        return 0;
+}
+
+/*
+ * s as a JSON string: quotes, backslashes and control characters escaped,
+ * and a byte that is not part of valid UTF-8 (a file name may have one) as
+ * U+FFFD, so that what is printed always parses.
+ */
+static void json_string(FILE *f, const char *s, size_t n)
+{
+        const unsigned char *p = (const unsigned char *) s, *end = p + n;
+
+        fputc('"', f);
+        while (p < end) {
+                size_t k;
+
+                if (*p == '"' || *p == '\\') {
+                        fputc('\\', f);
+                        fputc(*p++, f);
+                } else if (*p < 0x20 || *p == 0x7f) {
+                        fprintf(f, "\\u%04x", *p++);
+                } else if ((k = utf8_len(p)) == 0 || (size_t) (end - p) < k) {
+                        fputs("\\ufffd", f);
+                        p++;
+                } else {
+                        fwrite(p, 1, k, f);
+                        p += k;
+                }
+        }
+        fputc('"', f);
+}
+
+static void json_findings(FILE *f, bool quiet, size_t n_services, unsigned checked, const size_t counts[3])
+{
+        bool first = true;
+
+        fputs("{\"root\":", f);
+        json_string(f, root, strlen(root));
+        fprintf(f, ",\"services\":%zu,\"with_pam_slinit\":%u,\"errors\":%zu,\"warnings\":%zu,\"notes\":%zu,"
+                   "\"findings\":[", n_services, checked, counts[ERROR], counts[WARNING], counts[NOTE]);
+        for (size_t i = 0; i < n_findings; i++) {
+                const struct finding *fd = &findings[i];
+                const char *colon = strrchr(fd->where, ':'), *s;
+
+                if (quiet && fd->level == NOTE)
+                        continue;
+                fputs(first ? "\n{" : ",\n{", f);
+                first = false;
+                fputs("\"file\":", f);
+                json_string(f, fd->where, colon != NULL ? (size_t) (colon - fd->where) : strlen(fd->where));
+                fprintf(f, ",\"line\":%d,\"level\":\"%s\",\"message\":", colon != NULL ? atoi(colon + 1) : 0,
+                        level_names[fd->level]);
+                json_string(f, fd->message, strlen(fd->message));
+                fputs(",\"services\":[", f);
+                for (s = fd->services; *s != '\0';) {
+                        size_t len = strcspn(s, ",");
+
+                        if (s != fd->services)
+                                fputc(',', f);
+                        json_string(f, s, len);
+                        s += len;
+                        s += strspn(s, ", ");
+                }
+                fputs("]}", f);
+        }
+        fputs(first ? "]}\n" : "\n]}\n", f);
+}
+
 /* --- main ---------------------------------------------------------------- */
 
 /* Findings in file order, then line order, so a file reads top to bottom. */
@@ -1373,7 +1462,7 @@ static char **services(size_t *count)
 
 static void usage(FILE *f)
 {
-        fputs("Usage: slpam-audit [--root DIR] [--strict] [--quiet]\n"
+        fputs("Usage: slpam-audit [--root DIR] [--strict] [--quiet] [--json]\n"
               "       slpam-audit [--root DIR] --migrate\n"
               "\n"
               "Checks the PAM stacks in /etc/pam.d and sshd_config for what makes\n"
@@ -1382,6 +1471,7 @@ static void usage(FILE *f)
               "  --root DIR   audit the system mounted at DIR (an installer's target)\n"
               "  --strict     exit 1 on a warning too, not only on an error\n"
               "  --quiet      print errors and warnings, not notes or the summary\n"
+              "  --json       print the findings and the counts as one JSON object\n"
               "  --migrate    print, as a diff for patch -p1, the change from\n"
               "               pam_elogind.so or pam_systemd.so to pam_slinit.so;\n"
               "               findings go to standard error\n"
@@ -1398,6 +1488,7 @@ int main(int argc, char **argv)
                 { "strict", no_argument, NULL, 's' },
                 { "quiet", no_argument, NULL, 'q' },
                 { "migrate", no_argument, NULL, 'm' },
+                { "json", no_argument, NULL, 'j' },
                 { "help", no_argument, NULL, 'h' },
                 { 0 },
         };
@@ -1405,10 +1496,11 @@ int main(int argc, char **argv)
         size_t n_services, counts[3] = { 0 };
         unsigned checked = 0, candidates = 0, changed = 0, files = 0, by_hand = 0;
         FILE *out = stdout;
+        bool json = false;
         char **names, *sshd;
         int c;
 
-        while ((c = getopt_long(argc, argv, "r:sqmh", longopts, NULL)) != -1) {
+        while ((c = getopt_long(argc, argv, "r:sqmjh", longopts, NULL)) != -1) {
                 switch (c) {
                 case 'r':
                         root = optarg;
@@ -1422,6 +1514,9 @@ int main(int argc, char **argv)
                 case 'm':
                         migrating = true;
                         break;
+                case 'j':
+                        json = true;
+                        break;
                 case 'h':
                         usage(stdout);
                         return 0;
@@ -1430,7 +1525,7 @@ int main(int argc, char **argv)
                         return 2;
                 }
         }
-        if (optind != argc || (migrating && (strict || quiet))) {
+        if (optind != argc || (migrating && (strict || quiet || json))) {
                 usage(stderr);
                 return 2;
         }
@@ -1468,7 +1563,7 @@ int main(int argc, char **argv)
                 const struct finding *f = &findings[i];
 
                 counts[f->level]++;
-                if (quiet && f->level == NOTE)
+                if ((quiet && f->level == NOTE) || json)
                         continue;
                 fprintf(out, "%s: %s: %s", f->where, level_names[f->level], f->message);
                 if (*f->services != '\0')
@@ -1489,7 +1584,9 @@ int main(int argc, char **argv)
                                 root,
                                 strcmp(root, "/") == 0 ? "" : " --root ", strcmp(root, "/") == 0 ? "" : root);
         }
-        if (!quiet) {
+        if (json)
+                json_findings(stdout, quiet, n_services, checked, counts);
+        else if (!quiet) {
                 printf("slpam-audit: %zu service%s, %u with pam_slinit.so: %zu error%s, %zu warning%s, "
                        "%zu note%s\n", n_services, n_services == 1 ? "" : "s", checked,
                        counts[ERROR], counts[ERROR] == 1 ? "" : "s", counts[WARNING],

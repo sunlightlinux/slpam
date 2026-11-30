@@ -14,6 +14,10 @@
 
 ### Added
 
+- **`slpam-audit --json`** prints the report as one JSON object (the
+  counts and a `findings` array of file, line, level, message and
+  services), for an installer or a CI job; same exit status, and valid
+  JSON even for a file name that is not UTF-8.
 - **`slpam-audit` checks the user records** in `/etc/userdb` and the
   directories after it: an error for each record the module would not
   use (owner, mode, broken JSON, another user's, a uid passwd does not

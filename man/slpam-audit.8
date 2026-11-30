@@ -10,6 +10,7 @@
 .Op Fl -root Ar dir
 .Op Fl -strict
 .Op Fl -quiet
+.Op Fl -json
 .Nm
 .Op Fl -root Ar dir
 .Fl -migrate
@@ -60,6 +61,24 @@ on a kernel older than 5.6, as plain paths).
 Exit with status 1 on a warning as well as on an error.
 .It Fl -quiet
 Print errors and warnings only: no notes and no summary.
+.It Fl -json
+Print the report as one JSON object instead of lines: the counts
+.Pq Sy errors , Sy warnings , Sy notes , Sy services , Sy with_pam_slinit
+and a
+.Sy findings
+array whose entries have
+.Sy file ,
+.Sy line ,
+.Sy level ,
+.Sy message
+and
+.Sy services
+(an array).
+For an installer or a CI job that acts on the findings.
+The exit status is the same;
+.Fl -quiet
+leaves the notes out.
+A byte in a file name that is not UTF-8 is printed as U+FFFD.
 .It Fl -migrate
 Print, on standard output, the change that moves every session stack from
 .Nm pam_elogind.so
@@ -87,9 +106,10 @@ named on standard error, to be changed by hand.
 Nothing is written: the diff is for the administrator to read first.
 Errors and warnings, and what to run next, go to standard error.
 Cannot be combined with
-.Fl -strict
+.Fl -strict ,
+.Fl -quiet
 or
-.Fl -quiet .
+.Fl -json .
 .It Fl -help
 Print a summary of the options.
 .El

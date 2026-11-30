@@ -157,6 +157,7 @@ test-audit: $(AUDIT)
 	tests/audit/run.sh $(AUDIT)
 	tests/audit/migrate-apply.sh $(AUDIT)
 	tests/audit/userdb-perms.sh $(AUDIT)
+	tests/audit/json.sh $(AUDIT)
 
 # The rules that decide what a session is registered as, without PAM or a
 # bus: they are the part most easily got subtly wrong.
@@ -203,6 +204,7 @@ test-san: $(TEST_SAN) $(TEST_JSON_SAN) $(AUDIT_SAN)
 	tests/audit/run.sh $(AUDIT_SAN)
 	tests/audit/migrate-apply.sh $(AUDIT_SAN)
 	tests/audit/userdb-perms.sh $(AUDIT_SAN)
+	tests/audit/json.sh $(AUDIT_SAN)
 
 # slpam-audit parses files an administrator wrote, with includes and
 # continuation lines: the same sanitizers, over the same fixtures.
