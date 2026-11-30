@@ -195,6 +195,21 @@ happens when no session was registered.
 - **Session markers.** For a `tty` session with a terminal on stdout and
   `TERM` not `dumb`, the OSC 3008 `start` sequence is written at open and
   its `end` at close (`src/osc.c`).
+- **User records.** systemd's JSON user record for the user, from
+  `/etc/userdb/<user>.user` (then `/run/userdb`, `/run/host/userdb`,
+  `/usr/local/lib/userdb`, `/usr/lib/userdb`, first found), or from PAM
+  data another module left under `systemd-user-record-<user>`. From it,
+  as `pam_systemd`'s `apply_user_record_settings()`: the umask, the
+  record's `environment`, `EMAIL` from `emailAddress`, `TZ=:<zone>` from
+  `timeZone` (an installed zone only), `LANG` and `LANGUAGE` from
+  `preferredLanguage` and `additionalLanguages` (an installed locale
+  only), the nice level, the resource limits (as close as the process may
+  set them), and `capabilityBoundingSet` and `capabilityAmbientSet` over
+  the module's arguments; `disposition` decides the class with the uid,
+  and `defaultArea` is the area when the login names none. `perMachine`
+  sections that match this machine's id or hostname override the top
+  level. `src/userrecord.c`, with `src/json.c`, a JSON reader that refuses
+  what RFC 8259 does not allow, duplicate keys and `\u0000` included.
 - **Shell credentials.** `shell.prompt.prefix`, `shell.prompt.suffix` and
   `shell.welcome` from `$CREDENTIALS_DIRECTORY`, if the service has one,
   become `SHELL_PROMPT_PREFIX`, `SHELL_PROMPT_SUFFIX` and `SHELL_WELCOME`.
@@ -311,9 +326,6 @@ rest.
   the OSC `start` sequence. This module logs it and carries on: a marker
   for the terminal's benefit is not worth a refused login.
 
-- **Session classes from a user record.** The class is picked from the
-  uid alone: a user record's `disposition`, which `pam_systemd` prefers,
-  is not read.
 - **Release.** `pam_systemd` no longer reads `existing` and releases
   whatever `XDG_SESSION_ID` names. This module releases only a session it
   created: slinit-logind lets root release any session, and matches an
@@ -335,8 +347,17 @@ rest.
   `0x10` is 16. Here both are refused with a warning: an administrator
   reading `tasks_max=010` sees ten, and refusing is better than
   disagreeing with either of them silently.
-- **User records.** No umask, nice level, rlimits, capability sets, `TZ`,
-  `LANG` or default area from systemd's JSON user records.
+- **User records.** Only the drop-in files and PAM data: Sunlight has no
+  userdbd and no NSS module for userdb, so there is no other source, and
+  a user without a record is the passwd entry alone, as in `pam_systemd`.
+  The file must be root's and writable by nobody else; `pam_systemd`
+  trusts userdb to have checked. A record that cannot be used (broken
+  JSON, another user's, another uid than the passwd entry's, a `secret`
+  section, a file others may write) is logged and the login goes on
+  without it, where `pam_systemd` fails the login; a field that cannot be
+  used is left out, as `pam_systemd`'s permissive loading leaves it. The
+  home directory is still the passwd entry's, not the record's
+  `homeDirectory`, and the JSON reader refuses a leading byte-order mark.
 - **Resource limits hold only on a recent daemon.** The properties go out
   exactly as `pam_systemd` sends them. slinit-logind after 4.8.0 writes
   them to the session's cgroup (`memory.max`, `pids.max`, `cpu.weight`, or

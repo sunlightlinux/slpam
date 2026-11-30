@@ -386,12 +386,74 @@ a limit the kernel will not take is logged there and the others hold, as
 under systemd.
 A daemon that refuses the properties outright (elogind refuses them all)
 gets the session registered without them, with a warning.
+.Sh USER RECORDS
+A systemd JSON user record for the user, from the files above or from
+PAM data another module left under
+.Ql systemd-user-record- Ns Ar user ,
+is applied after the session is registered, as
+.Sy pam_systemd
+applies it:
+.Bl -tag -width Ds
+.It Sy umask , Sy niceLevel , Sy resourceLimits
+set in the login process and inherited by the session; a hard limit the
+process may not raise is set as close as it may.
+.It Sy environment , Sy emailAddress
+exported, the latter as
+.Ev EMAIL .
+.It Sy timeZone
+exported as
+.Ev TZ Ns = Ns Ql : Ns Ar zone
+when the zone is installed under
+.Pa /usr/share/zoneinfo .
+.It Sy preferredLanguage , Sy additionalLanguages
+exported as
+.Ev LANG
+and
+.Ev LANGUAGE
+when the first is an installed locale.
+.It Sy capabilityBoundingSet , Sy capabilityAmbientSet
+in place of
+.Cm default-capability-bounding-set=
+and
+.Cm default-capability-ambient-set= .
+.It Sy disposition
+with the uid, decides the session class picked when none is asked for.
+.It Sy defaultArea
+the area when neither
+.Cm area=
+nor
+.Ev XDG_AREA
+names one.
+.It Sy perMachine
+sections whose
+.Sy matchMachineId ,
+.Sy matchNotMachineId ,
+.Sy matchHostname
+or
+.Sy matchNotHostname
+fit this machine override the fields above.
+.El
+.Pp
+The file must be a regular file owned by root and writable by nobody
+else.
+A record that cannot be used is logged and the login goes on without it;
+a field that cannot be used is left out with a warning.
 .Sh FILES
 .Bl -tag -width Ds
 .It Pa /usr/lib/security/pam_slinit.so
 The module.
 .It Pa /run/user/ Ns Ar uid
 The runtime directory slinit-logind gives a user.
+.It Pa /etc/userdb/ Ns Ar user Ns Pa .user
+The user's JSON user record, as systemd defines it; then
+.Pa /run/userdb ,
+.Pa /run/host/userdb ,
+.Pa /usr/local/lib/userdb
+and
+.Pa /usr/lib/userdb ,
+the first found.
+See
+.Sx USER RECORDS .
 .El
 .Sh EXAMPLES
 The session part of a login stack, such as

@@ -19,11 +19,14 @@
 
 #define _GNU_SOURCE
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <syslog.h>
 #include <unistd.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
 
 #include <security/pam_modules.h>
 #include <security/pam_ext.h>
@@ -35,6 +38,7 @@
 #include "display.h"
 #include "environment.h"
 #include "resources.h"
+#include "userrecord.h"
 #include "login1.h"
 #include "marker.h"
 #include "options.h"
@@ -72,9 +76,9 @@ static void parse_args(pam_handle_t *handle, int argc, const char **argv, struct
  * put in the inheritable set. Sunlight has no user@.service, so the
  * default would be a no-op at best.
  */
-static void apply_capabilities(pam_handle_t *handle, const struct slpam_options *o)
+static void apply_capabilities(pam_handle_t *handle, const struct slpam_options *o, uint64_t ambient,
+                               uint64_t bounding)
 {
-        uint64_t ambient = o->capability_ambient_set, bounding = o->capability_bounding_set;
         int e;
 
         if (ambient != SLPAM_CAPS_UNSET && ambient != 0) {
@@ -96,6 +100,220 @@ static void apply_capabilities(pam_handle_t *handle, const struct slpam_options 
                         pam_syslog(handle, LOG_DEBUG, "bounding capabilities limited to %#llx",
                                    (unsigned long long) bounding);
         }
+}
+
+/* --- the user record ---------------------------------------------------- */
+
+struct record_where {
+        pam_handle_t *handle;
+        const char *where;
+};
+
+static void record_warn(void *userdata, const char *field, const char *why)
+{
+        const struct record_where *w = userdata;
+
+        pam_syslog(w->handle, LOG_WARNING, "user record %s: %s: %s, left out", w->where, field, why);
+}
+
+/*
+ * The user's systemd user record, as pam_systemd finds it: PAM data another
+ * module left under "systemd-user-record-<user>" (pam_systemd_homed does),
+ * else a drop-in in /etc/userdb and the directories after it. True with
+ * *rec filled when there is one that applies.
+ *
+ * Where pam_systemd fails the login when the record cannot be had, this
+ * module logs why and logs the user in without it: on Sunlight the record
+ * is a file an administrator wrote, and a typo in it is not worth a locked
+ * console. A record whose uid is not the user's is not this user's and is
+ * not used.
+ */
+static bool load_user_record(pam_handle_t *handle, const struct slpam_options *o, const char *user,
+                             const struct passwd *pw, struct slpam_user_record *rec)
+{
+        struct record_where w = { handle, "" };
+        char key[300], err[256] = "", *path = NULL;
+        const void *data = NULL;
+        int e;
+
+        snprintf(key, sizeof(key), "systemd-user-record-%s", user);
+        if (pam_get_data(handle, key, &data) == PAM_SUCCESS && data != NULL) {
+                w.where = "from PAM data";
+                e = slpam_user_record_parse_here(data, strlen(data), user, rec, record_warn, &w, err,
+                                                 sizeof(err));
+        } else {
+                w.where = user;
+                e = slpam_user_record_load(user, rec, &path, record_warn, &w, err, sizeof(err));
+                if (path != NULL)
+                        w.where = path;
+        }
+        if (e == -ENOENT) {
+                if (o->debug)
+                        pam_syslog(handle, LOG_DEBUG, "no user record for %s", user);
+                free(path);
+                return false;
+        }
+        if (e < 0) {
+                pam_syslog(handle, LOG_WARNING, "user record %s cannot be used (%s), logging in without it",
+                           w.where, err[0] != '\0' ? err : strerror(-e));
+                free(path);
+                return false;
+        }
+        if (rec->have_uid && rec->uid != pw->pw_uid) {
+                pam_syslog(handle, LOG_WARNING, "user record %s gives uid %u, the user is %u: not used",
+                           w.where, (unsigned) rec->uid, (unsigned) pw->pw_uid);
+                slpam_user_record_free(rec);
+                free(path);
+                return false;
+        }
+        if (o->debug)
+                pam_syslog(handle, LOG_DEBUG, "user record %s applies", w.where);
+        free(path);
+        return true;
+}
+
+/*
+ * systemd's setrlimit_closest(): a hard limit above the one in force needs
+ * CAP_SYS_RESOURCE; without it, set the closest the process may.
+ */
+static int setrlimit_closest(int resource, const struct rlimit *want)
+{
+        struct rlimit cur, fixed;
+
+        if (setrlimit(resource, want) == 0)
+                return 0;
+        if (errno != EPERM)
+                return -errno;
+        if (getrlimit(resource, &cur) < 0)
+                return -errno;
+        fixed.rlim_max = want->rlim_max == RLIM_INFINITY || want->rlim_max > cur.rlim_max ?
+                         cur.rlim_max : want->rlim_max;
+        fixed.rlim_cur = want->rlim_cur == RLIM_INFINITY || want->rlim_cur > fixed.rlim_max ?
+                         fixed.rlim_max : want->rlim_cur;
+        return setrlimit(resource, &fixed) == 0 ? 0 : -errno;
+}
+
+static int put_and_log(pam_handle_t *handle, const struct slpam_options *o, const char *assignment)
+{
+        int r = pam_putenv(handle, assignment);
+
+        if (r != PAM_SUCCESS)
+                pam_syslog(handle, LOG_ERR, "cannot set %s: %s", assignment, pam_strerror(handle, r));
+        else if (o->debug)
+                pam_syslog(handle, LOG_DEBUG, "%s from the user record", assignment);
+        return r;
+}
+
+/*
+ * pam_systemd's apply_user_record_settings(), in its order: umask, the
+ * record's environment, $EMAIL, $TZ (an installed zone only), $LANG and
+ * $LANGUAGE (an installed locale only), the nice level, the resource
+ * limits, then the capability sets, the record's over the module's
+ * arguments. Only a variable that cannot be set fails the login, as there.
+ */
+static int apply_user_record(pam_handle_t *handle, const struct slpam_options *o,
+                             const struct slpam_user_record *rec)
+{
+        uint64_t ambient = o->capability_ambient_set, bounding = o->capability_bounding_set;
+        char *s;
+        int r;
+
+        if (rec != NULL) {
+                if (rec->have_umask) {
+                        umask(rec->umask & 07777);
+                        if (o->debug)
+                                pam_syslog(handle, LOG_DEBUG, "umask %04o from the user record",
+                                           (unsigned) rec->umask);
+                }
+                for (char **e = rec->environment; e != NULL && *e != NULL; e++)
+                        if ((r = put_and_log(handle, o, *e)) != PAM_SUCCESS)
+                                return r;
+                if (rec->email_address != NULL) {
+                        if (asprintf(&s, "EMAIL=%s", rec->email_address) < 0)
+                                return PAM_BUF_ERR;
+                        r = put_and_log(handle, o, s);
+                        free(s);
+                        if (r != PAM_SUCCESS)
+                                return r;
+                }
+                if (rec->time_zone != NULL) {
+                        if (!slpam_time_zone_installed(rec->time_zone)) {
+                                if (o->debug)
+                                        pam_syslog(handle, LOG_DEBUG,
+                                                   "time zone %s is not installed, not setting TZ",
+                                                   rec->time_zone);
+                        } else {
+                                if (asprintf(&s, "TZ=:%s", rec->time_zone) < 0)
+                                        return PAM_BUF_ERR;
+                                r = put_and_log(handle, o, s);
+                                free(s);
+                                if (r != PAM_SUCCESS)
+                                        return r;
+                        }
+                }
+                if (rec->languages != NULL && rec->languages[0] != NULL) {
+                        if (!slpam_locale_installed(rec->languages[0])) {
+                                if (o->debug)
+                                        pam_syslog(handle, LOG_DEBUG,
+                                                   "locale %s is not installed, not setting LANG",
+                                                   rec->languages[0]);
+                        } else {
+                                if (asprintf(&s, "LANG=%s", rec->languages[0]) < 0)
+                                        return PAM_BUF_ERR;
+                                r = put_and_log(handle, o, s);
+                                free(s);
+                                if (r != PAM_SUCCESS)
+                                        return r;
+                                if (rec->languages[1] != NULL) {
+                                        size_t n = sizeof("LANGUAGE=");
+                                        char *p;
+
+                                        for (char **l = rec->languages; *l != NULL; l++)
+                                                n += strlen(*l) + 1;
+                                        s = malloc(n);
+                                        if (s == NULL)
+                                                return PAM_BUF_ERR;
+                                        p = stpcpy(s, "LANGUAGE=");
+                                        for (char **l = rec->languages; *l != NULL; l++) {
+                                                if (l != rec->languages)
+                                                        *p++ = ':';
+                                                p = stpcpy(p, *l);
+                                        }
+                                        r = put_and_log(handle, o, s);
+                                        free(s);
+                                        if (r != PAM_SUCCESS)
+                                                return r;
+                                }
+                        }
+                }
+                if (rec->have_nice) {
+                        errno = 0;
+                        if (nice(rec->nice_level) == -1 && errno != 0)
+                                pam_syslog(handle, LOG_WARNING, "cannot set the nice level to %d, ignoring: %s",
+                                           rec->nice_level, strerror(errno));
+                        else if (o->debug)
+                                pam_syslog(handle, LOG_DEBUG, "nice level %d from the user record",
+                                           rec->nice_level);
+                }
+                for (int i = 0; i < SLPAM_RLIMIT_COUNT; i++) {
+                        int e;
+
+                        if (!rec->have_rlimit[i])
+                                continue;
+                        e = setrlimit_closest(slpam_rlimit_resource(i), &rec->rlimit[i]);
+                        if (e < 0)
+                                pam_syslog(handle, LOG_ERR, "cannot set %s, ignoring: %s", slpam_rlimit_name(i),
+                                           strerror(-e));
+                        else if (o->debug)
+                                pam_syslog(handle, LOG_DEBUG, "%s from the user record", slpam_rlimit_name(i));
+                }
+                if (rec->capability_ambient_set != SLPAM_CAPS_UNSET)
+                        ambient = rec->capability_ambient_set;
+                if (rec->capability_bounding_set != SLPAM_CAPS_UNSET)
+                        bounding = rec->capability_bounding_set;
+        }
+        apply_capabilities(handle, o, ambient, bounding);
+        return PAM_SUCCESS;
 }
 
 /*
@@ -351,7 +569,8 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
         bool class_asked;
         const struct passwd *pw;
         char *area = NULL, *runtime = NULL, *session_id = NULL;
-        bool on_tty, environment_set = false;
+        bool on_tty, environment_set = false, have_record = false;
+        struct slpam_user_record record = { 0 };
         int r;
 
         parse_args(handle, argc, argv, &o);
@@ -384,6 +603,8 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
                 pam_syslog(handle, LOG_ERR, "no such user: %s", user);
                 return PAM_USER_UNKNOWN;
         }
+
+        have_record = load_user_record(handle, &o, user, pw, &record);
 
         c.service = slpam_utf8(handle, "the service name", slpam_item(handle, PAM_SERVICE));
         c.tty = slpam_utf8(handle, "the tty", slpam_item(handle, PAM_TTY));
@@ -427,8 +648,12 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
          * below).
          */
         c.uid = pw->pw_uid;
-        c.disposition = slpam_disposition_from_uid(pw->pw_uid);
+        c.disposition = have_record && record.disposition != SLPAM_USER_UNKNOWN ?
+                        record.disposition : slpam_disposition_from_uid(pw->pw_uid);
         area_name = slpam_env(handle, o.debug, "XDG_AREA", o.area);
+        /* The record's default area, when the login names none, as pam_systemd takes it. */
+        if (area_name == NULL && have_record)
+                area_name = record.default_area;
         c.area = area_name != NULL && slpam_area_name_ok(area_name) ? area_name : NULL;
         class_asked = !slpam_empty(c.session_class);
         slpam_context_settle(&c);
@@ -494,7 +719,7 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
                 r = slpam_setup_environment(handle, flags, &o, pw, runtime, area);
         }
         if (r == PAM_SUCCESS)
-                apply_capabilities(handle, &o);
+                r = apply_user_record(handle, &o, have_record ? &record : NULL);
         if (r == PAM_SUCCESS && on_tty)
                 slpam_marker_open(handle, &o, pw, session_id);
 out:
@@ -529,6 +754,7 @@ out:
         free(area);
         free(runtime);
         free(session_id);
+        slpam_user_record_free(&record);
         return r == PAM_SUCCESS ? PAM_SUCCESS : PAM_SESSION_ERR;
 }
 

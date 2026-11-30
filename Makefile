@@ -26,6 +26,12 @@ SYSTEM_BUS_ADDRESS = unix:path=/run/dbus/system_bus_socket
 endif
 override CFLAGS  += -DSLPAM_SYSTEM_BUS_ADDRESS='"$(SYSTEM_BUS_ADDRESS)"'
 
+# Where the module looks for /etc/userdb and the other user-record
+# directories, and /etc/machine-id: under this directory. Empty, the real
+# ones; only a test build sets it (tests/e2e).
+USERDB_ROOT ?=
+override CFLAGS  += -DSLPAM_USERDB_ROOT='"$(USERDB_ROOT)"'
+
 # -z defs so an undefined symbol fails the link here rather than at
 # dlopen time, inside sshd, on somebody's only route into the machine.
 override LDFLAGS += -shared -Wl,-z,defs,-z,relro,-z,now
@@ -66,9 +72,11 @@ PKGCONFIGDIR ?= $(LIBDIR)/pkgconfig
 # pam_slinit.c is the order of things; each other file is one concern.
 # docs/ARCHITECTURE.md says which and why the line falls where it does.
 SRCS   = src/pam_slinit.c src/pamutil.c src/options.c src/login1.c src/display.c \
-         src/environment.c src/marker.c src/caps.c src/resources.c src/context.c src/osc.c src/area.c
+         src/environment.c src/marker.c src/caps.c src/resources.c src/context.c src/osc.c src/area.c \
+         src/json.c src/userrecord.c
 HDRS   = src/pamutil.h src/options.h src/login1.h src/display.h src/environment.h \
-         src/marker.h src/caps.h src/resources.h src/context.h src/osc.h src/area.h
+         src/marker.h src/caps.h src/resources.h src/context.h src/osc.h src/area.h \
+         src/json.h src/userrecord.h
 
 all: $(MODULE) $(AUDIT) $(LIB)
 
@@ -154,7 +162,8 @@ TEST = tests/test_context
 
 # Only the files with neither PAM nor libdbus in them: what is tested here
 # is the logic, not the plumbing, which `make e2e` covers.
-TEST_SRCS = tests/test_context.c src/context.c src/osc.c src/area.c src/options.c src/caps.c src/resources.c tools/migrate.c tools/pamconf.c
+TEST_SRCS = tests/test_context.c src/context.c src/osc.c src/area.c src/options.c src/caps.c src/resources.c tools/migrate.c tools/pamconf.c \
+            src/json.c src/userrecord.c
 
 $(TEST): $(TEST_SRCS) $(HDRS) tools/migrate.h tools/pamconf.h
 	$(CC) -O0 -g -Wall -Wextra -Isrc $(TEST_SRCS) -o $@
@@ -204,7 +213,8 @@ $(AUDIT_SAN): $(AUDIT_SRCS) src/options.h src/caps.h src/context.h tools/migrate
 FUZZ = tests/fuzz/fuzz_parsers
 FUZZ_SECONDS ?= 60
 FUZZ_SRCS = tests/fuzz/fuzz_parsers.c src/options.c src/caps.c src/resources.c \
-            src/context.c src/osc.c src/area.c src/json.c tools/migrate.c tools/pamconf.c tools/sshconf.c
+            src/context.c src/osc.c src/area.c src/json.c src/userrecord.c tools/migrate.c tools/pamconf.c \
+            tools/sshconf.c
 
 $(FUZZ): $(FUZZ_SRCS) $(HDRS) src/json.h tools/migrate.h tools/pamconf.h tools/sshconf.h
 	clang -O1 -g -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all -Isrc \

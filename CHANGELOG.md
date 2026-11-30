@@ -14,6 +14,20 @@
 
 ### Added
 
+- **systemd's JSON user records.** The module reads the user's record
+  from `/etc/userdb/<user>.user` (then `/run/userdb`, `/run/host/userdb`,
+  `/usr/local/lib/userdb`, `/usr/lib/userdb`) or from PAM data another
+  module left under `systemd-user-record-<user>`, and applies what
+  `pam_systemd` applies from it: the umask, the record's environment,
+  `EMAIL`, `TZ`, `LANG` and `LANGUAGE` (installed zones and locales
+  only), the nice level, the resource limits, the capability sets, the
+  disposition (for the session class) and the default area, with the
+  `perMachine` sections that match this machine. The file must be root's
+  and writable by nobody else; a record that cannot be used is logged and
+  the login goes on without it. The JSON is read by a strict reader of
+  its own (`src/json.c`: RFC 8259, no duplicate keys, no `\u0000`, 1 MiB
+  and 64 levels at most), fuzzed with the record rules.
+
 - **`libslinit-login`: the sd-login calls newer than libelogind 252**
   that programs built against a newer sd-login prefer when the library
   has them (polkit, mutter, NetworkManager): `sd_pidfd_get_{session,

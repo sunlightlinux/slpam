@@ -13,6 +13,8 @@
 #include "caps.h"
 #include "context.h"
 #include "../tools/migrate.h"
+#include "userrecord.h"
+#include "caps.h"
 #include "options.h"
 #include "osc.h"
 #include "resources.h"
@@ -563,6 +565,126 @@ static void test_bus_unix_socket(void)
                 printf("FAIL a name that does not fit was accepted\n"), failures++;
 }
 
+static int record_warnings;
+
+static void count_record_warning(void *userdata, const char *field, const char *why)
+{
+        (void) userdata;
+        (void) field;
+        (void) why;
+        record_warnings++;
+}
+
+static int parse_record(const char *json, const char *machine_id, const char *hostname,
+                        struct slpam_user_record *r)
+{
+        char err[128];
+
+        record_warnings = 0;
+        return slpam_user_record_parse(json, strlen(json), "alice", machine_id, hostname, r, count_record_warning,
+                                       NULL, err, sizeof(err));
+}
+
+#define EXPECT(name, cond) do { if (!(cond)) { printf("FAIL user record %s: %s\n", name, #cond); failures++; } } while (0)
+
+static void test_user_record(void)
+{
+        static const char *const id = "0123456789abcdef0123456789abcdef";
+        struct slpam_user_record r;
+
+        /* The least a record is. */
+        EXPECT("minimal", parse_record("{\"userName\":\"alice\"}", NULL, NULL, &r) == 0);
+        EXPECT("minimal", !r.have_uid && !r.have_umask && !r.have_nice && r.environment == NULL &&
+                          r.capability_bounding_set == SLPAM_CAPS_UNSET && r.disposition == SLPAM_USER_UNKNOWN);
+        slpam_user_record_free(&r);
+
+        /* Every field pam_systemd reads. */
+        EXPECT("full", parse_record(
+                "{\"userName\":\"alice\",\"uid\":1000,\"disposition\":\"regular\",\"umask\":63,"
+                "\"environment\":[\"EDITOR=vi\",\"PAGER=less -R\"],\"emailAddress\":\"a@example.org\","
+                "\"timeZone\":\"Europe/Bucharest\",\"preferredLanguage\":\"ro_RO.UTF-8\","
+                "\"additionalLanguages\":[\"en_US.UTF-8\",\"ro_RO.UTF-8\"],\"niceLevel\":5,"
+                "\"resourceLimits\":{\"RLIMIT_NOFILE\":{\"cur\":1024,\"max\":4096},"
+                "\"RLIMIT_CORE\":{\"cur\":0,\"max\":null}},"
+                "\"capabilityBoundingSet\":[\"CAP_NET_RAW\",\"cap_chown\"],\"capabilityAmbientSet\":[],"
+                "\"defaultArea\":\"work\"}", NULL, NULL, &r) == 0);
+        EXPECT("full", record_warnings == 0);
+        EXPECT("full uid", r.have_uid && r.uid == 1000 && r.disposition == SLPAM_USER_REGULAR);
+        EXPECT("full umask", r.have_umask && r.umask == 077);
+        EXPECT("full env", r.environment != NULL && strcmp(r.environment[1], "PAGER=less -R") == 0 &&
+                           r.environment[2] == NULL);
+        EXPECT("full email", r.email_address != NULL && strcmp(r.email_address, "a@example.org") == 0);
+        EXPECT("full tz", r.time_zone != NULL && strcmp(r.time_zone, "Europe/Bucharest") == 0);
+        EXPECT("full languages, preferred first, no repeat",
+               r.languages != NULL && strcmp(r.languages[0], "ro_RO.UTF-8") == 0 &&
+               strcmp(r.languages[1], "en_US.UTF-8") == 0 && r.languages[2] == NULL);
+        EXPECT("full nice", r.have_nice && r.nice_level == 5);
+        EXPECT("full nofile", r.have_rlimit[6] && r.rlimit[6].rlim_cur == 1024 && r.rlimit[6].rlim_max == 4096);
+        EXPECT("full core, null is infinity", r.have_rlimit[4] && r.rlimit[4].rlim_cur == 0 &&
+                                              r.rlimit[4].rlim_max == RLIM_INFINITY);
+        EXPECT("full caps", r.capability_bounding_set == ((UINT64_C(1) << 13) | (UINT64_C(1) << 0)) &&
+                            r.capability_ambient_set == 0);
+        EXPECT("full area", r.default_area != NULL && strcmp(r.default_area, "work") == 0);
+        slpam_user_record_free(&r);
+
+        /* Not this user's, or not a record at all: refused whole. */
+        EXPECT("another user", parse_record("{\"userName\":\"bob\",\"umask\":0}", NULL, NULL, &r) == -EINVAL);
+        EXPECT("no name", parse_record("{\"umask\":0}", NULL, NULL, &r) == -EINVAL);
+        EXPECT("not an object", parse_record("[\"alice\"]", NULL, NULL, &r) == -EINVAL);
+        EXPECT("not JSON", parse_record("{\"userName\":\"alice\",}", NULL, NULL, &r) == -EINVAL);
+        EXPECT("secrets", parse_record("{\"userName\":\"alice\",\"secret\":{\"password\":[\"x\"]}}", NULL, NULL,
+                                       &r) == -EINVAL);
+
+        /* A field that is wrong goes, with a warning; the rest stays. */
+        EXPECT("bad fields", parse_record(
+                "{\"userName\":\"alice\",\"umask\":4096,\"niceLevel\":20,\"uid\":-1,"
+                "\"environment\":[\"OK=1\",\"=x\",\"1A=x\",\"NL=a\\nb\",7],"
+                "\"timeZone\":\"../etc/shadow\",\"preferredLanguage\":\"a/b\",\"defaultArea\":\"..\","
+                "\"resourceLimits\":{\"RLIMIT_NOPE\":{\"cur\":1,\"max\":1},\"RLIMIT_NPROC\":{\"cur\":5,\"max\":2},"
+                "\"RLIMIT_AS\":{\"cur\":18446744073709551615,\"max\":null},\"RLIMIT_STACK\":{\"cur\":1}},"
+                "\"capabilityAmbientSet\":[\"CAP_NOPE\",\"CAP_WAKE_ALARM\"],\"disposition\":\"other\","
+                "\"emailAddress\":\"a\\\"b\"}", NULL, NULL, &r) == 0);
+        EXPECT("bad fields left out", !r.have_umask && !r.have_nice && !r.have_uid && r.time_zone == NULL &&
+                                      r.languages == NULL && r.default_area == NULL && r.email_address == NULL &&
+                                      r.disposition == SLPAM_USER_UNKNOWN);
+        EXPECT("bad env entries left out", r.environment != NULL && strcmp(r.environment[0], "OK=1") == 0 &&
+                                           r.environment[1] == NULL);
+        EXPECT("bad rlimits left out", !r.have_rlimit[8] && !r.have_rlimit[7] && !r.have_rlimit[3]);
+        EXPECT("an unknown capability left out, the known kept",
+               r.capability_ambient_set == (UINT64_C(1) << 35));
+        EXPECT("each bad thing warned about", record_warnings == 17);
+        slpam_user_record_free(&r);
+
+        /* perMachine: this machine's sections override, in order; others do not. */
+        EXPECT("per machine", parse_record(
+                "{\"userName\":\"alice\",\"umask\":18,\"niceLevel\":1,\"perMachine\":["
+                "{\"matchMachineId\":\"0123456789ABCDEF0123456789ABCDEF\",\"umask\":63},"
+                "{\"matchMachineId\":[\"ffffffffffffffffffffffffffffffff\"],\"niceLevel\":9},"
+                "{\"matchHostname\":[\"other\",\"box\"],\"timeZone\":\"UTC\"},"
+                "{\"matchNotHostname\":\"box\",\"defaultArea\":\"x\"},"
+                "{\"matchNotMachineId\":\"ffffffffffffffffffffffffffffffff\",\"environment\":[\"A=1\"]},"
+                "7]}", id, "box", &r) == 0);
+        EXPECT("per machine: id match, case-insensitive", r.umask == 63);
+        EXPECT("per machine: another id does not apply", r.nice_level == 1);
+        EXPECT("per machine: hostname in an array", r.time_zone != NULL && strcmp(r.time_zone, "UTC") == 0);
+        EXPECT("per machine: matchNotHostname of this host does not apply", r.default_area == NULL);
+        EXPECT("per machine: matchNotMachineId of another applies",
+               r.environment != NULL && strcmp(r.environment[0], "A=1") == 0);
+        EXPECT("per machine: a non-object entry warned about", record_warnings == 1);
+        slpam_user_record_free(&r);
+        EXPECT("per machine, no machine id known",
+               parse_record("{\"userName\":\"alice\",\"perMachine\":[{\"matchMachineId\":\"0123456789abcdef0123456789abcdef\","
+                            "\"umask\":63},{\"matchNotMachineId\":\"0123456789abcdef0123456789abcdef\",\"niceLevel\":3}]}",
+                            NULL, NULL, &r) == 0 && !r.have_umask && !r.have_nice);
+        slpam_user_record_free(&r);
+
+        /* The names the drop-ins are found by. */
+        EXPECT("rlimit names", strcmp(slpam_rlimit_name(6), "RLIMIT_NOFILE") == 0 &&
+                               slpam_rlimit_resource(6) == RLIMIT_NOFILE && slpam_rlimit_name(16) == NULL);
+        EXPECT("C is installed", slpam_locale_installed("C") && !slpam_locale_installed("../x"));
+        EXPECT("a zone name that leaves the tree", !slpam_time_zone_installed("../../etc/passwd"));
+}
+
 static void test_migrate(void)
 {
         static const struct { const char *in, *want; int rc; } cases[] = {
@@ -780,6 +902,7 @@ int main(void)
         test_area();
         test_migrate();
         test_daemon_accepts();
+        test_user_record();
         test_bus_unix_socket();
 
         if (failures == 0)

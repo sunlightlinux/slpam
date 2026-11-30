@@ -40,6 +40,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 BUILD = os.path.join(HERE, "_build")
+USERDB = os.path.join(BUILD, "userdb-root")
 USER = __import__("pwd").getpwuid(os.getuid()).pw_name
 
 PAM_SUCCESS = 0
@@ -62,8 +63,10 @@ class Bus:
         make = os.environ.get("MAKE", "make")
         # -B: the address is baked in, and a module left from an earlier
         # run was built for a bus that no longer exists.
+        # The user records the module reads are under USERDB (USERDB_ROOT),
+        # not the machine's /etc/userdb.
         run(make, "-B", "-s", "-C", ROOT, "MODULE=" + self.module,
-            "SYSTEM_BUS_ADDRESS=" + self.address, self.module)
+            "SYSTEM_BUS_ADDRESS=" + self.address, "USERDB_ROOT=" + USERDB, self.module)
         cc = os.environ.get("CC", "cc")
         run(cc, "-O1", "-g", "-Wall", "-Wextra", os.path.join(HERE, "pamapp.c"),
             "-o", os.path.join(BUILD, "pamapp"), "-lpam")
@@ -105,6 +108,8 @@ class Login:
         self.seconds = seconds
         self.opened = self.closed = None
         self.env, self.conv, self.fds, self.heap, self.caps = {}, [], None, {}, {}
+        self.umask = self.nice = None
+        self.rlimits = {}
         for line in report.splitlines():
             word, _, rest = line.partition(" ")
             if word == "open":
@@ -117,6 +122,13 @@ class Login:
             elif word == "cap":
                 key, _, value = rest.partition(":")
                 self.caps[key] = int(value.strip(), 16)
+            elif word == "umask":
+                self.umask = int(rest, 8)
+            elif word == "nice":
+                self.nice = int(rest)
+            elif word == "rlimit":
+                name, cur, maximum = rest.split()
+                self.rlimits[name] = (int(cur), int(maximum))
             elif word == "conv":
                 self.conv.append(rest)
             elif word == "fds":
@@ -423,6 +435,107 @@ class RuntimeDirectory(Case):
         self.assertEqual(r.env["DBUS_SESSION_BUS_ADDRESS"], "unix:path=%s/bus" % self.runtime)
 
 
+class UserRecord(Case):
+    """systemd user records: /etc/userdb/<user>.user, under USERDB."""
+
+    def record(self, fields, mode=0o644, name=None):
+        d = os.path.join(USERDB, "etc", "userdb")
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, (name or USER) + ".user")
+        if not os.path.exists(path):
+            self.addCleanup(os.unlink, path)
+        with open(path, "w") as f:
+            json.dump(dict({"userName": USER}, **fields), f)
+        os.chmod(path, mode)
+        return path
+
+    def test_no_record_changes_nothing(self):
+        base = self.login()
+        self.assertNotIn("EMAIL", base.env)
+        self.assertIsNotNone(base.umask, "pamapp reported no umask")
+
+    def test_the_record_is_applied(self):
+        base = self.login()
+        nofile = base.rlimits["NOFILE"]
+        want = (min(256, nofile[1]), min(512, nofile[1]))
+        self.record({"uid": os.getuid(), "umask": 0o027, "niceLevel": 3,
+                     "environment": ["EDITOR=vi", "PAGER=less -R"], "emailAddress": "a@example.org",
+                     "preferredLanguage": "C.UTF-8", "additionalLanguages": ["C"],
+                     "resourceLimits": {"RLIMIT_NOFILE": {"cur": want[0], "max": want[1]}}})
+        r = self.login()
+        self.assertEqual((r.status, r.opened, r.closed), (0, PAM_SUCCESS, PAM_SUCCESS))
+        self.assertEqual((r.env.get("EDITOR"), r.env.get("PAGER"), r.env.get("EMAIL")),
+                         ("vi", "less -R", "a@example.org"))
+        self.assertEqual((r.env.get("LANG"), r.env.get("LANGUAGE")), ("C.UTF-8", "C.UTF-8:C"))
+        self.assertEqual(r.umask, 0o027)
+        self.assertEqual(r.nice, base.nice + 3)
+        self.assertEqual(r.rlimits["NOFILE"], want)
+        # The session itself is registered as before.
+        self.assertEqual(r.env["XDG_SESSION_ID"], "c7")
+
+    def test_a_time_zone_that_is_installed(self):
+        if not os.path.exists("/usr/share/zoneinfo/UTC"):
+            self.skipTest("no /usr/share/zoneinfo/UTC here")
+        self.record({"timeZone": "UTC"})
+        self.assertEqual(self.login().env.get("TZ"), ":UTC")
+        self.record({"timeZone": "Nowhere/Atlantis"})
+        self.assertNotIn("TZ", self.login().env)
+
+    def test_a_record_with_another_uid_is_not_used(self):
+        self.record({"uid": os.getuid() + 1, "emailAddress": "a@example.org"})
+        r = self.login()
+        self.assertEqual(r.opened, PAM_SUCCESS)
+        self.assertNotIn("EMAIL", r.env)
+
+    def test_a_record_others_may_write_is_not_used(self):
+        self.record({"emailAddress": "a@example.org"}, mode=0o666)
+        r = self.login()
+        self.assertEqual(r.opened, PAM_SUCCESS)
+        self.assertNotIn("EMAIL", r.env)
+
+    def test_a_broken_record_does_not_stop_the_login(self):
+        d = os.path.join(USERDB, "etc", "userdb")
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, USER + ".user")
+        with open(path, "w") as f:
+            f.write('{"userName": "%s", "emailAddress": "a@example.org",}' % USER)
+        self.addCleanup(os.unlink, path)
+        r = self.login()
+        self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+        self.assertNotIn("EMAIL", r.env)
+
+    def test_the_disposition_picks_the_class(self):
+        # A regular uid the record calls a system user: a console session
+        # of a system user is user-light, as pam_systemd picks it.
+        self.record({"disposition": "system"})
+        create, = self.login(tty="tty3").called("CreateSessionWithPIDFD")
+        self.assertEqual(create["class"], "user-early" if os.getuid() == 0 else "user-light")
+
+    def test_the_default_area(self):
+        os.makedirs(os.path.join(self.home, "Areas", "work"), exist_ok=True)
+        self.record({"defaultArea": "work"})
+        r = self.login(fake_home=True)
+        self.assertEqual(r.opened, PAM_SUCCESS)
+        self.assertEqual((r.env.get("XDG_AREA"), r.env.get("HOME")),
+                         ("work", os.path.join(self.home, "Areas", "work")))
+        # An area the login names wins over the record's.
+        os.makedirs(os.path.join(self.home, "Areas", "play"), exist_ok=True)
+        r = self.login(options="area=play", fake_home=True)
+        self.assertEqual(r.env.get("XDG_AREA"), "play")
+
+    def test_a_drop_in_further_down_is_found(self):
+        d = os.path.join(USERDB, "usr", "lib", "userdb")
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, USER + ".user")
+        with open(path, "w") as f:
+            json.dump({"userName": USER, "emailAddress": "lib@example.org"}, f)
+        self.addCleanup(os.unlink, path)
+        self.assertEqual(self.login().env.get("EMAIL"), "lib@example.org")
+        # /etc/userdb comes first.
+        self.record({"emailAddress": "etc@example.org"})
+        self.assertEqual(self.login().env.get("EMAIL"), "etc@example.org")
+
+
 class Limits(Case):
     def test_none_given_sends_no_properties(self):
         r = self.login()
@@ -528,6 +641,19 @@ class Areas(Case):
         self.assertEqual(r.env["HOME"], self.home)
         self.assertEqual(r.env["XDG_RUNTIME_DIR"], self.runtime)
         self.assertTrue(any("work" in line for line in r.conv), "the user was not told")
+
+    def test_the_user_is_not_told_why_an_area_cannot_be_used(self):
+        # A missing area and one that is somebody else's directory (here a
+        # file, as good as) read the same to the user: the reason is in
+        # the log. Root opens the path through the user's own symlinks, so
+        # a reason would say whether a path they cannot read exists.
+        missing = self.login(options="area=work", fake_home=True).conv
+        os.makedirs(os.path.join(self.home, "Areas"), exist_ok=True)
+        with open(os.path.join(self.home, "Areas", "work"), "w"):
+            pass
+        other = self.login(options="area=work", fake_home=True).conv
+        self.assertEqual(missing, other)
+        self.assertEqual(len(missing), 1)
 
     def test_pam_silent_keeps_the_fallback_quiet(self):
         r = self.login(options="area=work", fake_home=True, args=["--flags", "0x8000"])

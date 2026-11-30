@@ -21,7 +21,8 @@ the larger decisions (C, libdbus-1, the session lifetime) are in
 | `src/marker.c` | The terminal side of the OSC 3008 session markers. | PAM |
 | `src/osc.c` | The OSC 3008 sequences, as strings. | libc only |
 | `src/pamutil.c` | Reading items and variables, exporting variables, keeping data in the handle. | PAM, libdbus-1 (UTF-8 check) |
-| `src/json.c` | A strict JSON reader for systemd's JSON user records (`/etc/userdb`); its header says what it refuses and why. Not linked into the module until something there reads a record; `make test` and `make fuzz` build it. | libc only |
+| `src/json.c` | A strict JSON reader for systemd's JSON user records (`/etc/userdb`); its header says what it refuses and why. | libc only |
+| `src/userrecord.c` | systemd's JSON user records: the fields `pam_systemd` reads, validated field by field, with `perMachine` sections (pure, `slpam_user_record_parse`), and finding and checking the drop-in file (`slpam_user_record_load`). Applying a record is `pam_slinit.c`'s. | libc only |
 
 Beside the module, `tools/slpam-audit.c` is a separate program that
 checks `/etc/pam.d` and `sshd_config` for what would make the module
@@ -37,8 +38,8 @@ reason. `tests/audit-differential` checks both against the real readers.
 ## The line between them
 
 **Pure where it can be.** `options.c`, `context.c`, `resources.c`,
-`osc.c` and `area.c` take no PAM handle and open no bus, nor does
-`caps.c`'s parsing. That is deliberate: they hold the
+`osc.c`, `area.c` and `json.c` take no PAM handle and open no bus, nor
+do `caps.c`'s parsing and `userrecord.c`'s. That is deliberate: they hold the
 rules most easily got subtly wrong, and `make test` exercises them
 directly, under ASan and UBSan too, without a PAM stack or a daemon. A
 rule that needs testing goes into one of these files, or a new one like

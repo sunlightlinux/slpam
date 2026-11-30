@@ -28,6 +28,9 @@
 #define _GNU_SOURCE
 
 #include <dirent.h>
+#include <errno.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <sys/wait.h>
 #include <stdio.h>
@@ -65,6 +68,24 @@ static void report_caps(void)
                         fprintf(report, "cap %s\n", line);
                 }
         fclose(f);
+}
+
+/* What a user record changes in the process: umask, nice level, two rlimits. */
+static void report_process(void)
+{
+        mode_t m = umask(0);
+        struct rlimit rl;
+
+        umask(m);
+        fprintf(report, "umask %04o\n", (unsigned) m);
+        errno = 0;
+        fprintf(report, "nice %d\n", getpriority(PRIO_PROCESS, 0));
+        if (getrlimit(RLIMIT_NOFILE, &rl) == 0)
+                fprintf(report, "rlimit NOFILE %llu %llu\n", (unsigned long long) rl.rlim_cur,
+                        (unsigned long long) rl.rlim_max);
+        if (getrlimit(RLIMIT_CORE, &rl) == 0)
+                fprintf(report, "rlimit CORE %llu %llu\n", (unsigned long long) rl.rlim_cur,
+                        (unsigned long long) rl.rlim_max);
 }
 
 static int open_fds(void)
@@ -121,6 +142,7 @@ static int one_login(const struct args *a, int verbose)
 
                 fprintf(report, "open %d\n", r);
                 report_caps();
+                report_process();
                 for (char **p = env; p != NULL && *p != NULL; p++) {
                         fprintf(report, "env %s\n", *p);
                         free(*p);

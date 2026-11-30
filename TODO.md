@@ -71,8 +71,6 @@ module is. The plan is in sldocs:
   limits and CreateSession checks, are cut (2026-11-30).
 - **CI pin.** Done: CI builds slinit-logind v4.9.0 and runs the limit
   cases (`SLPAM_E2E_LIMITS=1`).
-- **pamapp does not record the conversation.** No e2e case can check a
-  message the user is shown (the area fallback's, for one).
 - **`pam_systemd_loadkey`** (a key from the kernel keyring as
   `PAM_AUTHTOK`, for unlocking a keyring at autologin) is not ported:
   it reads what systemd-cryptsetup leaves in root's keyring, and nothing

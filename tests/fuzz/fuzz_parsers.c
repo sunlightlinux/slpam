@@ -30,6 +30,7 @@
 #include "options.h"
 #include "osc.h"
 #include "resources.h"
+#include "userrecord.h"
 #include "../../tools/migrate.h"
 #include "../../tools/pamconf.h"
 #include "../../tools/sshconf.h"
@@ -425,6 +426,33 @@ static void fuzz_json(const char *data, size_t len)
                 CHECK(b == sentinel);
 }
 
+/*
+ * A user record from the same bytes: whatever it parses to stays inside
+ * the ranges the module applies (umask, nice level, rlimit cur <= max,
+ * NAME=value environment, the user named), and is freed cleanly.
+ */
+static void fuzz_userrecord(const char *data, size_t len)
+{
+        struct slpam_user_record r;
+
+        if (slpam_user_record_parse(data, len, "alice", "0123456789abcdef0123456789abcdef", "box", &r, NULL,
+                                    NULL, NULL, 0) != 0)
+                return;
+        CHECK(r.user_name != NULL && strcmp(r.user_name, "alice") == 0);
+        CHECK(!r.have_umask || r.umask <= 07777);
+        CHECK(!r.have_nice || (r.nice_level >= -20 && r.nice_level <= 19));
+        for (int i = 0; i < SLPAM_RLIMIT_COUNT; i++)
+                CHECK(!r.have_rlimit[i] || r.rlimit[i].rlim_max == RLIM_INFINITY ||
+                      r.rlimit[i].rlim_cur <= r.rlimit[i].rlim_max);
+        for (char **e = r.environment; e != NULL && *e != NULL; e++)
+                CHECK(strchr(*e, '=') != NULL && strchr(*e, '\n') == NULL);
+        for (char **l = r.languages; l != NULL && *l != NULL; l++)
+                CHECK(strchr(*l, '/') == NULL);
+        CHECK(r.time_zone == NULL || (r.time_zone[0] != '/' && strstr(r.time_zone, "..") == NULL));
+        CHECK(r.default_area == NULL || strchr(r.default_area, '/') == NULL);
+        slpam_user_record_free(&r);
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
         char *s;
@@ -457,6 +485,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                 fuzz_pamconf((const char *) data + 1, size - 1);
                 fuzz_migrate((const char *) data + 1, size - 1);
                 fuzz_json((const char *) data + 1, size - 1);
+                fuzz_userrecord((const char *) data + 1, size - 1);
                 break;
         default:
                 fuzz_sshconf(s, size - 1);

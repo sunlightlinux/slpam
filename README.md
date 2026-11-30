@@ -30,9 +30,10 @@ It is written in C against `libdbus-1` rather than in Go or against
 system, which is Sunlight's (slpkgs); sd-bus and sd-event, which the
 programs that need them get from basu rather than from here; enforcing session resource limits, which the module
 sends and the daemon applies (slinit-logind after 4.8.0); systemd's
-user service manager and the session classes that drive it
-(`user-early`, `user-light`, ...); Varlink (`io.systemd.Login`); and
-systemd's JSON user records.
+user service manager (slinit-logind starts slinit's own, from the class
+the module picks); Varlink (`io.systemd.Login`); and the userdb services
+behind systemd's JSON user records (the module reads the records' drop-in
+files; there is no userdbd).
 
 > **New here?** Read [docs/MIGRATING.md](docs/MIGRATING.md): moving a
 > system from `pam_elogind.so` to this module, checking it worked, and
