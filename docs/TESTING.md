@@ -52,6 +52,25 @@ remote login. CI runs them against slinit-logind built from a pinned
 release (`SLINIT_TAG` in `.github/workflows/tests.yml`) and against
 the elogind package of Alpine 3.22.
 
+With `SLPAM_E2E_LIMITS=1` and a slinit-logind newer than 4.7.0, two more
+cases check that the limits hold: `memory.max`, `pids.max`, `cpu.idle`
+and `io.weight` in the session's cgroup while the login is open, and a
+session ending once `systemd.runtime_max_sec` has passed. Inside a
+container the namespace's root cgroup is not the real root, and the
+kernel will not enable `memory` or `io` there while processes live in it,
+so move them to a child first:
+
+```sh
+mkdir /sys/fs/cgroup/init
+for p in $(cat /sys/fs/cgroup/cgroup.procs); do
+        echo $p > /sys/fs/cgroup/init/cgroup.procs 2>/dev/null
+done
+```
+
+Without that, slinit-logind refuses the session's limits, and the module
+registers it without them, which is what the properties-array case
+checks.
+
 elogind is there because it is what a half-migrated system still runs,
 and because it differs where it matters: it returns a session FIFO and
 ends the session when that is closed, and it refuses any non-empty

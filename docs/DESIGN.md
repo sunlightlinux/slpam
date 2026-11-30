@@ -300,15 +300,19 @@ rest.
   disagreeing with either of them silently.
 - **User records.** No umask, nice level, rlimits, capability sets, `TZ`,
   `LANG` or default area from systemd's JSON user records.
-- **Resource limits are sent, not yet enforced.** The properties go out
-  exactly as `pam_systemd` sends them (below), but slinit-logind accepts
-  the array and does nothing with it yet, so a limit set this way does not
-  hold until it does. The module cannot tell; it does not pretend to.
+- **Resource limits hold only on a recent daemon.** The properties go out
+  exactly as `pam_systemd` sends them. slinit-logind after 4.7.0 writes
+  them to the session's cgroup (`memory.max`, `pids.max`, `cpu.weight`, or
+  `cpu.idle` for `idle`, `io.weight`) and ends the session when
+  `RuntimeMaxUSec` has passed; 4.7.0 and earlier accept the array and do
+  nothing with it. The module cannot tell which it is talking to.
 - **A daemon that refuses the limits still opens the session.** When
   `CreateSession` with properties fails for a reason a retry could
   change, the module retries once without them and logs a warning;
   `pam_systemd` fails the login. elogind refuses every properties array,
-  and a login is worth more than its limits.
+  slinit-logind refuses a session whose limits it cannot write (a
+  controller the kernel does not offer), and a login is worth more than
+  its limits.
 
 Against `pam_elogind` there is one more: `PAM_TTY=cron` and `PAM_TTY=ssh`
 set the class only when none was given, as `pam_systemd` does, where

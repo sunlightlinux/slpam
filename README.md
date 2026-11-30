@@ -29,7 +29,7 @@ It is written in C against `libdbus-1` rather than in Go or against
 **Deliberately out of scope:** the packaging that removes elogind from a
 system, which is Sunlight's (slpkgs); sd-bus and sd-event, which the
 programs that need them get from basu rather than from here; enforcing session resource limits, which the module
-sends and the daemon would apply (slinit-logind does not yet); systemd's
+sends and the daemon applies (slinit-logind after 4.7.0); systemd's
 user service manager and the session classes that drive it
 (`user-early`, `user-light`, ...); Varlink (`io.systemd.Login`); and
 systemd's JSON user records.

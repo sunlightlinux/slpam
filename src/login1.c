@@ -270,10 +270,11 @@ static DBusMessage *call_create(pam_handle_t *handle, DBusConnection *conn,
                 /*
                  * A daemon that will not take the properties: elogind, for
                  * one, answers any non-empty array with EBUSY, having
-                 * compiled out what would apply them. A login is worth
-                 * more than its limits, which slinit-logind does not
-                 * enforce yet either; it goes through without them, and
-                 * says so. Not for answers that a retry cannot change.
+                 * compiled out what would apply them; slinit-logind
+                 * refuses a session whose limits it cannot write to its
+                 * cgroup. A login is worth more than its limits: it goes
+                 * through without them, and says so. Not for answers
+                 * that a retry cannot change.
                  */
                 if (n_props > 0 && !refusal_is_final(&err)) {
                         pam_syslog(handle, LOG_WARNING,

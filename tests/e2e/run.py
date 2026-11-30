@@ -943,6 +943,82 @@ class SlinitLogind(RealDaemon, Case):
             time.sleep(0.1)
         self.assertFalse(os.path.exists(scope), "%s outlived the session" % scope)
 
+    def paused_login(self, data, tty):
+        """A login held open (pamapp --pause) with `data` left for the
+        module by setdata.so: (process, session id). Send a newline to the
+        process's stdin to end it."""
+        with open(os.path.join(self.dir, "pam.d", "svc"), "w") as f:
+            f.write("session required %s %s\n" % (os.path.join(BUILD, "setdata.so"), " ".join(data)))
+            f.write("session required %s\n" % BUS.module)
+        report = os.path.join(self.dir, "report")
+        open(report, "w").close()
+
+        def text():
+            with open(report) as f:
+                return f.read()
+
+        proc = subprocess.Popen([os.path.join(BUILD, "pamapp"), USER, os.path.join(self.dir, "pam.d"),
+                                 report, "--tty", tty, "--pause", "1"],
+                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")})
+        self.addCleanup(proc.wait, 30)
+        self.addCleanup(self.resume, proc)
+        deadline = time.monotonic() + 30
+        while "paused" not in text():
+            self.assertLess(time.monotonic(), deadline, "pamapp never opened its session")
+            time.sleep(0.05)
+        return proc, Login(0, text(), [], b"", 0).env["XDG_SESSION_ID"]
+
+    @staticmethod
+    def resume(proc):
+        # The session's end may have killed it already.
+        if proc.stdin.closed:
+            return
+        try:
+            proc.stdin.write(b"\n")
+            proc.stdin.flush()
+        except BrokenPipeError:
+            pass
+        try:
+            proc.stdin.close()
+        except BrokenPipeError:
+            pass
+
+    # slinit-logind after 4.7.0 writes the limits to the session's cgroup;
+    # the release CI pins does not, so these run only when asked. In a
+    # container the namespace's root cgroup is an ordinary one, where the
+    # kernel will not enable memory or io while processes live in it: move
+    # them to a child first (docs/TESTING.md), as systemd does in one.
+    @unittest.skipUnless(os.environ.get("SLPAM_E2E_LIMITS") == "1",
+                         "SLPAM_E2E_LIMITS=1 with a slinit-logind newer than 4.7.0")
+    def test_the_limits_are_in_the_session_cgroup(self):
+        proc, sid = self.paused_login(["systemd.memory_max=200M", "systemd.tasks_max=50",
+                                       "systemd.io_weight=300", "systemd.cpu_weight=idle"], "tty7")
+        scope = "/sys/fs/cgroup/" + sid
+
+        def read(name):
+            with open(os.path.join(scope, name)) as f:
+                return f.read().strip()
+
+        try:
+            self.assertEqual(read("memory.max"), str(200 << 20))
+            self.assertEqual(read("pids.max"), "50")
+            self.assertEqual(read("cpu.idle"), "1")
+            if os.path.exists(os.path.join(scope, "io.weight")):
+                self.assertEqual(read("io.weight").splitlines()[0], "default 300")
+        finally:
+            self.resume(proc)
+
+    @unittest.skipUnless(os.environ.get("SLPAM_E2E_LIMITS") == "1",
+                         "SLPAM_E2E_LIMITS=1 with a slinit-logind newer than 4.7.0")
+    def test_a_session_ends_when_its_run_time_is_up(self):
+        proc, sid = self.paused_login(["systemd.runtime_max_sec=1"], "tty8")
+        try:
+            self.assertTrue(self.wait_gone(sid, seconds=10),
+                            "the session outlived its RuntimeMaxUSec")
+        finally:
+            self.resume(proc)
+
 
 @unittest.skipIf(real_daemon_missing(ELOGIND, "SLPAM_E2E_ELOGIND"),
                  real_daemon_missing(ELOGIND, "SLPAM_E2E_ELOGIND") or "")
