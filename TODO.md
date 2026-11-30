@@ -95,6 +95,11 @@ module is. The plan is in sldocs:
   layout decision, not taken.
 - **A user record's `homeDirectory`** is not used: the home is still the
   passwd entry's (areas included), where pam_systemd takes the record's.
+  Deliberately: with systemd, nss-systemd hands `login` and `sshd` the
+  record's home too, so their `chdir` and pam_systemd's `HOME` agree.
+  Sunlight has no nss-systemd; `login` and `sshd` change into passwd's
+  `pw_dir`, and a `HOME` from the record would point elsewhere. Revisit
+  only together with an NSS module for the records.
 - **The display manager itself** (its stacks, its VT switch) is still not
   run by any test; the daemon's half of the hand-off is.
 
