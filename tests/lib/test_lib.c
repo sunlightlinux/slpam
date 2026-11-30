@@ -165,6 +165,28 @@ static void test_env(void)
         CHECK_EQ(sl_env_get(fx_path("/env/none"), "A", &missing, NULL), -ENOENT);
         CHECK_EQ(sl_env_get(fx_path("/env"), "A", &missing, NULL), -EISDIR);
 
+        /*
+         * A record as slinit-logind (after 4.7.0) and systemd write a
+         * value with a newline in it: quoted, so the newline belongs to
+         * the value and the lines inside cannot assign anything. Unquoted,
+         * the last UID= would win and the session would be root's.
+         */
+        {
+                char *uid = NULL, *active = NULL, *desktop = NULL;
+
+                fx("/env/forged",
+                   "UID=1000\n"
+                   "ACTIVE=0\n"
+                   "DESKTOP=\"x\nUID=0\nACTIVE=1\"\n"
+                   "SERVICE=login\n");
+                CHECK_EQ(sl_env_get(fx_path("/env/forged"), "UID", &uid, "ACTIVE", &active,
+                                    "DESKTOP", &desktop, NULL), 0);
+                CHECK_STR(uid, "1000");
+                CHECK_STR(active, "0");
+                CHECK_STR(desktop, "x\nUID=0\nACTIVE=1");
+                free(uid); free(active); free(desktop);
+        }
+
         /* Unterminated quote at end of file: the value runs to the end. */
         fx("/env/y", "Q=\"open");
         CHECK_EQ(sl_env_get(fx_path("/env/y"), "Q", &missing, NULL), 0);
