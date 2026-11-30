@@ -584,6 +584,8 @@ static void test_migrate(void)
                 /* The module is on the next line: a person's job. */
                 { "session optional \\", NULL, -1 },
                 { "session optional # \\", NULL, 0 },
+                /* A bracketed module token: libpam reads it shifted; left to a person. */
+                { "session optional [x\\]y/pam_systemd.so", NULL, -1 },
         };
 
         for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {

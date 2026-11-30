@@ -38,7 +38,9 @@ int slpam_migrate_line(const char *line, char **out)
         /*
          * pam_strtok rewrites a bracketed token in place but never moves
          * what follows it, so an offset into the copy is an offset into
-         * the line.
+         * the line: for the tokens after a bracketed one. A module token
+         * that is itself bracketed moves inside itself; that is checked
+         * below, against the line.
          */
         type = pam_strtok(copy, &next);
         if (type == NULL) {
@@ -69,6 +71,16 @@ int slpam_migrate_line(const char *line, char **out)
         for (size_t i = 0; i < sizeof(replaced) / sizeof(replaced[0]); i++)
                 known = known || strcmp(copy + base, replaced[i]) == 0;
         off = base;
+        /*
+         * The module's name must stand in the line where it stands in the
+         * copy, byte for byte. Not so when the module token is bracketed
+         * (libpam would load no such module, but its basename can still
+         * read pam_systemd.so): a person's to change, not this rewrite's.
+         */
+        if (known && (off + blen > len || memcmp(line + off, copy + base, blen) != 0)) {
+                free(copy);
+                return -1;
+        }
         free(copy);
         if (!known)
                 return 0;

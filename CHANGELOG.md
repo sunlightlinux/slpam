@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Fixed
+
+- **`slpam-audit --migrate` could print a broken line** for a session
+  line whose module token was itself bracketed (`[x\]y/pam_systemd.so`):
+  libpam reads such a token shifted, and the rewrite took the module's
+  name from the wrong bytes. It now checks the name stands in the line
+  where it read it, and leaves any other line for the administrator.
+  Found by the fuzzer; libpam would load no such module, so no real
+  stack has one.
+
 ### Added
 
 - **`libslinit-login`: the sd-login calls newer than libelogind 252**
