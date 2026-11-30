@@ -53,11 +53,12 @@ release (`SLINIT_TAG` in `.github/workflows/tests.yml`) and against
 the elogind package of Alpine 3.22.
 
 With `SLPAM_E2E_LIMITS=1` and a slinit-logind newer than 4.7.0, three more
-cases check that the limits hold: `memory.max`, `pids.max`, `cpu.idle`
-and `io.weight` in the session's cgroup while the login is open, and a
-session ending once `systemd.runtime_max_sec` has passed; a third checks
-that libslinit-login reads back, through `tests/lib/differential.c`, a
-desktop the daemon had to quote and the remote host and user it writes. Inside a
+cases run. Two check that the limits hold: `memory.max`, `pids.max`,
+`cpu.idle` and `io.weight` in the session's cgroup while the login is
+open, and a session ending once `systemd.runtime_max_sec` has passed.
+The third checks that libslinit-login reads back, through
+`tests/lib/differential.c`, a desktop the daemon had to quote and the
+remote host and user it writes. Inside a
 container the namespace's root cgroup is not the real root, and the
 kernel will not enable `memory` or `io` there while processes live in it,
 so move them to a child first:
