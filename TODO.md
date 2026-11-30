@@ -65,13 +65,11 @@ Plan both halves or elogind stays installed regardless of how good the
 module is. The plan is in sldocs:
 [plans/slpam-dropping-the-elogind-package.md](https://github.com/sunlightlinux/sldocs/blob/e87265b7c88cda95b234eb1d42c7e9faa19f2916/plans/slpam-dropping-the-elogind-package.md).
 
-## 7. After the 2026-11-30 work (branch `dev/features-20261130`)
+## 7. After the 2026-11-30 work (1.13.0)
 
-- **Releases.** slpam's Unreleased section is a minor release
-  (`--migrate`, `XDG_SESSION_INCOMPLETE`, the audit's argument check);
-  slinit-logind's limits and CreateSession checks are on slinit branch
-  `dev/logind-session-limits-20261130`. Neither is cut: that is the
-  maintainer's call.
+- **Releases.** slpam 1.13.0 is cut (2026-11-30). slinit-logind's limits
+  and CreateSession checks are on slinit `main` after 4.8.0, for the
+  next slinit release.
 - **CI pin.** Once a slinit release carries those changes, move
   `SLINIT_TAG` in `.github/workflows/tests.yml` to it and set
   `SLPAM_E2E_LIMITS=1` in the real-daemon job; the job already leaves
