@@ -176,7 +176,11 @@ jobs:
   # and the cgroup tree, so it runs in a privileged throwaway container,
   # never on the runner itself. The daemon is built from a pinned release
   # of sunlightlinux/slinit; move the tag when a newer one should be the
-  # baseline.
+  # baseline. The container's processes leave its root cgroup first, as
+  # under systemd: the kernel will not enable memory or io in a namespace
+  # root that holds processes, and slinit-logind after 4.7.0 writes the
+  # session's limits there (docs/TESTING.md). With the tag past 4.7.0, set
+  # SLPAM_E2E_LIMITS=1 so the limit cases run.
   real-daemon:
     runs-on: ubuntu-latest
     env:
@@ -200,6 +204,10 @@ jobs:
               apt-get update -qq &&
               DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential \
                 libpam0g-dev libdbus-1-dev pkg-config dbus python3-dbus python3-gi >/dev/null &&
+              mkdir /sys/fs/cgroup/init &&
+              for p in $(cat /sys/fs/cgroup/cgroup.procs); do
+                echo $p > /sys/fs/cgroup/init/cgroup.procs 2>/dev/null || true
+              done &&
               cp -a /src /w && cd /w &&
               SLPAM_E2E_LOGIND=/usr/local/bin/slinit-logind make e2e'
 
