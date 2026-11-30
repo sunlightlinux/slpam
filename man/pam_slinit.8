@@ -278,6 +278,11 @@ instead, and its owner upgrades it later with the session's
 .Fn SetClass user
 call.
 Any other class stays as it is, with a warning.
+A daemon that does not know the class
+.Pq elogind 252, systemd-logind before v256
+refuses it; the session is then registered as
+.Ql user ,
+with a warning.
 A value that is neither yes nor no is taken as no, with a warning.
 There is no matching argument.
 .It Ev XDG_SESSION_EXTRA_DEVICE_ACCESS
