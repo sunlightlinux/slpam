@@ -5,7 +5,7 @@ can log users in without `pam_elogind.so`.** `pam_slinit.so` is loaded
 into `login`, `sshd`, `su` and display managers; at session open it calls
 `CreateSession` on `org.freedesktop.login1`, and at close
 `ReleaseSession`. `slpam-audit` checks a system's PAM stacks before and
-after the change. `libslinit-login` answers the sd-login calls programs
+after the change, and prints the change itself as a diff (`--migrate`). `libslinit-login` answers the sd-login calls programs
 make through libelogind, from slinit-logind's records, so that
 `libelogind.so.0` can go too ([docs/LIBSLINIT-LOGIN.md](docs/LIBSLINIT-LOGIN.md)).
 
@@ -62,11 +62,14 @@ only to point a test build at a private bus.
 ## Quick start
 
 ```sh
-slpam-audit                     # is the PAM stack safe for it? (reads only)
+slpam-audit                                   # is the PAM stack safe for it? (reads only)
+slpam-audit --migrate                         # the change, as a diff to read
+slpam-audit --migrate | patch -d / -p1        # and to apply
 ```
 
-Then, in the shared login stack (`/etc/pam.d/system-login` on Void,
-`common-session` on Debian), in place of `pam_elogind.so`:
+That changes, in the shared login stack (`/etc/pam.d/system-login` on
+Void, `common-session` on Debian) and in every other file that names it,
+`pam_elogind.so` to `pam_slinit.so`; by hand, the line becomes:
 
 ```
 -session   optional   pam_slinit.so
@@ -74,7 +77,8 @@ Then, in the shared login stack (`/etc/pam.d/system-login` on Void,
 
 Log in on another console and check `echo $XDG_SESSION_ID`. On Void,
 the display managers' greeter stacks name `pam_elogind.so` directly as
-well; [docs/MIGRATING.md](docs/MIGRATING.md) lists them. On Sunlight,
+well; `--migrate` changes them too, and
+[docs/MIGRATING.md](docs/MIGRATING.md) lists them. On Sunlight,
 pam-base 0.4_5 already has this line.
 
 ## What it does
