@@ -22,6 +22,7 @@
 #define SLPAM_DATA_SESSION_ID "slinit.session-id"   /* the session this handle created */
 #define SLPAM_DATA_INHIBIT_FD "slinit.inhibit-fd"   /* the inhibitor lock */
 #define SLPAM_DATA_SESSION_FD "slinit.session-fd"   /* an old logind's session FIFO */
+#define SLPAM_DATA_SESSION_VARLINK "slinit.session-varlink" /* set: it was created over Varlink */
 #define SLPAM_DATA_OSC_FD "slinit.osc-context-fd"   /* the terminal the start marker went to */
 #define SLPAM_DATA_OSC_ID "slinit.osc-context-id"   /* and the id it carried */
 

@@ -86,7 +86,7 @@ pam-base 0.4_5 already has this line.
 
 | Area | Behaviour |
 |---|---|
-| **Registration** | `CreateSessionWithPIDFD`, falling back to `CreateSession`; type, class, desktop, seat and VT from `XDG_*` in the PAM environment, then the process environment, then `type=`, `class=`, `desktop=`; the VT of an X display asked of the X server |
+| **Registration** | `io.systemd.Login.CreateSession` over Varlink, as `pam_systemd`, falling back to D-Bus `CreateSessionWithPIDFD`, then `CreateSession`; type, class, desktop, seat and VT from `XDG_*` in the PAM environment, then the process environment, then `type=`, `class=`, `desktop=`; the VT of an X display asked of the X server |
 | **Release** | `ReleaseSession` at close, only for a session this handle created; a session also ends with its leader process |
 | **Exported** | `XDG_SESSION_ID`, `XDG_SESSION_TYPE`, `XDG_SESSION_CLASS`, `XDG_SESSION_DESKTOP`, `XDG_SEAT`, `XDG_VTNR`, `XDG_RUNTIME_DIR` (when it exists and is the user's), `DBUS_SESSION_BUS_ADDRESS` (when a user bus listens), `HOME` |
 | **As `pam_systemd`** | inhibitor lock (`inhibit=`), areas (`area=`), OSC 3008 session markers, shell credentials, capability sets (`default-capability-bounding-set=`, `default-capability-ambient-set=`), session resource limits from `pam_set_data()` sent as `CreateSession` properties |

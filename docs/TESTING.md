@@ -11,7 +11,10 @@ PAM handle and open no bus — `context.c`, `options.c`, `caps.c`,
 table, argument parsing, capability names, resource-limit spellings,
 the OSC 3008 sequences and the area directories. `tests/test_json.c`
 does the same for `json.c`, with a case for every refusal its header
-lists. `make test-san` runs both under ASan and UBSan.
+lists. `tests/test_varlink.c` checks `varlinkmsg.c`: the
+`io.systemd.Login` calls byte for byte (escaping, enum spellings, what is
+left out), and a reply case for every rule the header gives. `make
+test-san` runs all three under ASan and UBSan.
 
 `make test-audit` (`tests/audit/run.sh`) runs `slpam-audit` over the
 fixture trees in `tests/audit/` and compares its output and exit code
@@ -34,10 +37,17 @@ the calls and their fallbacks, what is exported and when, the inhibitor
 lock, areas, the terminal markers on a pty, the shell credentials, a
 login that fails half-way, everything under "What the module does not
 trust" in [DESIGN.md](DESIGN.md#what-the-module-does-not-trust), and
-300 logins in one process with a flat heap.
+300 logins in one process with a flat heap. The mock also serves
+`io.systemd.Login` on a Varlink socket when a case asks for it
+(`login(varlink=MODE)`), and the `Varlink` cases cover registration and
+release over it, every rule for falling back to D-Bus, and the replies
+that must fail a login instead: none in time, a closed connection, not
+JSON, too large, a bad session id.
 
 The module it tests is built for the run, with the private bus's address
-compiled in, since the address is never read from the environment.
+and the Varlink socket's path compiled in, since neither is read from the
+environment. The socket path must be: by default it is the machine's own
+systemd-logind's, where a test login would register a real session.
 
 ## End to end, against the real daemons
 

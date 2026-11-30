@@ -60,13 +60,21 @@ class Bus:
         self.address = "unix:abstract=slpam-e2e-%d-%s" % (os.getpid(), os.urandom(4).hex())
         os.makedirs(BUILD, exist_ok=True)
         self.module = os.path.join(BUILD, "pam_slinit.so")
+        # io.systemd.Login's socket, which the mock serves when a test asks
+        # for Varlink and leaves absent otherwise. Compiled in too, and it
+        # must be: the default is the machine's own systemd-logind, which a
+        # test build must never register a session with. Under /tmp, short,
+        # for sun_path.
+        self.varlink_dir = tempfile.mkdtemp(prefix="slpam-vl", dir="/tmp")
+        self.varlink = os.path.join(self.varlink_dir, "io.systemd.Login")
         make = os.environ.get("MAKE", "make")
         # -B: the address is baked in, and a module left from an earlier
         # run was built for a bus that no longer exists.
         # The user records the module reads are under USERDB (USERDB_ROOT),
         # not the machine's /etc/userdb.
         run(make, "-B", "-s", "-C", ROOT, "MODULE=" + self.module,
-            "SYSTEM_BUS_ADDRESS=" + self.address, "USERDB_ROOT=" + USERDB, self.module)
+            "SYSTEM_BUS_ADDRESS=" + self.address, "USERDB_ROOT=" + USERDB,
+            "VARLINK_LOGIN_ADDRESS=" + self.varlink, self.module)
         cc = os.environ.get("CC", "cc")
         run(cc, "-O1", "-g", "-Wall", "-Wextra", os.path.join(HERE, "pamapp.c"),
             "-o", os.path.join(BUILD, "pamapp"), "-lpam")
@@ -81,6 +89,7 @@ class Bus:
             raise RuntimeError("dbus-daemon did not start")
 
     def stop(self):
+        shutil.rmtree(self.varlink_dir, ignore_errors=True)
         self.daemon.terminate()
         self.daemon.wait()
         self.daemon.stdout.close()
@@ -159,7 +168,7 @@ class Case(unittest.TestCase):
         os.makedirs(os.path.join(self.dir, "pam.d"))
 
     def login(self, mode="ok", options="", tty="tty3", pamenv=(), environ=None, args=(),
-              fake_home=False, on_pty=False, data=(), stop_bus=False, repeat=1):
+              fake_home=False, on_pty=False, data=(), stop_bus=False, repeat=1, varlink=None):
         with open(os.path.join(self.dir, "pam.d", "svc"), "w") as f:
             if data:
                 # What a module earlier in the stack leaves for this one.
@@ -172,11 +181,14 @@ class Case(unittest.TestCase):
             open(path, "w").close()
 
         # mode "real": slinit-logind itself is on the bus (RealDaemon), no mock.
+        # varlink: how the mock answers over io.systemd.Login; None, no socket.
+        if os.path.lexists(BUS.varlink):
+            os.unlink(BUS.varlink)
         mock = None
         if mode != "real":
             mock = subprocess.Popen(
                 [sys.executable, os.path.join(HERE, "mock_login1.py"), BUS.address, log, self.runtime,
-                 mode], stdout=subprocess.PIPE)
+                 mode] + ([BUS.varlink, varlink] if varlink else []), stdout=subprocess.PIPE)
             self.addCleanup(mock.stdout.close)
             self.addCleanup(mock.wait)
             self.addCleanup(mock.terminate)
@@ -816,7 +828,8 @@ class NotTrusted(Case):
             self.addCleanup(c.close)
         module = os.path.join(BUILD, "pam_slinit_fullqueue.so")
         run(os.environ.get("MAKE", "make"), "-B", "-s", "-C", ROOT, "MODULE=" + module,
-            "SYSTEM_BUS_ADDRESS=unix:path=" + sock, "USERDB_ROOT=" + USERDB, module)
+            "SYSTEM_BUS_ADDRESS=unix:path=" + sock, "USERDB_ROOT=" + USERDB,
+            "VARLINK_LOGIN_ADDRESS=" + BUS.varlink, module)
         pamd = os.path.join(self.dir, "pam.d-queue")
         os.makedirs(pamd)
         with open(os.path.join(pamd, "svc"), "w") as f:
@@ -1351,6 +1364,171 @@ class SlinitLogind(RealDaemon, Case):
 class Elogind(RealDaemon, Case):
     COMMAND = [ELOGIND]
     NEW_CLASSES = False
+
+
+class Varlink(Case):
+    """io.systemd.Login over Varlink first, as pam_systemd registers a
+    session, and D-Bus when there is no Varlink service or it cannot carry
+    what the session needs. The mock's Varlink sessions are c9 and its
+    D-Bus ones c7, so each test can tell which path a login took."""
+
+    def test_registers_over_varlink(self):
+        r = self.login(varlink="ok")
+        self.assertEqual((r.status, r.opened, r.closed), (0, PAM_SUCCESS, PAM_SUCCESS))
+        create, = r.called("varlink.CreateSession")
+        p = create["parameters"]
+        self.assertEqual((p["UID"], p["Type"], p["Class"], p["TTY"], p["Service"], p["Remote"]),
+                         (os.getuid(), "tty", CONSOLE_CLASS.replace("-", "_"), "tty3", "svc", False))
+        self.assertNotIn("ExtraDeviceAccess", p)
+        self.assertNotIn("Desktop", p, "an empty string was sent")
+        self.assertEqual(r.called("CreateSessionWithPIDFD"), [], "D-Bus was used as well")
+        self.assertEqual(r.env["XDG_SESSION_ID"], "c9")
+        self.assertEqual((r.env["XDG_SEAT"], r.env["XDG_VTNR"]), ("seat0", "3"))
+        self.assertEqual(r.env["XDG_RUNTIME_DIR"], self.runtime)
+        self.assertEqual(r.env["XDG_SESSION_CLASS"], CONSOLE_CLASS)
+
+    def test_the_leader_is_named_by_pid_pidfd_id_and_boot(self):
+        r = self.login(varlink="ok")
+        create, = r.called("varlink.CreateSession")
+        self.assertGreater(create["leader"], 1)
+        self.assertNotEqual(create["leader"], os.getpid())
+        if "pidfd_ok" not in create:
+            self.skipTest("no pidfs on this kernel: the pid alone is sent")
+        self.assertTrue(create["pidfd_ok"], "pidfdId is not the inode of a pidfd for the leader")
+        self.assertTrue(create["boot_ok"], "bootId is not this boot's")
+
+    def test_released_over_varlink_at_close(self):
+        r = self.login(varlink="ok")
+        self.assertEqual([c["id"] for c in r.called("varlink.ReleaseSession")], ["c9"])
+        self.assertEqual(r.called("ReleaseSession"), [], "released over D-Bus too")
+
+    def test_release_falls_back_to_dbus_when_varlink_has_no_such_method(self):
+        r = self.login(varlink="norelease")
+        self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+        self.assertEqual([c["id"] for c in r.called("varlink.ReleaseSession")], ["c9"])
+        self.assertEqual([c["id"] for c in r.called("ReleaseSession")], ["c9"])
+
+    def test_no_socket_is_dbus(self):
+        # The control: released slinit-logind (4.9.0 and before) has no socket.
+        r = self.login()
+        self.assertEqual(r.opened, PAM_SUCCESS)
+        self.assertEqual(r.called("varlink.CreateSession"), [])
+        self.assertEqual(len(r.called("CreateSessionWithPIDFD")), 1)
+        self.assertEqual(r.env["XDG_SESSION_ID"], "c7")
+        self.assertEqual([c["id"] for c in r.called("ReleaseSession")], ["c7"])
+
+    def test_no_such_method_is_dbus(self):
+        r = self.login(varlink="nomethod")
+        self.assertEqual(r.opened, PAM_SUCCESS)
+        self.assertEqual(len(r.called("varlink.CreateSession")), 1)
+        self.assertEqual(r.env["XDG_SESSION_ID"], "c7")
+        # Created over D-Bus, released over D-Bus only.
+        self.assertEqual(r.called("varlink.ReleaseSession"), [])
+        self.assertEqual([c["id"] for c in r.called("ReleaseSession")], ["c7"])
+
+    def test_resource_limits_go_over_dbus(self):
+        # io.systemd.Login has no properties; pam_systemd uses D-Bus then too.
+        r = self.login(varlink="ok", data=["systemd.tasks_max=50"])
+        self.assertEqual(r.opened, PAM_SUCCESS)
+        self.assertEqual(r.called("varlink.CreateSession"), [])
+        create, = r.called("CreateSessionWithPIDFD")
+        self.assertEqual(create["properties"], {"TasksMax": ["t", 50]})
+        self.assertEqual(r.env["XDG_SESSION_ID"], "c7")
+
+    def test_already_in_a_session_is_success_with_nothing_opened(self):
+        r = self.login(varlink="busy")
+        self.assertEqual((r.status, r.opened, r.closed), (0, PAM_SUCCESS, PAM_SUCCESS))
+        self.assertNotIn("XDG_SESSION_ID", r.env)
+        self.assertNotIn("XDG_RUNTIME_DIR", r.env)
+        self.assertEqual(r.called("CreateSessionWithPIDFD"), [], "asked D-Bus after Varlink said no")
+        self.assertEqual(r.called("varlink.ReleaseSession") + r.called("ReleaseSession"), [])
+
+    def test_a_refusal_fails_the_login_without_trying_dbus(self):
+        r = self.login(varlink="denied")
+        self.assertEqual(r.status, 0)
+        self.assertNotEqual(r.opened, PAM_SUCCESS)
+        self.assertNotIn("XDG_SESSION_ID", r.env)
+        self.assertEqual(r.called("CreateSessionWithPIDFD"), [])
+
+    def test_a_class_the_daemon_does_not_know_falls_back(self):
+        r = self.login(varlink="oldclasses", pamenv=["XDG_SESSION_CLASS=user", "XDG_SESSION_INCOMPLETE=yes"])
+        self.assertEqual(r.opened, PAM_SUCCESS)
+        classes = [c["parameters"]["Class"] for c in r.called("varlink.CreateSession")]
+        self.assertEqual(classes, ["user_incomplete", "user"])
+        self.assertEqual(r.env["XDG_SESSION_CLASS"], "user")
+        self.assertEqual(r.env["XDG_SESSION_ID"], "c9")
+        self.assertEqual(r.called("CreateSessionWithPIDFD"), [])
+
+    def test_extra_device_access_is_sent(self):
+        # udev xaccess ids, split at ':' as pam_systemd splits them, sent as given.
+        r = self.login(varlink="strictdevices", pamenv=["XDG_SESSION_EXTRA_DEVICE_ACCESS=render::webcam"])
+        self.assertEqual(r.opened, PAM_SUCCESS)
+        create, = r.called("varlink.CreateSession")
+        self.assertEqual(create["parameters"]["ExtraDeviceAccess"], ["render", "webcam"])
+        self.assertEqual(r.env["XDG_SESSION_EXTRA_DEVICE_ACCESS"], "render::webcam")
+
+    def test_a_refused_device_list_does_not_cost_the_session(self):
+        # pam_systemd fails the login here; the list is an extra, and may
+        # come from a lax stack: the session is registered without it.
+        r = self.login(varlink="strictdevices", pamenv=["XDG_SESSION_EXTRA_DEVICE_ACCESS=render:/dev/video0"])
+        self.assertEqual(r.opened, PAM_SUCCESS)
+        calls = r.called("varlink.CreateSession")
+        self.assertEqual([c["parameters"].get("ExtraDeviceAccess") for c in calls],
+                         [["render", "/dev/video0"], None])
+        self.assertEqual(r.env["XDG_SESSION_ID"], "c9")
+        self.assertEqual(r.env["XDG_SESSION_EXTRA_DEVICE_ACCESS"], "render:/dev/video0")
+        self.assertEqual(r.called("CreateSessionWithPIDFD"), [])
+
+    def test_strings_are_escaped(self):
+        r = self.login(varlink="ok", tty=None, args=["--rhost", "a\"b\\c"])
+        create, = r.called("varlink.CreateSession")
+        self.assertEqual(create["parameters"]["RemoteHost"], "a\"b\\c")
+        self.assertTrue(create["parameters"]["Remote"])
+
+    def test_a_daemon_that_never_answers_holds_the_login_25_seconds_at_most(self):
+        # After the call has gone out the daemon may have created the
+        # session: no retry over D-Bus, which could make a second one.
+        r = self.login(varlink="silent")
+        self.assertEqual(r.status, 0)
+        self.assertNotEqual(r.opened, PAM_SUCCESS)
+        self.assertEqual(r.called("CreateSessionWithPIDFD"), [])
+        self.assertGreater(r.seconds, 24, "gave up before the deadline")
+        self.assertLess(r.seconds, 35, "the login waited %.1f s on a daemon that never answered" % r.seconds)
+
+    def test_a_connection_closed_without_an_answer_fails_the_login(self):
+        r = self.login(varlink="eof")
+        self.assertNotEqual(r.opened, PAM_SUCCESS)
+        self.assertEqual(r.called("CreateSessionWithPIDFD"), [])
+
+    def test_a_reply_that_is_not_json_fails_the_login(self):
+        r = self.login(varlink="garbage")
+        self.assertEqual(r.status, 0)
+        self.assertNotEqual(r.opened, PAM_SUCCESS)
+        self.assertEqual(r.called("CreateSessionWithPIDFD"), [])
+
+    def test_a_reply_too_large_fails_the_login(self):
+        r = self.login(varlink="huge")
+        self.assertEqual(r.status, 0)
+        self.assertNotEqual(r.opened, PAM_SUCCESS)
+        self.assertLess(r.seconds, 10)
+
+    def test_a_session_id_that_is_not_one_fails_the_login(self):
+        r = self.login(varlink="badid")
+        self.assertNotEqual(r.opened, PAM_SUCCESS)
+        self.assertNotIn("XDG_SESSION_ID", r.env)
+
+    def test_a_full_listen_queue_is_dbus_at_once(self):
+        # Nothing was sent, so nothing can have been created: D-Bus is safe.
+        r = self.login(varlink="queuefull")
+        self.assertEqual(r.opened, PAM_SUCCESS)
+        self.assertEqual(r.env["XDG_SESSION_ID"], "c7")
+        self.assertLess(r.seconds, 10)
+
+    def test_no_file_descriptor_is_left_open(self):
+        for mode in ("ok", "busy", "nomethod", "garbage", "eof", "huge"):
+            r = self.login(varlink=mode)
+            before, opened, closed = r.fds
+            self.assertEqual((opened, closed), (before, before), "fds leaked with %s" % mode)
 
 
 class Credentials(Case):

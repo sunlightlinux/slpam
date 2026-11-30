@@ -15,6 +15,8 @@ the larger decisions (C, libdbus-1, the session lifetime) are in
 | `src/resources.c` | Session resource limits: parsing the `systemd.*` values another module left, by systemd's rules, into `CreateSession` properties. | libc only |
 | `src/context.c` | What a session is registered as: the rules `pam_systemd` applies to PAM items before `CreateSession` (cron, ssh, X displays in `PAM_TTY`, defaults for type and class). | libc only |
 | `src/login1.c` | The D-Bus client: the bus connection, `CreateSession[WithPIDFD]`, `ReleaseSession`, `Inhibit`. | libdbus-1, PAM (for logging) |
+| `src/varlink.c` | The Varlink client of `io.systemd.Login`, tried before D-Bus: the socket (non-blocking connect, write and reply deadlines, bounded reply), `CreateSession` with its class retry, `ReleaseSession`, and which outcomes mean "use D-Bus". | libc, PAM (for logging), `varlinkmsg.c` |
+| `src/varlinkmsg.c` | The `io.systemd.Login` messages: the two calls, built and escaped, and their replies, read with `json.c` and checked field by field. | libc, `json.c` |
 | `src/display.c` | Which VT an X display is on, asked of the X server's socket. | libc only |
 | `src/environment.c` | What the module exports about where the user lives: `HOME`, `XDG_AREA`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`, shell credentials. | PAM |
 | `src/area.c` | Areas: resolving `~/Areas/<name>` and making `<runtime>/Areas/<name>` safely in a directory the user owns. | libc only |
@@ -38,7 +40,7 @@ reason. `tests/audit-differential` checks both against the real readers.
 ## The line between them
 
 **Pure where it can be.** `options.c`, `context.c`, `resources.c`,
-`osc.c`, `area.c` and `json.c` take no PAM handle and open no bus, nor
+`osc.c`, `area.c`, `json.c` and `varlinkmsg.c` take no PAM handle and open no bus, nor
 do `caps.c`'s parsing and `userrecord.c`'s. That is deliberate: they hold the
 rules most easily got subtly wrong, and `make test` exercises them
 directly, under ASan and UBSan too, without a PAM stack or a daemon. A
@@ -46,9 +48,11 @@ rule that needs testing goes into one of these files, or a new one like
 them, rather than into a function that also talks to PAM.
 
 **Effects at the edge.** Everything that touches the PAM handle, the bus,
-the terminal or another process is in `login1.c`, `environment.c`,
-`marker.c`, `display.c` and `pamutil.c`, and `make e2e` covers it through
-a real PAM application and a mock `org.freedesktop.login1`.
+the terminal or another process is in `login1.c`, `varlink.c`,
+`environment.c`, `marker.c`, `display.c` and `pamutil.c`, and `make e2e`
+covers it through a real PAM application and a mock
+`org.freedesktop.login1`, which also serves `io.systemd.Login` on a
+Varlink socket when a test asks it to.
 
 **One place decides the order.** `pam_sm_open_session` reads top to
 bottom as the login happens: parse arguments, describe the session,
@@ -71,6 +75,7 @@ that start `slinit.` so that a stack loading both this module and
 | Name | Holds | Cleaned up by |
 |---|---|---|
 | `slinit.session-id` | The id of a session *this handle created* (never an existing one) | `release_created()`, at close or on a failed open |
+| `slinit.session-varlink` | Set when that session was created over Varlink, so it is released over Varlink | `release_created()`, with the id |
 | `slinit.inhibit-fd` | The inhibitor lock | Replacing the entry closes it |
 | `slinit.osc-context-fd` | An `O_PATH` fd of the terminal the start marker went to | `slpam_marker_close()`, or PAM at `pam_end` |
 | `slinit.osc-context-id` | The 128-bit id that marker carried | `slpam_marker_close()`, or PAM at `pam_end` |
@@ -88,6 +93,9 @@ nodelete`, so a static would outlive every one of them.
 - A new rule about what a session is: `context.c`, with a table case.
 - A new D-Bus call: `login1.c`, and the mock in `tests/e2e/mock_login1.py`
   so that `make e2e` can see it.
+- A new Varlink call: its message in `varlinkmsg.c` with a case in
+  `tests/test_varlink.c`, the call in `varlink.c`, and the mock's Varlink
+  side in `tests/e2e/mock_login1.py`.
 - A new step in the login: a function in the file whose concern it is, a
   call in `pam_sm_open_session` at the point in the sequence where it
   belongs, and, if it leaves anything behind, its undoing in the `out:`

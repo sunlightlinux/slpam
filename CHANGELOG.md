@@ -14,6 +14,27 @@
 
 ### Added
 
+- **Sessions are registered over Varlink first**, as `pam_systemd`
+  registers them: `io.systemd.Login.CreateSession` on
+  `/run/systemd/io.systemd.Login` (compiled in, `VARLINK_LOGIN_ADDRESS`),
+  then D-Bus when there is no socket, nothing listening, a full queue, or
+  no such method or interface, and always D-Bus when there are resource
+  limits to send, which the Varlink interface cannot carry. A login no
+  longer goes through dbus-daemon when the daemon has the socket, and
+  `XDG_SESSION_EXTRA_DEVICE_ACCESS` is now sent (`ExtraDeviceAccess`),
+  not only exported. The leader is named by pid, pidfd inode and boot id;
+  `AlreadySessionMember` is success with no session, as `SessionBusy`;
+  a class the daemon does not know is retried as its fallback, and a
+  device-access list it refuses is dropped and the call retried, with a
+  warning (`pam_systemd` fails the login there). Once the
+  call has gone out, a failure (no answer within 25 seconds, a closed
+  connection, a reply that is not JSON, over 64 KiB or without `Id`,
+  `RuntimePath` and `UID`) fails the login rather than trying D-Bus,
+  which could register a second session. A session created over Varlink
+  is released over Varlink at close, over D-Bus if the socket has gone.
+  slinit-logind 4.9.0 and before have no socket, and nothing changes
+  for them. `docs/DESIGN.md`, "Varlink first, then D-Bus", has every
+  rule; `make e2e` has a mock Varlink daemon and 20 cases.
 - **`slpam-audit --json`** prints the report as one JSON object (the
   counts and a `findings` array of file, line, level, message and
   services), for an installer or a CI job; same exit status, and valid

@@ -70,15 +70,28 @@ otherwise.
 For a local X display with no VT given, the X server is asked
 which VT it is on.
 .It
-.Sy CreateSessionWithPIDFD
-is called, naming this process as the session's leader by a pidfd;
-against
-a daemon without it,
+The session is registered with
+.Sy io.systemd.Login.CreateSession
+over Varlink, on
+.Pa /run/systemd/io.systemd.Login ,
+as
+.Sy pam_systemd
+registers it, naming this process as the leader by its pid and, on
+pidfs, its pidfd's inode number and the boot id; the list in
+.Ev XDG_SESSION_EXTRA_DEVICE_ACCESS
+goes with it.
+When there is no such socket, nothing listens on it, its queue is full,
+or the daemon has no such method, and whenever there are resource limits
+to send, it is registered over D-Bus instead:
+.Sy CreateSessionWithPIDFD ,
+naming the leader by a pidfd, and against a daemon without it,
 .Sy CreateSession
 with the pid.
 Resource limits left by an earlier module (see
 .Sx RESOURCE LIMITS )
-travel with the call.
+travel with that call.
+Once a Varlink call has gone out, a failure is not retried over D-Bus:
+the daemon may have created the session already.
 .It
 .Ev XDG_SESSION_ID ,
 .Ev XDG_SESSION_TYPE ,
@@ -118,7 +131,9 @@ removed before the error is returned.
 The OSC 3008 session-end sequence is written to the terminal that received
 the start, the inhibitor lock is dropped, and the session is released with
 .Sy ReleaseSession
-\(em but only a session this handle created.
+\(em but only a session this handle created, and over the interface it was
+created over: Varlink first for a session created over Varlink, then
+D-Bus if the Varlink service has gone.
 A session the daemon
 reported as already existing belongs to whoever created it and is left
 alone.
@@ -131,7 +146,7 @@ The session was registered, or there was nothing to register:
 class
 .Ql none ,
 or the daemon answered that the caller is already in a session
-.Pq Sy SessionBusy ,
+.Pq Sy SessionBusy , Sy AlreadySessionMember ,
 as for
 .Xr su 1
 and
@@ -139,7 +154,7 @@ and
 inside a login.
 .It Er PAM_SESSION_ERR
 The system bus or the daemon could not be reached, the daemon refused the
-session, or setting up its environment failed.
+session or did not answer in time, or setting up its environment failed.
 .It Er PAM_USER_UNKNOWN
 The user is not in the password database.
 .It Er PAM_BUF_ERR
@@ -300,7 +315,14 @@ with a warning.
 A value that is neither yes nor no is taken as no, with a warning.
 There is no matching argument.
 .It Ev XDG_SESSION_EXTRA_DEVICE_ACCESS
-Carried into the session's environment unchanged.
+Extra device access ids, separated by
+.Ql \&: :
+the session also gets access to the devices udev tagged
+.Ql xaccess- Ns Ar id .
+Sent to the daemon as
+.Sy ExtraDeviceAccess
+when the session is registered over Varlink (over D-Bus there is no way
+to), and carried into the session's environment unchanged either way.
 .It Ev CREDENTIALS_DIRECTORY
 When the service was started with credentials,
 .Pa shell.prompt.prefix ,
@@ -444,6 +466,11 @@ a field that cannot be used is left out with a warning.
 The module.
 .It Pa /run/user/ Ns Ar uid
 The runtime directory slinit-logind gives a user.
+.It Pa /run/systemd/io.systemd.Login
+The login daemon's Varlink socket, tried before the system bus.
+Fixed when the module is built
+.Pq Va VARLINK_LOGIN_ADDRESS ,
+never read from the environment.
 .It Pa /etc/userdb/ Ns Ar user Ns Pa .user
 The user's JSON user record, as systemd defines it; then
 .Pa /run/userdb ,

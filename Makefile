@@ -26,6 +26,13 @@ SYSTEM_BUS_ADDRESS = unix:path=/run/dbus/system_bus_socket
 endif
 override CFLAGS  += -DSLPAM_SYSTEM_BUS_ADDRESS='"$(SYSTEM_BUS_ADDRESS)"'
 
+# Where io.systemd.Login listens: the Varlink socket a session is
+# registered through before D-Bus is tried (src/varlink.c). A path, compiled
+# in and never read from the environment, like the bus address; only a test
+# build points it elsewhere (tests/e2e).
+VARLINK_LOGIN_ADDRESS ?= /run/systemd/io.systemd.Login
+override CFLAGS  += -DSLPAM_VARLINK_LOGIN_ADDRESS='"$(VARLINK_LOGIN_ADDRESS)"'
+
 # Where the module looks for /etc/userdb and the other user-record
 # directories, and /etc/machine-id: under this directory. Empty, the real
 # ones; only a test build sets it (tests/e2e).
@@ -74,10 +81,10 @@ PKGCONFIGDIR ?= $(LIBDIR)/pkgconfig
 # docs/ARCHITECTURE.md says which and why the line falls where it does.
 SRCS   = src/pam_slinit.c src/pamutil.c src/options.c src/login1.c src/display.c \
          src/environment.c src/marker.c src/caps.c src/resources.c src/context.c src/osc.c src/area.c \
-         src/json.c src/userrecord.c
+         src/json.c src/userrecord.c src/varlink.c src/varlinkmsg.c
 HDRS   = src/pamutil.h src/options.h src/login1.h src/display.h src/environment.h \
          src/marker.h src/caps.h src/resources.h src/context.h src/osc.h src/area.h \
-         src/json.h src/userrecord.h
+         src/json.h src/userrecord.h src/varlink.h src/varlinkmsg.h
 
 all: $(MODULE) $(AUDIT) $(LIB)
 
@@ -184,9 +191,23 @@ $(TEST_JSON_SAN): $(TEST_JSON_SRCS) src/json.h
 	$(CC) -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all \
 		-fno-omit-frame-pointer -Isrc $(TEST_JSON_SRCS) -o $@
 
-test: $(TEST) $(TEST_JSON)
+# io.systemd.Login's messages, built and read without a socket: what the
+# module sends over Varlink and what it accepts back.
+TEST_VARLINK      = tests/test_varlink
+TEST_VARLINK_SAN  = tests/test_varlink_san
+TEST_VARLINK_SRCS = tests/test_varlink.c src/varlinkmsg.c src/json.c
+
+$(TEST_VARLINK): $(TEST_VARLINK_SRCS) src/varlinkmsg.h src/json.h src/context.h
+	$(CC) -O0 -g -Wall -Wextra -Isrc $(TEST_VARLINK_SRCS) -o $@
+
+$(TEST_VARLINK_SAN): $(TEST_VARLINK_SRCS) src/varlinkmsg.h src/json.h src/context.h
+	$(CC) -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all \
+		-fno-omit-frame-pointer -Isrc $(TEST_VARLINK_SRCS) -o $@
+
+test: $(TEST) $(TEST_JSON) $(TEST_VARLINK)
 	./$(TEST)
 	./$(TEST_JSON)
+	./$(TEST_VARLINK)
 
 # The same tests with the sanitizers watching: the area code makes and
 # renames directories as root in a directory the user owns, and the OSC
@@ -198,9 +219,10 @@ $(TEST_SAN): $(TEST_SRCS) $(HDRS) tools/migrate.h tools/pamconf.h
 	$(CC) -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all \
 		-fno-omit-frame-pointer -Isrc $(TEST_SRCS) -o $@
 
-test-san: $(TEST_SAN) $(TEST_JSON_SAN) $(AUDIT_SAN)
+test-san: $(TEST_SAN) $(TEST_JSON_SAN) $(TEST_VARLINK_SAN) $(AUDIT_SAN)
 	./$(TEST_SAN)
 	./$(TEST_JSON_SAN)
+	./$(TEST_VARLINK_SAN)
 	tests/audit/run.sh $(AUDIT_SAN)
 	tests/audit/migrate-apply.sh $(AUDIT_SAN)
 	tests/audit/userdb-perms.sh $(AUDIT_SAN)
@@ -218,10 +240,10 @@ $(AUDIT_SAN): $(AUDIT_SRCS) src/options.h src/caps.h src/context.h tools/migrate
 FUZZ = tests/fuzz/fuzz_parsers
 FUZZ_SECONDS ?= 60
 FUZZ_SRCS = tests/fuzz/fuzz_parsers.c src/options.c src/caps.c src/resources.c \
-            src/context.c src/osc.c src/area.c src/json.c src/userrecord.c tools/migrate.c tools/pamconf.c \
+            src/context.c src/osc.c src/area.c src/json.c src/userrecord.c src/varlinkmsg.c tools/migrate.c tools/pamconf.c \
             tools/sshconf.c
 
-$(FUZZ): $(FUZZ_SRCS) $(HDRS) src/json.h tools/migrate.h tools/pamconf.h tools/sshconf.h
+$(FUZZ): $(FUZZ_SRCS) $(HDRS) tools/migrate.h tools/pamconf.h tools/sshconf.h
 	clang -O1 -g -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all -Isrc \
 		$(FUZZ_SRCS) -o $@
 
@@ -300,6 +322,7 @@ lint-man:
 
 clean:
 	rm -f $(MODULE) $(AUDIT) $(AUDIT_SAN) $(TEST) $(TEST_SAN) $(TEST_JSON) $(TEST_JSON_SAN) $(FUZZ)
+	rm -f $(TEST_VARLINK) $(TEST_VARLINK_SAN)
 	rm -f $(LIB) $(TEST_LIB) $(TEST_LIB_SAN)
 	rm -rf tests/fuzz/corpus
 	rm -rf tests/e2e/_build

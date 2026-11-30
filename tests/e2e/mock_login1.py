@@ -7,7 +7,7 @@ pam_slinit.so makes, recording each as a line of JSON. It checks nothing
 and holds no state: what it is for is letting a test say "the daemon
 answered this" and then look at what the module did about it.
 
-    mock_login1.py BUS_ADDRESS LOG RUNTIME_DIR MODE
+    mock_login1.py BUS_ADDRESS LOG RUNTIME_DIR MODE [VARLINK_SOCKET VARLINK_MODE]
 
 MODE is how CreateSession answers:
     ok          a new session, c7
@@ -22,11 +22,34 @@ MODE is how CreateSession answers:
     denied      org.freedesktop.DBus.Error.AccessDenied
     otheruid    a session that belongs to another user
     noruntime   a runtime directory that does not exist
+
+With VARLINK_SOCKET, it also serves io.systemd.Login there, as
+systemd-logind does on /run/systemd/io.systemd.Login, recording each call
+as "varlink.<Method>". VARLINK_MODE is how CreateSession answers:
+    ok          a new session, c9 (not c7, so a test can tell the paths apart)
+    busy        io.systemd.Login.AlreadySessionMember
+    oldclasses  org.varlink.service.InvalidParameter "Class" for the
+                classes systemd v256 added
+    nomethod    org.varlink.service.MethodNotFound, to both calls
+    norelease   as ok, but ReleaseSession is MethodNotFound
+    denied      org.varlink.service.PermissionDenied
+    silent      reads the call and never answers
+    eof         reads the call and closes the connection
+    garbage     answers with something that is not JSON
+    huge        answers with 100 KiB and no end
+    queuefull   accepts nothing, its listen queue full
+    badid       a session id that is not one
+    strictdevices  as ok, but an ExtraDeviceAccess entry that is not an id
+                (letters, digits, '-', '_', '.', at most 64) is
+                InvalidParameter, as slinit-logind refuses it
 """
 
 import json
 import os
+import re
+import socket
 import sys
+import threading
 
 import dbus
 import dbus.bus
@@ -35,13 +58,16 @@ import dbus.service
 from gi.repository import GLib
 
 ADDRESS, LOG, RUNTIME, MODE = sys.argv[1:5]
+VARLINK, VLMODE = (sys.argv[5], sys.argv[6]) if len(sys.argv) > 6 else ("", "")
 IFACE = "org.freedesktop.login1.Manager"
 
 log = open(LOG, "a", buffering=1)
+log_lock = threading.Lock()
 
 
 def record(call, **fields):
-    log.write(json.dumps(dict(call=call, **fields)) + "\n")
+    with log_lock:
+        log.write(json.dumps(dict(call=call, **fields)) + "\n")
 
 
 def properties(props):
@@ -162,6 +188,133 @@ class Manager(dbus.service.Object):
         record("Inhibit", what=str(what), who=str(who), why=str(why), mode=str(mode))
         return placeholder_fd()
 
+
+# io.systemd.Login over Varlink: one JSON object, then a NUL, each way.
+
+V256_CLASSES = ("user_early", "user_light", "user_early_light", "user_incomplete", "background_light")
+HELD = []      # connections left open on purpose (silent), until the mock ends
+
+
+def boot_id():
+    with open("/proc/sys/kernel/random/boot_id") as f:
+        return f.read().strip().replace("-", "")
+
+
+def leader(pid):
+    """What the call's PID object says, checked as logind would check it."""
+    out = {"leader": pid.get("pid")}
+    if "pidfdId" in pid:
+        try:
+            fd = os.pidfd_open(pid["pid"])
+            try:
+                out["pidfd_ok"] = os.fstat(fd).st_ino == pid["pidfdId"]
+            finally:
+                os.close(fd)
+        except OSError:
+            out["pidfd_ok"] = False
+        out["boot_ok"] = pid.get("bootId") == boot_id()
+    return out
+
+
+def vl_send(conn, obj):
+    conn.sendall(json.dumps(obj).encode() + b"\0")
+
+
+def vl_create(conn, p):
+    record("varlink.CreateSession", parameters=p, **leader(p.get("PID", {})))
+    if VLMODE == "busy":
+        return vl_send(conn, {"error": "io.systemd.Login.AlreadySessionMember"})
+    if VLMODE == "nomethod":
+        return vl_send(conn, {"error": "org.varlink.service.MethodNotFound",
+                              "parameters": {"method": "io.systemd.Login.CreateSession"}})
+    if VLMODE == "denied":
+        return vl_send(conn, {"error": "org.varlink.service.PermissionDenied"})
+    if VLMODE == "oldclasses" and p.get("Class") in V256_CLASSES:
+        return vl_send(conn, {"error": "org.varlink.service.InvalidParameter",
+                              "parameters": {"parameter": "Class"}})
+    if VLMODE == "strictdevices" and any(not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", d)
+                                         for d in p.get("ExtraDeviceAccess", [])):
+        return vl_send(conn, {"error": "org.varlink.service.InvalidParameter",
+                              "parameters": {"parameter": "ExtraDeviceAccess"}})
+    if VLMODE == "silent":
+        HELD.append(conn)
+        return
+    if VLMODE == "eof":
+        return
+    if VLMODE == "garbage":
+        return conn.sendall(b"this is not JSON\0")
+    if VLMODE == "huge":
+        try:
+            conn.sendall(b"{" + b" " * (100 * 1024))
+        except OSError:
+            pass
+        return
+    on_seat = p.get("TTY", "").startswith("tty")
+    reply = {"Id": "c-9" if VLMODE == "badid" else "c9", "RuntimePath": RUNTIME, "UID": p["UID"],
+             "Class": p.get("Class"), "Type": p.get("Type")}
+    if on_seat:
+        reply.update(Seat="seat0", VTNr=3)
+    vl_send(conn, {"parameters": reply})
+
+
+def vl_release(conn, p):
+    record("varlink.ReleaseSession", id=p.get("Id"))
+    if VLMODE in ("nomethod", "norelease"):
+        return vl_send(conn, {"error": "org.varlink.service.MethodNotFound",
+                              "parameters": {"method": "io.systemd.Login.ReleaseSession"}})
+    vl_send(conn, {})
+
+
+def vl_serve(conn):
+    data = b""
+    while b"\0" not in data:
+        chunk = conn.recv(65536)
+        if not chunk:
+            conn.close()
+            return
+        data += chunk
+    msg = json.loads(data.split(b"\0", 1)[0])
+    handler = {"io.systemd.Login.CreateSession": vl_create,
+               "io.systemd.Login.ReleaseSession": vl_release}.get(msg.get("method"))
+    if handler is None:
+        vl_send(conn, {"error": "org.varlink.service.MethodNotFound"})
+    else:
+        handler(conn, msg.get("parameters", {}))
+    if conn not in HELD:
+        conn.close()
+
+
+def vl_listen():
+    if os.path.lexists(VARLINK):
+        os.unlink(VARLINK)
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(VARLINK)
+    if VLMODE == "queuefull":
+        # Nobody accepts, and the queue is full: what a wedged daemon looks like.
+        server.listen(0)
+        for _ in range(8):
+            c = socket.socket(socket.AF_UNIX)
+            c.setblocking(False)
+            try:
+                c.connect(VARLINK)
+            except BlockingIOError:
+                c.close()
+                break
+            HELD.append(c)
+        HELD.append(server)
+        return
+    server.listen(16)
+
+    def loop():
+        while True:
+            conn, _ = server.accept()
+            threading.Thread(target=vl_serve, args=(conn,), daemon=True).start()
+
+    threading.Thread(target=loop, daemon=True).start()
+
+
+if VARLINK and VLMODE:
+    vl_listen()
 
 dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
 bus = dbus.bus.BusConnection(ADDRESS)

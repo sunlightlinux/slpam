@@ -276,6 +276,82 @@ yet it checks the stacks that load `pam_elogind.so`, as they would be.
 `--root /mnt` audits an installer's target; `man slpam-audit` has the
 rest.
 
+## Varlink first, then D-Bus
+
+`pam_systemd` registers a session through `io.systemd.Login`, the
+Varlink interface systemd-logind serves on
+`/run/systemd/io.systemd.Login`, and uses D-Bus only when it cannot
+connect there. This module does the same (`src/varlink.c`, with the
+messages built and read in `src/varlinkmsg.c`), for two reasons. A
+login over Varlink does not go through dbus-daemon, and a wedged or full
+dbus-daemon has held logins twice (the authentication timeout and the
+listen-queue probe below are what is left of those). And Varlink is the
+only interface that takes `XDG_SESSION_EXTRA_DEVICE_ACCESS` as a list:
+over D-Bus it is exported and not sent.
+
+The wire format is Varlink's: one JSON object, then a NUL byte, each way,
+one call per connection. `CreateSession` carries `UID`, `PID` (an object:
+`pid`, and when the kernel has pidfs, `pidfdId`, the inode number of a
+pidfd for this process, and `bootId`, the boot it belongs to, as systemd
+names a process that cannot be recycled), and `Service`, `Type`,
+`Class`, `Desktop`, `Seat`, `VTNr`, `TTY`, `Display`, `Remote`,
+`RemoteUser`, `RemoteHost` and `ExtraDeviceAccess`, as `pam_systemd`
+sends them: strings only when non-empty, `VTNr` only when non-zero, the
+device-access ids (`XDG_SESSION_EXTRA_DEVICE_ACCESS` split at `:`, as
+given: an id names the devices udev tagged `xaccess-<id>`, not a path)
+only when there is one, and type and class as the interface's enums,
+with `_` for `-` (`user_early`). Every string is escaped, though every
+one has already passed the UTF-8 and control-character check. The reply
+must carry `Id` (letters and digits, as systemd's session ids), an
+absolute `RuntimePath` and a `UID`; `Seat` and `VTNr` may be there. Its
+UID decides `XDG_RUNTIME_DIR` as the D-Bus reply's does. There is no
+session fd: the session ends with its leader, this process, or with
+`ReleaseSession`.
+
+When Varlink is used, and what each answer means:
+
+- **Only without resource limits.** `io.systemd.Login` has no
+  properties, so a session with `systemd.*` limits goes over D-Bus, as
+  `pam_systemd`'s `can_use_varlink()` decides. Its extra devices are then
+  exported and not sent.
+- **No socket, nothing listening, not a socket** (`ENOENT`,
+  `ECONNREFUSED`, `ENOTSOCK`): D-Bus, with a line only under `debug`.
+  That is slinit-logind 4.9.0 and before, and elogind.
+- **A full listen queue** (`EAGAIN` from a connect that does not block):
+  D-Bus, with a warning. Nothing was sent, so nothing can have been
+  created, and the D-Bus path has bounds of its own.
+- **The request not written whole** within `SLPAM_CONNECT_TIMEOUT_MS`
+  (ten seconds), or the write failing: D-Bus. A Varlink server acts on a
+  message only once it has its NUL.
+- **`org.varlink.service.MethodNotFound` or `InterfaceNotFound`**: D-Bus.
+  The daemon has a Varlink socket and no `io.systemd.Login` on it.
+- **`io.systemd.Login.AlreadySessionMember`**: success with no session,
+  as `SessionBusy` over D-Bus.
+- **`org.varlink.service.InvalidParameter` for `Class`**, with a class
+  that has a fallback (`slpam_class_fallback()`): the call again, as that
+  class, as over D-Bus.
+- **`org.varlink.service.InvalidParameter` for `ExtraDeviceAccess`**: the
+  call again without the list, with a warning. `pam_systemd` fails the
+  login here. The variable may come from a lax stack or a display
+  manager's guess, and the access it asks for is an extra on top of the
+  session; losing the session over it costs the user more than the
+  devices are worth, as the module already judges for resource limits
+  over D-Bus. The ids are not checked here: the daemon decides what an
+  id may be (slinit-logind: letters, digits, `-`, `_`, `.`, at most 64).
+- **Anything else after the whole request went out** — any other error,
+  no answer within `SLPAM_CALL_TIMEOUT_MS` (25 seconds), the connection
+  closed without an answer, a reply that is not JSON, larger than 64 KiB
+  or without what it must carry: the login fails, logged, as a D-Bus call
+  that times out fails it. The daemon may have created the session, and
+  trying D-Bus could create a second one for the same login.
+
+How the session was created is kept in the handle
+(`slinit.session-varlink`). At close a session created over Varlink is
+released over Varlink, by its leader, as `pam_systemd` releases it, and
+over D-Bus when the Varlink service cannot be reached or does not have
+the method; one created over D-Bus is released over D-Bus. The inhibitor
+lock is D-Bus only, as it is for `pam_systemd`.
+
 ## What the module does not trust
 
 - **The bus address.** The system bus address is compiled in
@@ -287,6 +363,18 @@ rest.
   root and still has its caller's environment when it opens the session
   would run the caller's program as root. Override `SYSTEM_BUS_ADDRESS`
   only to point a test build at a private bus.
+- **The Varlink address.** `/run/systemd/io.systemd.Login` is compiled in
+  too (`VARLINK_LOGIN_ADDRESS`) and read from nowhere at run time. Only
+  root can create a socket under `/run/systemd`. A test build points it
+  at a mock, and must: the default on a machine running systemd is that
+  machine's own logind.
+- **A Varlink daemon that stops answering.** The connect does not block,
+  the request has ten seconds to go out, the reply 25 seconds to arrive
+  whole, and a reply is at most 64 KiB; the socket is close-on-exec and
+  closed on every path, and a peer that hangs up while the request is
+  written cannot kill the login process with `SIGPIPE`
+  (`MSG_NOSIGNAL`). The reply is read with the module's own strict JSON
+  reader, which refuses a duplicate key.
 - **Strings that are not UTF-8.** D-Bus strings must be UTF-8, and libdbus
   answers one that is not by calling `abort()` in the process that loaded
   the module. A remote host name, an X display or an `XDG_*` value that
@@ -334,9 +422,22 @@ rest.
   whatever `XDG_SESSION_ID` names. This module releases only a session it
   created: slinit-logind lets root release any session, and matches an
   existing one by leader pid.
-- **Varlink.** `pam_systemd` tries `io.systemd.Login` first; slinit-logind
-  speaks D-Bus only, so the list in `XDG_SESSION_EXTRA_DEVICE_ACCESS`,
-  which travels only over Varlink, is exported but not sent.
+- **Varlink, where it goes wrong.** Both modules register over
+  `io.systemd.Login` first (see "Varlink first, then D-Bus"). They differ
+  in what happens when that does not work: `pam_systemd` falls back to
+  D-Bus only when it cannot connect, and fails the login on any error
+  the daemon answers; this module also takes D-Bus when the daemon
+  answers `MethodNotFound` or `InterfaceNotFound` (a socket without
+  `io.systemd.Login` on it) or when the request could not be written
+  whole, and retries a class the daemon refuses as the class it falls
+  back to, as it does over D-Bus. Release follows the same rule:
+  `pam_systemd` releases over Varlink whenever it can connect; this
+  module releases over Varlink only a session it created over Varlink,
+  and over D-Bus if the Varlink service has gone since. The leader is
+  named as systemd names it (pid, pidfd inode, boot id), with the pidfd
+  inode taken only on pidfs, as systemd takes it; `pam_systemd` also
+  passes fds over the connection, which `io.systemd.Login` does not use
+  for `CreateSession` and this module does not.
 - **No default ambient set.** `pam_systemd` gives a regular user on a
   seat `CAP_WAKE_ALARM` when `default-capability-ambient-set=` is not
   given. An ambient capability survives the switch from root to the user

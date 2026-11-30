@@ -5,7 +5,8 @@
  * from outside: a pam.d line's arguments, a capability list, the resource
  * limits another module hands over, the PAM items and XDG_* variables a
  * session is described from, /proc/<pid>/stat, the OSC escaping of
- * strings the user chose, and JSON user records.
+ * strings the user chose, JSON user records, and the login daemon's
+ * Varlink replies.
  *
  * The first byte picks the parser; the rest is its input. Besides "does
  * not crash under ASan and UBSan", each target checks the promises its
@@ -31,6 +32,7 @@
 #include "osc.h"
 #include "resources.h"
 #include "userrecord.h"
+#include "varlinkmsg.h"
 #include "../../tools/migrate.h"
 #include "../../tools/pamconf.h"
 #include "../../tools/sshconf.h"
@@ -453,6 +455,36 @@ static void fuzz_userrecord(const char *data, size_t len)
         slpam_user_record_free(&r);
 }
 
+/*
+ * A Varlink reply from the same bytes, read as CreateSession's and as
+ * ReleaseSession's: what is accepted carries what varlinkmsg.h promises,
+ * and what is refused leaves nothing behind.
+ */
+static void fuzz_varlink(const char *data, size_t len)
+{
+        for (int session = 0; session < 2; session++) {
+                struct slpam_varlink_reply r;
+                int e = slpam_varlink_parse_reply(data, len, session, &r, NULL, 0);
+
+                CHECK(e == 0 || e == -EINVAL || e == -E2BIG || e == -ENOMEM);
+                if (e < 0) {
+                        CHECK(r.error == NULL && r.id == NULL && r.runtime == NULL && r.seat == NULL &&
+                              r.parameter == NULL);
+                        continue;
+                }
+                CHECK(r.error == NULL || r.error[0] != '\0');
+                if (r.error == NULL && session) {
+                        CHECK(slpam_varlink_session_id_ok(r.id));
+                        CHECK(r.runtime != NULL && r.runtime[0] == '/');
+                        CHECK(r.uid != UINT32_MAX);
+                        CHECK(r.seat == NULL || (r.seat[0] != '\0' && strchr(r.seat, '\n') == NULL));
+                } else
+                        CHECK(r.id == NULL && r.runtime == NULL && r.seat == NULL);
+                CHECK(r.parameter == NULL || r.error != NULL);
+                slpam_varlink_reply_clear(&r);
+        }
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
         char *s;
@@ -486,6 +518,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                 fuzz_migrate((const char *) data + 1, size - 1);
                 fuzz_json((const char *) data + 1, size - 1);
                 fuzz_userrecord((const char *) data + 1, size - 1);
+                fuzz_varlink((const char *) data + 1, size - 1);
                 break;
         default:
                 fuzz_sshconf(s, size - 1);

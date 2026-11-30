@@ -40,6 +40,7 @@
 #include "resources.h"
 #include "userrecord.h"
 #include "login1.h"
+#include "varlink.h"
 #include "marker.h"
 #include "options.h"
 #include "pamutil.h"
@@ -337,24 +338,48 @@ static void close_session_fifo(pam_handle_t *handle)
  * session exists: left alone it would stay registered, with its seat and
  * VT, for as long as the process that failed to log anyone in lives.
  */
+/*
+ * ReleaseSession(id), the way the session was created: a session created
+ * over Varlink is released over Varlink, by its leader, as pam_systemd
+ * releases it, and over D-Bus when the Varlink service has gone since; one
+ * created over D-Bus, over D-Bus.
+ */
+static int release_session(pam_handle_t *handle, const struct slpam_options *o, const char *id,
+                           bool varlink)
+{
+        DBusConnection *conn;
+        int r;
+
+        if (varlink) {
+                r = slpam_varlink_release_session(handle, o->debug, id);
+                if (r != SLPAM_RELEASE_NO_VARLINK)
+                        return r;
+                if (o->debug)
+                        pam_syslog(handle, LOG_DEBUG, "releasing session %s over D-Bus", id);
+        }
+        conn = slpam_bus_open(handle);
+        if (conn == NULL)
+                return PAM_SESSION_ERR;
+        r = slpam_login1_release_session(handle, conn, id);
+        slpam_bus_close(conn);
+        return r;
+}
+
 static int release_created(pam_handle_t *handle, const struct slpam_options *o)
 {
-        const void *data = NULL;
-        DBusConnection *conn;
+        const void *data = NULL, *varlink = NULL;
         int r;
 
         if (pam_get_data(handle, SLPAM_DATA_SESSION_ID, &data) != PAM_SUCCESS || data == NULL)
                 return PAM_SUCCESS; /* nothing this handle created */
-        conn = slpam_bus_open(handle);
-        if (conn != NULL) {
-                r = slpam_login1_release_session(handle, conn, data);
-                slpam_bus_close(conn);
-        } else
-                r = PAM_SESSION_ERR;
+        if (pam_get_data(handle, SLPAM_DATA_SESSION_VARLINK, &varlink) != PAM_SUCCESS)
+                varlink = NULL;
+        r = release_session(handle, o, data, varlink != NULL);
         if (r == PAM_SUCCESS && o->debug)
                 pam_syslog(handle, LOG_DEBUG, "released session %s", (const char *) data);
         /* Replacing the entry frees the id; a second close finds nothing. */
         (void) pam_set_data(handle, SLPAM_DATA_SESSION_ID, NULL, NULL);
+        (void) pam_set_data(handle, SLPAM_DATA_SESSION_VARLINK, NULL, NULL);
         return r;
 }
 
@@ -401,14 +426,20 @@ static size_t session_properties(pam_handle_t *handle, const struct slpam_option
  * pointed at, NULL otherwise; *session_id likewise when a session was
  * opened or joined. Not registering at all is a success: class none, or
  * slinit-logind answering that the caller is in a session already.
+ *
+ * Over Varlink (io.systemd.Login) first, as pam_systemd registers it, and
+ * over D-Bus when there is no Varlink service or there are resource
+ * limits to send, which io.systemd.Login has no way to carry. extra is
+ * XDG_SESSION_EXTRA_DEVICE_ACCESS, which only Varlink carries.
  */
 static int register_session(pam_handle_t *handle, const struct slpam_options *o,
-                            struct slpam_context *c, const struct passwd *pw,
+                            struct slpam_context *c, const struct passwd *pw, const char *extra,
                             char **runtime_out, char **session_id)
 {
         struct slpam_property props[SLPAM_LIMITS_MAX];
         struct slpam_session s;
         DBusConnection *conn;
+        bool via_varlink = false;
         size_t n_props;
         char vtbuf[16];
         int r;
@@ -434,24 +465,32 @@ static int register_session(pam_handle_t *handle, const struct slpam_options *o,
                            slpam_nz(c->remote_user), slpam_nz(c->remote_host));
 
         n_props = session_properties(handle, o, props);
-        conn = slpam_bus_open(handle);
-        if (conn == NULL)
-                return PAM_SESSION_ERR;
-        switch (slpam_login1_create_session(handle, conn, c, pw->pw_uid, props, n_props, &s)) {
+        r = SLPAM_CREATE_NO_VARLINK;
+        if (n_props == 0)
+                r = slpam_varlink_create_session(handle, o->debug, c, pw->pw_uid, extra, &s);
+        else if (o->debug)
+                pam_syslog(handle, LOG_DEBUG, "registering over D-Bus, which alone carries resource limits");
+        if (r == SLPAM_CREATE_NO_VARLINK) {
+                conn = slpam_bus_open(handle);
+                if (conn == NULL)
+                        return PAM_SESSION_ERR;
+                r = slpam_login1_create_session(handle, conn, c, pw->pw_uid, props, n_props, &s);
+                slpam_bus_close(conn);
+        } else
+                via_varlink = true;
+        switch (r) {
         case SLPAM_CREATE_OK:
                 break;
         case SLPAM_CREATE_BUSY:
-                slpam_bus_close(conn);
                 return PAM_SUCCESS;
         default:
-                slpam_bus_close(conn);
                 return PAM_SESSION_ERR;
         }
 
         if (o->debug)
-                pam_syslog(handle, LOG_DEBUG, "session %s path=%s runtime=%s seat=%s vtnr=%u existing=%s",
-                           s.id, s.path, s.runtime, s.seat, (unsigned) s.vtnr,
-                           s.existing ? "yes" : "no");
+                pam_syslog(handle, LOG_DEBUG, "session %s path=%s runtime=%s seat=%s vtnr=%u existing=%s via=%s",
+                           s.id, slpam_nz(s.path), s.runtime, s.seat, (unsigned) s.vtnr,
+                           s.existing ? "yes" : "no", via_varlink ? "varlink" : "dbus");
 
         /*
          * Remembered before anything else can fail, so that whatever does
@@ -466,13 +505,17 @@ static int register_session(pam_handle_t *handle, const struct slpam_options *o,
                                  : PAM_BUF_ERR;
                 if (r != PAM_SUCCESS) {
                         free(copy); /* PAM took no ownership */
-                        (void) slpam_login1_release_session(handle, conn, s.id);
+                        (void) release_session(handle, o, s.id, via_varlink);
                         slpam_session_clear(&s);
-                        slpam_bus_close(conn);
                         return PAM_SESSION_ERR;
                 }
+                /*
+                 * Remembered so that close releases it the same way. Lost,
+                 * the release goes over D-Bus, which reaches the same daemon.
+                 */
+                if (via_varlink)
+                        (void) pam_set_data(handle, SLPAM_DATA_SESSION_VARLINK, (void *) "varlink", NULL);
         }
-        slpam_bus_close(conn);
 
         /*
          * An old logind's FIFO: closing it ends the session, so it stays
@@ -565,10 +608,10 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
 {
         struct slpam_options o = { 0 };
         struct slpam_context c = { 0 };
-        const char *user = NULL, *inhibit, *inhibit_why, *extra, *area_name;
+        const char *user = NULL, *inhibit, *inhibit_why, *extra_env, *area_name;
         bool class_asked;
         const struct passwd *pw;
-        char *area = NULL, *runtime = NULL, *session_id = NULL;
+        char *area = NULL, *runtime = NULL, *session_id = NULL, *extra = NULL;
         bool on_tty, environment_set = false, have_record = false;
         struct slpam_user_record record = { 0 };
         int r;
@@ -701,19 +744,30 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
                 }
         }
 
-        r = register_session(handle, &o, &c, pw, &runtime, &session_id);
+        /*
+         * Carried into the session as it was given, and sent to the daemon
+         * as ExtraDeviceAccess when the session is registered over
+         * Varlink, the only interface that takes the list itself.
+         */
+        extra_env = slpam_env(handle, o.debug, "XDG_SESSION_EXTRA_DEVICE_ACCESS", NULL);
+        if (extra_env != NULL) {
+                extra = strdup(extra_env);
+                if (extra == NULL) {
+                        free(area);
+                        slpam_user_record_free(&record);
+                        return PAM_BUF_ERR;
+                }
+        }
+
+        r = register_session(handle, &o, &c, pw, slpam_utf8(handle, "XDG_SESSION_EXTRA_DEVICE_ACCESS", extra),
+                             &runtime, &session_id);
         if (r != PAM_SUCCESS)
                 goto out;
 
         if (inhibit != NULL)
                 acquire_inhibit_lock(handle, &o, inhibit, inhibit_why, c.service);
 
-        /*
-         * Carried into the session as it was given. Only systemd-logind's
-         * Varlink interface takes the list itself; the variable is what
-         * reaches a compositor either way.
-         */
-        extra = slpam_env(handle, o.debug, "XDG_SESSION_EXTRA_DEVICE_ACCESS", NULL);
+        /* The variable is what reaches a compositor, whichever way the session was registered. */
         if (extra != NULL && pam_getenv(handle, "XDG_SESSION_EXTRA_DEVICE_ACCESS") == NULL)
                 r = slpam_put(handle, "XDG_SESSION_EXTRA_DEVICE_ACCESS", extra);
         if (r == PAM_SUCCESS)
@@ -756,6 +810,7 @@ out:
                 (void) pam_set_data(handle, SLPAM_DATA_INHIBIT_FD, NULL, NULL);
         }
         free(area);
+        free(extra);
         free(runtime);
         free(session_id);
         slpam_user_record_free(&record);

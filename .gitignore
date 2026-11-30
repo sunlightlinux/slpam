@@ -4,6 +4,8 @@ tests/test_context
 tests/test_context_san
 tests/test_json
 tests/test_json_san
+tests/test_varlink
+tests/test_varlink_san
 tests/e2e/_build/
 __pycache__/
 tests/fuzz/corpus/
