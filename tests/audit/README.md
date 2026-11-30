@@ -22,6 +22,11 @@ Where the configuration comes from:
 - `migrate-apply.sh` applies `--migrate`'s diff with patch(1): Void's tree
   must become `void-migrated`, a second run must find nothing, and the
   edge cases must come out as intended.
+- `userdb-records`: systemd user records the module would refuse (another
+  user's, a uid that is not passwd's, broken JSON), one with fields it
+  would leave out, one shadowed, one for a user not in passwd;
+  `userdb-perms.sh` makes one of them writable by others, which git
+  cannot store.
 - `bad-session-args`: a `class=`, `type=` and `desktop=` the daemon
   refuses, on a `required` line and an `optional` one.
 - Everything else is written for the one thing it checks; the case's name

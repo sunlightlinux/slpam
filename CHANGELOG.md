@@ -14,6 +14,12 @@
 
 ### Added
 
+- **`slpam-audit` checks the user records** in `/etc/userdb` and the
+  directories after it: an error for each record the module would not
+  use (owner, mode, broken JSON, another user's, a uid passwd does not
+  give, a `secret` section), a warning for each field it would leave out
+  and for a time zone that is not installed, a note for a shadowed
+  record and one for a user not in passwd.
 - **systemd's JSON user records.** The module reads the user's record
   from `/etc/userdb/<user>.user` (then `/run/userdb`, `/run/host/userdb`,
   `/usr/local/lib/userdb`, `/usr/lib/userdb`) or from PAM data another

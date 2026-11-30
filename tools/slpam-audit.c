@@ -42,6 +42,7 @@
 
 #include "../src/context.h"
 #include "../src/options.h"
+#include "../src/userrecord.h"
 #include "migrate.h"
 #include "pamconf.h"
 #include "sshconf.h"
@@ -1106,6 +1107,208 @@ static unsigned migrate(unsigned *changed, unsigned *files)
         return by_hand;
 }
 
+/* --- user records ------------------------------------------------------- */
+
+/*
+ * systemd's JSON user records, which pam_slinit.so applies at login
+ * (src/userrecord.c): what the module would refuse, and what it would
+ * leave out, said before anybody logs in. The directories in systemd's
+ * order; a record in a later one is shadowed by the same user's earlier.
+ */
+static const char *const userdb_dirs[] = {
+        "/etc/userdb", "/run/userdb", "/run/host/userdb", "/usr/local/lib/userdb", "/usr/lib/userdb",
+};
+
+struct record_report {
+        const char *path;
+};
+
+static void record_field_warning(void *userdata, const char *field, const char *why)
+{
+        const struct record_report *w = userdata;
+
+        report(w->path, 0, NULL, WARNING, "user record: %s: %s; pam_slinit.so leaves it out", field, why);
+}
+
+/* The uid of `user` in the audited system's /etc/passwd, or -1. */
+static long passwd_uid(const char *user)
+{
+        char *path, line[1024];
+        long uid = -1;
+        FILE *f;
+
+        if (asprintf(&path, "%s/etc/passwd", strcmp(root, "/") == 0 ? "" : root) < 0)
+                return -1;
+        f = fopen_in_root(path);
+        free(path);
+        if (f == NULL)
+                return -1;
+        while (fgets(line, sizeof(line), f) != NULL) {
+                char *colon = strchr(line, ':'), *u;
+
+                if (colon == NULL)
+                        continue;
+                *colon = '\0';
+                if (strcmp(line, user) != 0)
+                        continue;
+                /* name:password:uid: */
+                u = strchr(colon + 1, ':');
+                if (u != NULL)
+                        uid = strtol(u + 1, NULL, 10);
+                break;
+        }
+        fclose(f);
+        return uid;
+}
+
+/* A small file under the root, trimmed at the first newline, or "". */
+static void read_small(const char *rel, char *out, size_t n)
+{
+        char *path;
+        FILE *f;
+
+        out[0] = '\0';
+        if (asprintf(&path, "%s%s", strcmp(root, "/") == 0 ? "" : root, rel) < 0)
+                return;
+        f = fopen_in_root(path);
+        free(path);
+        if (f == NULL)
+                return;
+        if (fgets(out, (int) n, f) == NULL)
+                out[0] = '\0';
+        out[strcspn(out, "\n")] = '\0';
+        fclose(f);
+}
+
+static void audit_record(const char *path, const char *user, uid_t owner, const char *machine_id,
+                         const char *hostname)
+{
+        struct record_report w = { path };
+        struct slpam_user_record r;
+        char err[256] = "", *buf = NULL;
+        size_t len = 0;
+        struct stat st;
+        long uid;
+        int fd, e;
+
+        fd = open_in_root(path, O_RDONLY | O_NOCTTY | O_NONBLOCK);
+        if (fd < 0 || fstat(fd, &st) < 0) {
+                report(path, 0, NULL, WARNING, "user record: cannot read: %s", strerror(errno));
+                if (fd >= 0)
+                        close(fd);
+                return;
+        }
+        if (!S_ISREG(st.st_mode)) {
+                report(path, 0, NULL, ERROR, "user record: not a regular file; pam_slinit.so does not use it");
+                close(fd);
+                return;
+        }
+        if (st.st_uid != owner || (st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
+                report(path, 0, NULL, ERROR,
+                       "user record: %s; pam_slinit.so uses only a record that is root's alone",
+                       st.st_uid != owner ? "not owned by root" : "writable by others");
+                close(fd);
+                return;
+        }
+        if (st.st_size > 0 && st.st_size <= (1 << 20) && (buf = malloc((size_t) st.st_size)) != NULL) {
+                ssize_t n;
+
+                while (len < (size_t) st.st_size && (n = read(fd, buf + len, (size_t) st.st_size - len)) > 0)
+                        len += (size_t) n;
+        }
+        close(fd);
+        e = slpam_user_record_parse(buf != NULL ? buf : "", len, user, machine_id[0] != '\0' ? machine_id : NULL,
+                                    hostname[0] != '\0' ? hostname : NULL, &r, record_field_warning, &w, err,
+                                    sizeof(err));
+        free(buf);
+        if (e < 0) {
+                report(path, 0, NULL, ERROR, "user record: %s; pam_slinit.so does not use it",
+                       err[0] != '\0' ? err : strerror(-e));
+                return;
+        }
+        uid = passwd_uid(user);
+        if (uid < 0)
+                report(path, 0, NULL, NOTE, "user record for '%s', who is not in /etc/passwd", user);
+        else if (r.have_uid && (long) r.uid != uid)
+                report(path, 0, NULL, ERROR, "user record gives uid %u, /etc/passwd %ld; pam_slinit.so does not use it",
+                       (unsigned) r.uid, uid);
+        if (r.time_zone != NULL) {
+                char *tz;
+                struct stat zst;
+
+                if (asprintf(&tz, "%s/usr/share/zoneinfo/%s", strcmp(root, "/") == 0 ? "" : root, r.time_zone) >= 0) {
+                        if (stat_in_root(tz, &zst) < 0 || !S_ISREG(zst.st_mode))
+                                report(path, 0, NULL, WARNING,
+                                       "user record: timeZone %s is not installed; pam_slinit.so does not set TZ",
+                                       r.time_zone);
+                        free(tz);
+                }
+        }
+        slpam_user_record_free(&r);
+}
+
+static void audit_userdb(void)
+{
+        const char *prefix = strcmp(root, "/") == 0 ? "" : root;
+        char machine_id[64], hostname[256], *etc, **seen = NULL;
+        size_t n_seen = 0, cap_seen = 0;
+        struct stat st;
+        uid_t owner = 0;
+
+        /* "Root's" in the audited tree: whoever owns its /etc (root, on a system). */
+        if (asprintf(&etc, "%s/etc", prefix) >= 0) {
+                if (stat_in_root(etc, &st) == 0)
+                        owner = st.st_uid;
+                free(etc);
+        }
+        read_small("/etc/machine-id", machine_id, sizeof(machine_id));
+        read_small("/etc/hostname", hostname, sizeof(hostname));
+        for (size_t d = 0; d < sizeof(userdb_dirs) / sizeof(userdb_dirs[0]); d++) {
+                char *dir;
+                DIR *dh;
+                struct dirent *e;
+
+                if (asprintf(&dir, "%s%s", prefix, userdb_dirs[d]) < 0)
+                        break;
+                dh = opendir_in_root(dir);
+                if (dh == NULL) {
+                        free(dir);
+                        continue;
+                }
+                while ((e = readdir(dh)) != NULL) {
+                        size_t len = strlen(e->d_name);
+                        char *user, *path;
+                        bool shadowed = false;
+
+                        if (len <= 5 || strcmp(e->d_name + len - 5, ".user") != 0 || e->d_name[0] == '.')
+                                continue;
+                        user = strndup(e->d_name, len - 5);
+                        if (user == NULL || asprintf(&path, "%s/%s", dir, e->d_name) < 0) {
+                                free(user);
+                                oom = true;
+                                continue;
+                        }
+                        for (size_t i = 0; i < n_seen && !shadowed; i++)
+                                shadowed = strcmp(seen[i], user) == 0;
+                        if (shadowed)
+                                report(path, 0, NULL, NOTE,
+                                       "user record for '%s' is shadowed by one earlier in the search path", user);
+                        else {
+                                audit_record(path, user, owner, machine_id, hostname);
+                                if (grow(&seen, &cap_seen, n_seen, sizeof(*seen)))
+                                        seen[n_seen++] = xstrdup(user);
+                        }
+                        free(path);
+                        free(user);
+                }
+                closedir(dh);
+                free(dir);
+        }
+        for (size_t i = 0; i < n_seen; i++)
+                free(seen[i]);
+        free(seen);
+}
+
 /* --- main ---------------------------------------------------------------- */
 
 /* Findings in file order, then line order, so a file reads top to bottom. */
@@ -1257,6 +1460,7 @@ int main(int argc, char **argv)
                 sshd_file(sshd, 0);
                 free(sshd);
         }
+        audit_userdb();
 
         if (n_findings > 0)
                 qsort(findings, n_findings, sizeof(*findings), compare_findings);

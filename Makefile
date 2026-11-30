@@ -54,7 +54,8 @@ MAN8        = man/pam_slinit.8 man/slpam-audit.8
 
 MODULE = src/pam_slinit.so
 AUDIT  = tools/slpam-audit
-AUDIT_SRCS = tools/slpam-audit.c tools/migrate.c tools/pamconf.c tools/sshconf.c src/options.c src/caps.c src/context.c
+AUDIT_SRCS = tools/slpam-audit.c tools/migrate.c tools/pamconf.c tools/sshconf.c src/options.c src/caps.c src/context.c \
+             src/json.c src/userrecord.c src/area.c
 AUDIT_SAN  = tools/slpam-audit-san
 # libslinit-login: sd-login, sd-daemon and the sd-journal writer for
 # programs built against libelogind, answered from slinit-logind's records
@@ -155,6 +156,7 @@ check-lib: $(LIB)
 test-audit: $(AUDIT)
 	tests/audit/run.sh $(AUDIT)
 	tests/audit/migrate-apply.sh $(AUDIT)
+	tests/audit/userdb-perms.sh $(AUDIT)
 
 # The rules that decide what a session is registered as, without PAM or a
 # bus: they are the part most easily got subtly wrong.
@@ -200,6 +202,7 @@ test-san: $(TEST_SAN) $(TEST_JSON_SAN) $(AUDIT_SAN)
 	./$(TEST_JSON_SAN)
 	tests/audit/run.sh $(AUDIT_SAN)
 	tests/audit/migrate-apply.sh $(AUDIT_SAN)
+	tests/audit/userdb-perms.sh $(AUDIT_SAN)
 
 # slpam-audit parses files an administrator wrote, with includes and
 # continuation lines: the same sanitizers, over the same fixtures.

@@ -319,7 +319,7 @@ static int dispatch_caps(const struct slpam_json *v, const char *field, uint64_t
                 int n = name != NULL ? slpam_cap_from_name(name) : -1;
 
                 if (n < 0 || n > SLPAM_CAP_LIMIT) {
-                        warn(wfn, ud, field, "a capability this kernel does not know, left out");
+                        warn(wfn, ud, field, "a capability this kernel does not know");
                         continue;
                 }
                 mask |= UINT64_C(1) << n;
@@ -373,7 +373,7 @@ static int dispatch_section(const struct slpam_json *o, struct slpam_user_record
                         for (size_t i = 0; i < slpam_json_length(v); i++) {
                                 s = slpam_json_string(slpam_json_at(v, i));
                                 if (s == NULL || !environment_ok(s)) {
-                                        warn(wfn, ud, "environment", "an entry that is not NAME=value, left out");
+                                        warn(wfn, ud, "environment", "an entry that is not NAME=value");
                                         continue;
                                 }
                                 if ((e = strv_push(&env, s)) < 0) {
@@ -425,7 +425,7 @@ static int dispatch_section(const struct slpam_json *o, struct slpam_user_record
                         for (size_t i = 0; i < slpam_json_length(v); i++) {
                                 s = slpam_json_string(slpam_json_at(v, i));
                                 if (s == NULL || !locale_ok(s)) {
-                                        warn(wfn, ud, "additionalLanguages", "an entry that is not a locale, left out");
+                                        warn(wfn, ud, "additionalLanguages", "an entry that is not a locale");
                                         continue;
                                 }
                                 if (!strv_contains(r->languages, s) && (e = strv_push(&r->languages, s)) < 0)
@@ -541,7 +541,7 @@ int slpam_user_record_parse(const char *text, size_t len, const char *user, cons
                                 const struct slpam_json *m = slpam_json_at(v, i);
 
                                 if (slpam_json_type(m) != SLPAM_JSON_OBJECT) {
-                                        warn(wfn, ud, "perMachine", "an entry that is not an object, left out");
+                                        warn(wfn, ud, "perMachine", "an entry that is not an object");
                                         continue;
                                 }
                                 if (per_machine_applies(m, machine_id, hostname) &&

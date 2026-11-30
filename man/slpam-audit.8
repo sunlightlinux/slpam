@@ -243,6 +243,51 @@ and
 special.
 .Cm PermitUserEnvironment
 takes the first value read, as sshd does.
+.Ss User records
+Every systemd JSON user record in
+.Pa /etc/userdb ,
+.Pa /run/userdb ,
+.Pa /run/host/userdb ,
+.Pa /usr/local/lib/userdb
+and
+.Pa /usr/lib/userdb
+(the
+.Ar user Ns Pa .user
+files
+.Xr pam_slinit 8
+applies at login):
+.Bl -bullet
+.It
+.Sy error :
+a record the module would not use: not a regular file, not owned by root
+or writable by others, not JSON, another user's, with a
+.Ql secret
+section, or with a uid that is not the one in
+.Pa /etc/passwd .
+.It
+.Sy warning :
+a field the module would leave out (a wrong type or value), and a
+.Sy timeZone
+that is not installed under
+.Pa /usr/share/zoneinfo .
+.It
+.Sy note :
+a record shadowed by the same user's in an earlier directory, and one for
+a user not in
+.Pa /etc/passwd .
+.El
+.Pp
+With
+.Fl -root ,
+.Pa /etc/machine-id
+and
+.Pa /etc/hostname
+under it decide which
+.Sy perMachine
+sections apply, and
+.Dq root's
+means the owner of its
+.Pa /etc .
 .Sh OUTPUT
 Each finding is one line,
 .Bd -literal -offset indent
