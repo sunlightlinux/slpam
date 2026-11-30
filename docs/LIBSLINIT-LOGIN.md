@@ -198,8 +198,9 @@ it reads. slinit-logind now quotes them as systemd does, and
 reads back whole and assigns nothing else.
 
 A third, for the newer calls, found from the code (slinit-logind 4.9.0,
-`writeCompatSessionFile` and `rewriteCompatAggregates`) and not yet
-fixed there:
+`writeCompatSessionFile` and `rewriteCompatAggregates`), and fixed after
+4.9.0 (slinit `e4454f1b`, branch `dev/logind-20261201`, not yet
+released):
 
 - a session's `REALTIME=` is written in **seconds** (`Unix()`), where
   systemd writes microseconds, so `sd_session_get_start_time` answers a
