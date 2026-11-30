@@ -95,6 +95,10 @@ the terminal, the daemon's record of an ssh session (service, remote
 host, not remote from 127.0.0.1), that both sessions end with the
 logout, and that slpam-audit calls those stacks clean.
 
+
+A user record in `/etc/userdb` for the test user is applied as it must
+be on a real login: the shells that `login -f` and an ssh connection
+start see its `EMAIL`, its `environment`, `LANG` and its umask.
 ## libslinit-login
 
 `make test-lib` runs every call of the library against a fixture

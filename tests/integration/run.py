@@ -251,6 +251,37 @@ class Sshd(Case):
         self.assertTrue(self.wait_gone(sid))
 
 
+class UserRecord(Case):
+    """A systemd user record in /etc/userdb, seen by the shell of a real login."""
+
+    def setUp(self):
+        os.makedirs("/etc/userdb", exist_ok=True)
+        self.path = "/etc/userdb/%s.user" % USER
+        with open(self.path, "w") as f:
+            f.write('{"userName": "%s", "uid": %d, "umask": 23, "emailAddress": "t@example.org", '
+                    '"environment": ["SLPAM_FROM_RECORD=yes"], "preferredLanguage": "C.UTF-8"}'
+                    % (USER, SYSTEM.uid))
+        os.chmod(self.path, 0o644)
+        self.addCleanup(os.unlink, self.path)
+
+    PRINT = b"echo EMAIL=$EMAIL VAR=$SLPAM_FROM_RECORD LANG=$LANG UMASK=$(umask); exit\n"
+
+    def test_a_console_login_gets_the_record(self):
+        out = Login.run_login(self, self.PRINT)
+        # The terminal echoes the command first; the shell's answer is the last match.
+        found = re.findall(rb"EMAIL=(\S*) VAR=(\S*) LANG=(\S*) UMASK=(\S*)", out)
+        self.assertTrue(found, "no output from the login shell:\n%r" % out[-600:])
+        # umask 23 is 027: set in the login process, kept by login(1) for the shell.
+        self.assertEqual(found[-1], (b"t@example.org", b"yes", b"C.UTF-8", b"0027"))
+
+    def test_an_ssh_login_gets_the_record(self):
+        r = Sshd.ssh(self, "echo EMAIL=$EMAIL VAR=$SLPAM_FROM_RECORD LANG=$LANG UMASK=$(umask)")
+        self.assertEqual(r.returncode, 0, r.stderr.decode(errors="replace"))
+        m = re.search(rb"EMAIL=(\S*) VAR=(\S*) LANG=(\S*) UMASK=(\S*)", r.stdout)
+        self.assertIsNotNone(m, r.stdout)
+        self.assertEqual(m.groups(), (b"t@example.org", b"yes", b"C.UTF-8", b"0027"))
+
+
 class Audit(Case):
     def test_the_audit_is_clean_on_this_system(self):
         # What the stacks above do is what slpam-audit must call safe.
