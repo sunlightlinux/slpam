@@ -11,8 +11,8 @@ make through libelogind, from slinit-logind's records, so that
 
 | Project | Details |
 |---|---|
-| **Latest release** | v1.12.0 (2026-11-29) — see [CHANGELOG.md](CHANGELOG.md) |
-| **Works with** | slinit-logind 3.16+ (`CreateSessionWithPIDFD`; older versions get `CreateSession` and the pid). For the session's cgroup to be removed at logout: 4.0.6+ on the 4.0 line, and on the 4.1 line the first release after 4.1.0 — 4.1.0 itself leaves an empty cgroup per logout. elogind works too (its session FIFO is kept until logout) |
+| **Latest release** | v1.13.0 (2026-11-30) — see [CHANGELOG.md](CHANGELOG.md) |
+| **Works with** | slinit-logind 3.16+ (`CreateSessionWithPIDFD`; older versions get `CreateSession` and the pid). For the session's cgroup to be removed at logout: 4.0.6+ on the 4.0 line, and on the 4.1 line the first release after 4.1.0 — 4.1.0 itself leaves an empty cgroup per logout. Session limits (`systemd.memory_max` and the rest) hold from the release after 4.8.0, which applies them. elogind works too (its session FIFO is kept until logout; an incomplete session is registered as `user`, a class elogind 252 does not know) |
 | **Requires** | `libpam` and `libdbus-1` (`pam-devel`, `dbus-devel` to build); the built module needs exactly libc, libdbus-1 and libpam |
 | **License** | [Apache 2.0](LICENSE), except the functions `slpam-audit` ported from Linux-PAM (`tools/pamconf.c`) and OpenSSH (`tools/sshconf.c`), under their own licences ([NOTICE](NOTICE)) |
 

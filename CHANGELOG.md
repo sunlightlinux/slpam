@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## 1.13.0 — 2026-11-30
+
+A minor release, not a patch: `slpam-audit --migrate`, which prints the
+move from `pam_elogind.so` to `pam_slinit.so` as a diff to apply with
+`patch`; `XDG_SESSION_INCOMPLETE`; `debug` lines that say where each
+`XDG_*` value came from; and an audit of the `class=` and `type=` the
+daemon would refuse. Two defects a review proved are fixed: a login
+waited for ever once a wedged dbus-daemon's listen queue was full, and
+control characters in a session's strings reached the daemon, where
+slinit-logind up to 4.8.0 wrote them unquoted into the records polkit
+reads. Nothing a 1.12 configuration relies on changes, except that a
+desktop with a quote or a backslash is now left out rather than sent.
+Tested against slinit-logind 4.8.0 and elogind 252 (Alpine 3.22), with
+which an incomplete session is registered as `user`. Session limits are
+applied, and `CreateSession`'s arguments checked as systemd-logind checks
+them, from the slinit-logind release after 4.8.0.
+
 ### Fixed
 
 - **A login waited for ever once a wedged dbus-daemon's listen queue was
