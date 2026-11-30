@@ -399,7 +399,20 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
         inhibit = slpam_utf8(handle, "the inhibit list", slpam_env(handle, "XDG_SESSION_INHIBIT", o.inhibit));
         inhibit_why = slpam_utf8(handle, "the inhibit reason",
                                  slpam_env(handle, "XDG_SESSION_INHIBIT_WHY", o.inhibit_why));
+        {
+                const char *v = slpam_env(handle, "XDG_SESSION_INCOMPLETE", NULL);
+                int b = v != NULL ? slpam_parse_bool(v) : 0;
+
+                if (b < 0)
+                        pam_syslog(handle, LOG_WARNING,
+                                   "XDG_SESSION_INCOMPLETE=%s is not yes or no, taking no", v);
+                c.incomplete = b > 0;
+        }
         slpam_context_settle(&c);
+        if (slpam_context_incomplete_ignored(&c))
+                pam_syslog(handle, LOG_WARNING,
+                           "a session of class %s cannot be incomplete, XDG_SESSION_INCOMPLETE ignored",
+                           c.session_class);
         /*
          * After settle, not before: a host name that cannot be sent still
          * says the login came from somewhere else, and `remote` must go on

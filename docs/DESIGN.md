@@ -152,6 +152,14 @@ before the module runs.
 Class `none`, from `class=none` or `XDG_SESSION_CLASS=none`, registers
 nothing and succeeds.
 
+`XDG_SESSION_INCOMPLETE=yes` turns a session of class `user` into
+`user-incomplete`, as `pam_systemd` does since v258: a display manager
+says so for a session it has not finished setting up (a password change,
+a first-login wizard), and the session's owner upgrades it with
+`Session.SetClass("user")` once it is. slinit-logind accepts that call
+only from `user-incomplete`, and only from the owner. Asked for any other
+class, the flag is logged and ignored, as `pam_systemd` ignores it.
+
 ## What else it does, as `pam_systemd` does
 
 Checked against systemd v262 (`src/login/pam_systemd.c`). All of it also
@@ -265,8 +273,8 @@ rest.
   the OSC `start` sequence. This module logs it and carries on: a marker
   for the terminal's benefit is not worth a refused login.
 
-- **Session classes.** No `user-early`, `user-light`, `background-light`
-  or `user-incomplete`. In systemd they decide whether a user service
+- **Session classes.** No `user-early`, `user-light` or
+  `background-light`. In systemd they decide whether a user service
   manager is started; Sunlight has none, and slinit-logind stores the
   class as given without acting on it.
 - **Release.** `pam_systemd` no longer reads `existing` and releases

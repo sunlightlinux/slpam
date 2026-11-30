@@ -27,6 +27,13 @@ struct slpam_context {
         const char *remote_user;
         const char *remote_host;
         bool remote;
+        /*
+         * XDG_SESSION_INCOMPLETE: the display manager has not finished
+         * setting the session up (a password change, a first-login
+         * wizard). settle() turns class user into user-incomplete, which
+         * the session's owner later upgrades with Session.SetClass("user").
+         */
+        bool incomplete;
 };
 
 /*
@@ -43,12 +50,22 @@ struct slpam_context {
  *   - a VT number only means something on seat0;
  *   - type defaults to x11 with a display, tty with a tty, else
  *     unspecified; class to background for unspecified, else user;
- *   - remote means a remote host was given and it is not this machine.
+ *   - remote means a remote host was given and it is not this machine;
+ *   - an incomplete session of class user becomes user-incomplete; of
+ *     any other class it stays as it is, and the caller says so
+ *     (slpam_context_incomplete_ignored()).
  *
  * Seat and VT are not derived from the tty here: slinit-logind does that
  * on CreateSession, as systemd-logind does.
  */
 void slpam_context_settle(struct slpam_context *c);
+
+/*
+ * After settle(): true when XDG_SESSION_INCOMPLETE was asked for and the
+ * class is not one that can be incomplete, which pam_systemd logs and
+ * ignores.
+ */
+bool slpam_context_incomplete_ignored(const struct slpam_context *c);
 
 /* True for the names a remote host takes when it is in fact this machine. */
 bool slpam_is_localhost(const char *host);

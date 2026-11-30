@@ -530,6 +530,15 @@ int main(void)
                   "tty", "user", "pts/0", NULL, 0, 0 },
                 { "::1 is not remote", { .remote_host = "::1" },
                   "unspecified", "background", NULL, NULL, 0, 0 },
+                { "incomplete user", { .tty = "tty1", .incomplete = true },
+                  "tty", "user-incomplete", "tty1", NULL, 0, 0 },
+                { "incomplete, class left to the module", { .tty = ":0", .incomplete = true },
+                  "x11", "user-incomplete", NULL, ":0", 0, 0 },
+                { "incomplete greeter stays a greeter",
+                  { .tty = "tty7", .session_class = "greeter", .incomplete = true },
+                  "tty", "greeter", "tty7", NULL, 0, 0 },
+                { "incomplete background stays background", { .incomplete = true },
+                  "unspecified", "background", NULL, NULL, 0, 0 },
         };
 
         for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
@@ -547,6 +556,28 @@ int main(void)
                 }
                 if ((int) c.remote != t->remote) {
                         printf("FAIL %s: remote = %d, want %d\n", t->name, c.remote, t->remote);
+                        failures++;
+                }
+        }
+
+        {
+                struct slpam_context c = { .tty = "tty1", .incomplete = true };
+
+                slpam_context_settle(&c);
+                if (slpam_context_incomplete_ignored(&c)) {
+                        printf("FAIL incomplete user reported as ignored\n");
+                        failures++;
+                }
+                c = (struct slpam_context) { .session_class = "greeter", .incomplete = true };
+                slpam_context_settle(&c);
+                if (!slpam_context_incomplete_ignored(&c)) {
+                        printf("FAIL incomplete greeter not reported as ignored\n");
+                        failures++;
+                }
+                c = (struct slpam_context) { .tty = "tty1" };
+                slpam_context_settle(&c);
+                if (slpam_context_incomplete_ignored(&c)) {
+                        printf("FAIL a complete session reported as ignored\n");
                         failures++;
                 }
         }

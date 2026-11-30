@@ -289,6 +289,22 @@ class Registration(Case):
         self.assertEqual((create["class"], create["type"], create["desktop"]),
                          ("greeter", "wayland", "gnome"))
 
+    def test_an_incomplete_session_is_user_incomplete(self):
+        r = self.login(pamenv=["XDG_SESSION_INCOMPLETE=yes"])
+        create, = r.called("CreateSessionWithPIDFD")
+        self.assertEqual(create["class"], "user-incomplete")
+        self.assertEqual(r.env["XDG_SESSION_CLASS"], "user-incomplete")
+
+    def test_only_a_user_session_can_be_incomplete(self):
+        r = self.login(pamenv=["XDG_SESSION_INCOMPLETE=1", "XDG_SESSION_CLASS=greeter"])
+        create, = r.called("CreateSessionWithPIDFD")
+        self.assertEqual(create["class"], "greeter")
+
+    def test_an_unreadable_incomplete_flag_is_no(self):
+        r = self.login(pamenv=["XDG_SESSION_INCOMPLETE=maybe"])
+        create, = r.called("CreateSessionWithPIDFD")
+        self.assertEqual(create["class"], "user")
+
     def test_ssh_is_remote_and_has_no_tty(self):
         r = self.login(tty="ssh", args=["--rhost", "10.0.0.5", "--ruser", "ana"])
         create, = r.called("CreateSessionWithPIDFD")

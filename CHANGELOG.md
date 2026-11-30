@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- **`XDG_SESSION_INCOMPLETE`**, as `pam_systemd` reads it since v258: a
+  display manager that has not finished setting a session up gets one of
+  class `user-incomplete`, which its owner upgrades to `user` with
+  `Session.SetClass`. Only `user` can be incomplete; for any other class,
+  and for a value that is not a yes or no, the module logs a warning and
+  goes on as before.
+
 ## 1.12.0 — 2026-11-29
 
 A minor release, not a patch: a new library, `libslinit-login`, which

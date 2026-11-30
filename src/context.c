@@ -88,6 +88,15 @@ void slpam_context_settle(struct slpam_context *c)
                           !empty(c->tty) ? "tty" : "unspecified";
         if (empty(c->session_class))
                 c->session_class = strcmp(c->type, "unspecified") == 0 ? "background" : "user";
+        /* After the default, as pam_systemd does: a class left to the
+         * module is as incomplete as one the display manager named. */
+        if (c->incomplete && strcmp(c->session_class, "user") == 0)
+                c->session_class = "user-incomplete";
 
         c->remote = !empty(c->remote_host) && !slpam_is_localhost(c->remote_host);
+}
+
+bool slpam_context_incomplete_ignored(const struct slpam_context *c)
+{
+        return c->incomplete && strcmp(c->session_class, "user-incomplete") != 0;
 }

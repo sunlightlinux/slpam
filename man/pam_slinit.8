@@ -263,6 +263,20 @@ As
 .Cm inhibit=
 and
 .Cm inhibit-why= .
+.It Ev XDG_SESSION_INCOMPLETE
+A yes or no.
+Yes from a display manager says the session is not set up yet
+.Pq a password to change, a first-login wizard :
+a session of class
+.Ql user
+is registered as
+.Ql user-incomplete
+instead, and its owner upgrades it later with the session's
+.Fn SetClass user
+call.
+Any other class stays as it is, with a warning.
+A value that is neither yes nor no is taken as no, with a warning.
+There is no matching argument.
 .It Ev XDG_SESSION_EXTRA_DEVICE_ACCESS
 Carried into the session's environment unchanged.
 .It Ev CREDENTIALS_DIRECTORY
