@@ -1017,6 +1017,9 @@ class SlinitLogind(RealDaemon, Case):
             self.assertEqual(read("memory.max"), str(200 << 20))
             self.assertEqual(read("pids.max"), "50")
             self.assertEqual(read("cpu.idle"), "1")
+            # io.weight needs a block device with the io controller; a
+            # container may have none. memory.max above shows the move out
+            # of the root cgroup worked.
             if os.path.exists(os.path.join(scope, "io.weight")):
                 self.assertEqual(read("io.weight").splitlines()[0], "default 300")
         finally:

@@ -67,9 +67,9 @@ for p in $(cat /sys/fs/cgroup/cgroup.procs); do
 done
 ```
 
-Without that, slinit-logind refuses the session's limits, and the module
-registers it without them, which is what the properties-array case
-checks.
+Without that, `memory.max` and `io.weight` cannot be written there:
+slinit-logind logs them, keeps the other limits, and the limit case
+fails on `memory.max`.
 
 elogind is there because it is what a half-migrated system still runs,
 and because it differs where it matters: it returns a session FIFO and

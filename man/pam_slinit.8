@@ -361,10 +361,12 @@ and
 A value that cannot be parsed is logged and left out.
 Whether a limit holds is up to the daemon.
 slinit-logind after 4.7.0 writes them to the session's cgroup
-.Pq Pa memory.max , Pa pids.max , Pa cpu.weight No or Pa cpu.idle , Pa io.weight
+.Pq Pa memory.max , Pa pids.max , Pa cpu.weight No or Pa cpu.idle , Pa io.weight No and Pa io.bfq.weight
 and ends the session when its run time is up;
-it refuses a session whose limits it cannot write, and the module then
-registers it without them, with a warning.
+a limit the kernel will not take is logged there and the others hold, as
+under systemd.
+A daemon that refuses the properties outright (elogind refuses them all)
+gets the session registered without them, with a warning.
 .Sh FILES
 .Bl -tag -width Ds
 .It Pa /usr/lib/security/pam_slinit.so
