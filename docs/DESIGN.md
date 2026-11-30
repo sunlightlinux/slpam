@@ -211,7 +211,8 @@ happens when no session was registered.
   the module's arguments; `disposition` decides the class with the uid,
   and `defaultArea` is the area when the login names none. `perMachine`
   sections that match this machine's id or hostname override the top
-  level. `src/userrecord.c`, with `src/json.c`, a JSON reader that refuses
+  level, field by field, and a field given as `null` clears it, as in
+  systemd. `src/userrecord.c`, with `src/json.c`, a JSON reader that refuses
   what RFC 8259 does not allow, duplicate keys and `\u0000` included.
 - **Shell credentials.** `shell.prompt.prefix`, `shell.prompt.suffix` and
   `shell.welcome` from `$CREDENTIALS_DIRECTORY`, if the service has one,

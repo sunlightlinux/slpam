@@ -152,34 +152,97 @@ static void strv_free(char **v)
         free(v);
 }
 
-static bool strv_contains(char *const *v, const char *s)
+/*
+ * The strings of JSON array v that ok() accepts, as a NULL-terminated list,
+ * in one pass: the array's length bounds it. A string that is refused is
+ * reported to warn and left out. -ENOMEM on failure.
+ */
+static int strv_from_array(const struct slpam_json *v, bool (*ok)(const char *), const char *field,
+                           const char *why, char ***out, slpam_user_record_warn_fn wfn, void *ud)
 {
-        for (; v != NULL && *v != NULL; v++)
-                if (strcmp(*v, s) == 0)
-                        return true;
-        return false;
+        size_t n = slpam_json_length(v), k = 0;
+        char **l = calloc(n + 1, sizeof(*l));
+
+        if (l == NULL)
+                return -ENOMEM;
+        for (size_t i = 0; i < n; i++) {
+                const char *s = slpam_json_string(slpam_json_at(v, i));
+
+                if (s == NULL || !ok(s)) {
+                        if (wfn != NULL)
+                                wfn(ud, field, why);
+                        continue;
+                }
+                if ((l[k] = strdup(s)) == NULL) {
+                        strv_free(l);
+                        return -ENOMEM;
+                }
+                k++;
+        }
+        *out = l;
+        return 0;
 }
 
-/* Appends a copy of s to *v (NULL-terminated). -ENOMEM on failure. */
-static int strv_push(char ***v, const char *s)
+/* Pointers into one array, by the string they point to, then by place. */
+static int compare_entries(const void *a, const void *b)
 {
-        size_t n = 0;
-        char **q, *c;
+        const char *const *x = *(const char *const *const *) a, *const *y = *(const char *const *const *) b;
+        int r = strcmp(*x, *y);
 
-        while (*v != NULL && (*v)[n] != NULL)
+        return r != 0 ? r : (x < y ? -1 : x > y);
+}
+
+/*
+ * systemd's user_record_languages(): the preferred language, then the
+ * additional ones, each once, in that order. Repeats are found on a sorted
+ * index, so a list of a hundred thousand costs n log n, not n squared.
+ */
+static int join_languages(struct slpam_user_record *r)
+{
+        size_t n = 0, k = 0;
+        const char **all = NULL, ***idx = NULL;
+        bool *drop = NULL;
+        char **out = NULL;
+        int e = -ENOMEM;
+
+        if (r->preferred_language != NULL)
                 n++;
-        c = strdup(s);
-        if (c == NULL)
-                return -ENOMEM;
-        q = realloc(*v, (n + 2) * sizeof(*q));
-        if (q == NULL) {
-                free(c);
-                return -ENOMEM;
-        }
-        q[n] = c;
-        q[n + 1] = NULL;
-        *v = q;
-        return 0;
+        for (char **p = r->additional_languages; p != NULL && *p != NULL; p++)
+                n++;
+        strv_free(r->languages);
+        r->languages = NULL;
+        if (n == 0)
+                return 0;
+        all = calloc(n, sizeof(*all));
+        idx = calloc(n, sizeof(*idx));
+        drop = calloc(n, sizeof(*drop));
+        out = calloc(n + 1, sizeof(*out));
+        if (all == NULL || idx == NULL || drop == NULL || out == NULL)
+                goto done;
+        if (r->preferred_language != NULL)
+                all[k++] = r->preferred_language;
+        for (char **p = r->additional_languages; p != NULL && *p != NULL; p++)
+                all[k++] = *p;
+        for (size_t i = 0; i < n; i++)
+                idx[i] = &all[i];
+        qsort(idx, n, sizeof(*idx), compare_entries);
+        /* Each repeat sorts after the first of its kind: it is the one to drop. */
+        for (size_t i = 1; i < n; i++)
+                if (strcmp(*idx[i], *idx[i - 1]) == 0)
+                        drop[idx[i] - all] = true;
+        k = 0;
+        for (size_t i = 0; i < n; i++)
+                if (!drop[i] && (out[k++] = strdup(all[i])) == NULL)
+                        goto done;
+        r->languages = out;
+        out = NULL;
+        e = 0;
+done:
+        free(all);
+        free(idx);
+        free(drop);
+        strv_free(out);
+        return e;
 }
 
 static int replace_string(char **dst, const char *s)
@@ -356,8 +419,14 @@ static int dispatch_section(const struct slpam_json *o, struct slpam_user_record
         int64_t n;
         int e;
 
+        /*
+         * A field given as null clears it, as systemd's dispatchers do: a
+         * perMachine section can take back what the top level set.
+         */
         if ((v = slpam_json_get(o, "umask")) != NULL) {
-                if (slpam_json_uint64(v, &u) < 0 || u > 07777)
+                if (slpam_json_type(v) == SLPAM_JSON_NULL)
+                        r->have_umask = false;
+                else if (slpam_json_uint64(v, &u) < 0 || u > 07777)
                         warn(wfn, ud, "umask", "not an access mode, 0 to 07777");
                 else {
                         r->have_umask = true;
@@ -365,72 +434,67 @@ static int dispatch_section(const struct slpam_json *o, struct slpam_user_record
                 }
         }
         if ((v = slpam_json_get(o, "environment")) != NULL) {
-                if (slpam_json_type(v) != SLPAM_JSON_ARRAY)
+                if (slpam_json_type(v) == SLPAM_JSON_NULL) {
+                        strv_free(r->environment);
+                        r->environment = NULL;
+                } else if (slpam_json_type(v) != SLPAM_JSON_ARRAY)
                         warn(wfn, ud, "environment", "not an array of NAME=value strings");
                 else {
-                        char **env = NULL;
+                        char **env;
 
-                        for (size_t i = 0; i < slpam_json_length(v); i++) {
-                                s = slpam_json_string(slpam_json_at(v, i));
-                                if (s == NULL || !environment_ok(s)) {
-                                        warn(wfn, ud, "environment", "an entry that is not NAME=value");
-                                        continue;
-                                }
-                                if ((e = strv_push(&env, s)) < 0) {
-                                        strv_free(env);
-                                        return e;
-                                }
-                        }
+                        if ((e = strv_from_array(v, environment_ok, "environment", "an entry that is not NAME=value",
+                                                 &env, wfn, ud)) < 0)
+                                return e;
                         strv_free(r->environment);
                         r->environment = env;
                 }
         }
         if (top && (v = slpam_json_get(o, "emailAddress")) != NULL) {
                 s = slpam_json_string(v);
-                if (s == NULL || *s == '\0' || !string_safe(s))
+                if (slpam_json_type(v) == SLPAM_JSON_NULL) {
+                        free(r->email_address);
+                        r->email_address = NULL;
+                } else if (s == NULL || *s == '\0' || !string_safe(s))
                         warn(wfn, ud, "emailAddress", "not a plain string");
                 else if ((e = replace_string(&r->email_address, s)) < 0)
                         return e;
         }
         if ((v = slpam_json_get(o, "timeZone")) != NULL) {
                 s = slpam_json_string(v);
-                if (s == NULL || !time_zone_name_ok(s))
+                if (slpam_json_type(v) == SLPAM_JSON_NULL) {
+                        free(r->time_zone);
+                        r->time_zone = NULL;
+                } else if (s == NULL || !time_zone_name_ok(s))
                         warn(wfn, ud, "timeZone", "not a time zone name");
                 else if ((e = replace_string(&r->time_zone, s)) < 0)
                         return e;
         }
+        /* The two language fields replace what came before, each on its own; joined at the end. */
         if ((v = slpam_json_get(o, "preferredLanguage")) != NULL) {
                 s = slpam_json_string(v);
-                if (s == NULL || !locale_ok(s))
+                if (slpam_json_type(v) == SLPAM_JSON_NULL) {
+                        free(r->preferred_language);
+                        r->preferred_language = NULL;
+                } else if (s == NULL || !locale_ok(s))
                         warn(wfn, ud, "preferredLanguage", "not a locale name");
-                else {
-                        /* The preferred one first, whatever came before. */
-                        char **langs = NULL;
-
-                        if ((e = strv_push(&langs, s)) < 0)
-                                return e;
-                        for (char **p = r->languages; p != NULL && *p != NULL; p++)
-                                if (strcmp(*p, s) != 0 && (e = strv_push(&langs, *p)) < 0) {
-                                        strv_free(langs);
-                                        return e;
-                                }
-                        strv_free(r->languages);
-                        r->languages = langs;
-                }
+                else if ((e = replace_string(&r->preferred_language, s)) < 0)
+                        return e;
         }
         if ((v = slpam_json_get(o, "additionalLanguages")) != NULL) {
-                if (slpam_json_type(v) != SLPAM_JSON_ARRAY)
+                if (slpam_json_type(v) == SLPAM_JSON_NULL) {
+                        strv_free(r->additional_languages);
+                        r->additional_languages = NULL;
+                } else if (slpam_json_type(v) != SLPAM_JSON_ARRAY)
                         warn(wfn, ud, "additionalLanguages", "not an array of locale names");
-                else
-                        for (size_t i = 0; i < slpam_json_length(v); i++) {
-                                s = slpam_json_string(slpam_json_at(v, i));
-                                if (s == NULL || !locale_ok(s)) {
-                                        warn(wfn, ud, "additionalLanguages", "an entry that is not a locale");
-                                        continue;
-                                }
-                                if (!strv_contains(r->languages, s) && (e = strv_push(&r->languages, s)) < 0)
-                                        return e;
-                        }
+                else {
+                        char **langs;
+
+                        if ((e = strv_from_array(v, locale_ok, "additionalLanguages", "an entry that is not a locale",
+                                                 &langs, wfn, ud)) < 0)
+                                return e;
+                        strv_free(r->additional_languages);
+                        r->additional_languages = langs;
+                }
         }
         if ((v = slpam_json_get(o, "niceLevel")) != NULL) {
                 if (slpam_json_type(v) == SLPAM_JSON_NULL)
@@ -452,7 +516,10 @@ static int dispatch_section(const struct slpam_json *o, struct slpam_user_record
                 return e;
         if ((v = slpam_json_get(o, "defaultArea")) != NULL) {
                 s = slpam_json_string(v);
-                if (s == NULL || !slpam_area_name_ok(s))
+                if (slpam_json_type(v) == SLPAM_JSON_NULL) {
+                        free(r->default_area);
+                        r->default_area = NULL;
+                } else if (s == NULL || !slpam_area_name_ok(s))
                         warn(wfn, ud, "defaultArea", "not an area name");
                 else if ((e = replace_string(&r->default_area, s)) < 0)
                         return e;
@@ -469,6 +536,8 @@ void slpam_user_record_free(struct slpam_user_record *r)
         free(r->email_address);
         free(r->time_zone);
         strv_free(r->languages);
+        free(r->preferred_language);
+        strv_free(r->additional_languages);
         free(r->default_area);
         memset(r, 0, sizeof(*r));
         r->capability_bounding_set = r->capability_ambient_set = SLPAM_CAPS_UNSET;
@@ -549,6 +618,8 @@ int slpam_user_record_parse(const char *text, size_t len, const char *user, cons
                                         goto fail;
                         }
         }
+        if ((e = join_languages(&r)) < 0)
+                goto fail;
         slpam_json_free(root);
         *out = r;
         return 0;
@@ -563,7 +634,7 @@ static bool read_machine_id(char out[33])
 {
         char buf[64];
         ssize_t n;
-        int fd = open(SLPAM_USERDB_ROOT "/etc/machine-id", O_RDONLY | O_CLOEXEC | O_NOCTTY | O_NOFOLLOW);
+        int fd = open(SLPAM_USERDB_ROOT "/etc/machine-id", O_RDONLY | O_CLOEXEC | O_NOCTTY);
 
         if (fd < 0)
                 return false;

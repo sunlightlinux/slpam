@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -677,6 +678,62 @@ static void test_user_record(void)
                             "\"umask\":63},{\"matchNotMachineId\":\"0123456789abcdef0123456789abcdef\",\"niceLevel\":3}]}",
                             NULL, NULL, &r) == 0 && !r.have_umask && !r.have_nice);
         slpam_user_record_free(&r);
+
+        /* perMachine replaces each language field, as systemd does; joined at the end. */
+        EXPECT("languages replaced", parse_record(
+                "{\"userName\":\"alice\",\"preferredLanguage\":\"de_DE\",\"additionalLanguages\":[\"fr_FR\"],"
+                "\"perMachine\":[{\"matchHostname\":\"box\",\"additionalLanguages\":[\"it_IT\"]}]}",
+                id, "box", &r) == 0);
+        EXPECT("languages replaced: de_DE:it_IT", r.languages != NULL && strcmp(r.languages[0], "de_DE") == 0 &&
+                                                  strcmp(r.languages[1], "it_IT") == 0 && r.languages[2] == NULL);
+        slpam_user_record_free(&r);
+        EXPECT("preferred replaced", parse_record(
+                "{\"userName\":\"alice\",\"preferredLanguage\":\"de_DE\",\"additionalLanguages\":[\"fr_FR\"],"
+                "\"perMachine\":[{\"matchHostname\":\"box\",\"preferredLanguage\":\"en_US\"}]}",
+                id, "box", &r) == 0);
+        EXPECT("preferred replaced: en_US:fr_FR", r.languages != NULL && strcmp(r.languages[0], "en_US") == 0 &&
+                                                  strcmp(r.languages[1], "fr_FR") == 0 && r.languages[2] == NULL);
+        slpam_user_record_free(&r);
+
+        /* null clears a field, so a section can take back what the top level set. */
+        EXPECT("null clears", parse_record(
+                "{\"userName\":\"alice\",\"umask\":18,\"environment\":[\"A=1\"],\"timeZone\":\"UTC\","
+                "\"preferredLanguage\":\"de_DE\",\"defaultArea\":\"w\",\"emailAddress\":\"a@b\","
+                "\"perMachine\":[{\"matchHostname\":\"box\",\"umask\":null,\"environment\":null,"
+                "\"timeZone\":null,\"preferredLanguage\":null,\"defaultArea\":null}]}", id, "box", &r) == 0);
+        EXPECT("null clears", !r.have_umask && r.environment == NULL && r.time_zone == NULL &&
+                              r.languages == NULL && r.default_area == NULL && record_warnings == 0);
+        EXPECT("emailAddress is not a perMachine field", r.email_address != NULL);
+        slpam_user_record_free(&r);
+
+        /*
+         * A record with a hundred thousand languages parses in well under a
+         * second: the lists are built in one pass and repeats found sorted
+         * (it took 16 s at 1 MiB when each append counted the list).
+         */
+        {
+                size_t n = 100000, cap = n * 12 + 128, len;
+                char *big = malloc(cap);
+                struct timespec t0, t1;
+                double secs;
+
+                if (big != NULL) {
+                        len = (size_t) snprintf(big, cap, "{\"userName\":\"alice\",\"additionalLanguages\":[");
+                        for (size_t i = 0; i < n; i++)
+                                len += (size_t) snprintf(big + len, cap - len, "%s\"l%zu\"", i ? "," : "", i % 50000);
+                        len += (size_t) snprintf(big + len, cap - len, "]}");
+                        clock_gettime(CLOCK_MONOTONIC, &t0);
+                        EXPECT("big", slpam_user_record_parse(big, len, "alice", NULL, NULL, &r, NULL, NULL, NULL, 0) == 0);
+                        clock_gettime(CLOCK_MONOTONIC, &t1);
+                        secs = (double) (t1.tv_sec - t0.tv_sec) + (double) (t1.tv_nsec - t0.tv_nsec) / 1e9;
+                        EXPECT("big: each language once", r.languages != NULL && r.languages[49999] != NULL &&
+                                                         r.languages[50000] == NULL &&
+                                                         strcmp(r.languages[1], "l1") == 0);
+                        EXPECT("big: in well under the time it took", secs < 5.0);
+                        slpam_user_record_free(&r);
+                        free(big);
+                }
+        }
 
         /* The names the drop-ins are found by. */
         EXPECT("rlimit names", strcmp(slpam_rlimit_name(6), "RLIMIT_NOFILE") == 0 &&

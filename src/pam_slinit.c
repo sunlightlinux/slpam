@@ -655,10 +655,12 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
         if (area_name == NULL && have_record)
                 area_name = record.default_area;
         c.area = area_name != NULL && slpam_area_name_ok(area_name) ? area_name : NULL;
-        class_asked = !slpam_empty(c.session_class);
+        /* cron and ssh set their class themselves, in settle(); only the rest is picked. */
+        class_asked = !slpam_empty(c.session_class) ||
+                      (c.tty != NULL && (strcmp(c.tty, "cron") == 0 || strcmp(c.tty, "ssh") == 0));
         slpam_context_settle(&c);
         if (o.debug && !class_asked)
-                pam_syslog(handle, LOG_DEBUG, "session class %s chosen for uid %u", c.session_class,
+                pam_syslog(handle, LOG_DEBUG, "session class %s picked for uid %u", c.session_class,
                            (unsigned) pw->pw_uid);
         if (slpam_context_incomplete_ignored(&c))
                 pam_syslog(handle, LOG_WARNING,
@@ -688,8 +690,10 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
         on_tty = strcmp(c.type, "tty") == 0;
         if (area_name != NULL) {
                 area = strdup(area_name);
-                if (area == NULL)
+                if (area == NULL) {
+                        slpam_user_record_free(&record);
                         return PAM_BUF_ERR;
+                }
                 if (!slpam_area_name_ok(area)) {
                         pam_syslog(handle, LOG_WARNING, "area '%s' is not a valid file name, ignoring", area);
                         free(area);

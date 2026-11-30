@@ -41,6 +41,8 @@ struct slpam_user_record {
         char *email_address;
         char *time_zone;
         char **languages;                   /* preferred first, then additional, no repeats */
+        char *preferred_language;           /* the two fields as given, which build languages */
+        char **additional_languages;
         bool have_nice;
         int nice_level;
         bool have_rlimit[SLPAM_RLIMIT_COUNT];
