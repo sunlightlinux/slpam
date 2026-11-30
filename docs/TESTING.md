@@ -98,8 +98,10 @@ logout, and that slpam-audit calls those stacks clean.
 
 `make test-lib` runs every call of the library against a fixture
 `/run/systemd` and `/proc` written under a temporary root (the test build
-reads its paths there), real sockets for `sd_notify` and a captured
-syslog for the journal calls, then the same under ASan and UBSan.
+reads its paths there), real sockets for `sd_notify`, a captured
+syslog for the journal calls and a real child process for the
+`sd_pidfd_*` calls (alive, killed between the answer and the check that
+the pidfd still refers to it, reaped), then the same under ASan and UBSan.
 `make check-lib` checks the built library's exports against
 `lib/libslinit-login.sym`, its soname, and that it needs only libc.
 
@@ -107,7 +109,9 @@ syslog for the journal calls, then the same under ASan and UBSan.
 matters for a drop-in: it mounts a fixture tree over `/run/systemd` in a
 private namespace and asks libelogind and this library the same
 questions, then compares the journal and sd-daemon calls by what reaches
-`/dev/log` and `NOTIFY_SOCKET`. Every line must match. `tests/lib/differential -p`
+`/dev/log` and `NOTIFY_SOCKET`. Every line must match. It asks only the
+calls libelogind 252 has; the newer ones (`sd_pidfd_*` and the rest) have
+no libelogind answer to compare with. `tests/lib/differential -p`
 does the same for every process in `/proc`, for a live system.
 [docs/LIBSLINIT-LOGIN.md](LIBSLINIT-LOGIN.md) has what it found.
 

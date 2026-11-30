@@ -21,10 +21,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <signal.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <syslog.h>
 
 #include <systemd/sd-daemon.h>
@@ -432,6 +435,194 @@ static void test_peer(void)
         close(fd);
 }
 
+/* The unit cgroups: slinit runs no units, so none, once the process
+ * is known to exist. */
+static void test_unit_cgroup(void)
+{
+        char *s = NULL;
+        int sv[2];
+
+        CHECK_EQ(sd_pid_get_unit_cgroup(0, &s), -ENODATA);
+        CHECK_EQ(sd_pid_get_user_unit_cgroup(0, &s), -ENODATA);
+        CHECK_EQ(sd_pid_get_unit_cgroup(OTHER_SVC, &s), -ENODATA);
+        CHECK_EQ(sd_pid_get_unit_cgroup(OTHER_V1, &s), -ENODATA);
+        CHECK_EQ(sd_pid_get_unit_cgroup(OTHER_GONE, &s), -ESRCH);
+        CHECK_EQ(sd_pid_get_user_unit_cgroup(OTHER_GONE, &s), -ESRCH);
+        CHECK_EQ(sd_pid_get_unit_cgroup(-1, &s), -EINVAL);
+        /* Newer than libelogind 252: NULL is accepted, as in systemd. */
+        CHECK_EQ(sd_pid_get_unit_cgroup(0, NULL), -ENODATA);
+        CHECK_EQ(sd_pid_get_unit_cgroup(OTHER_GONE, NULL), -ESRCH);
+        fx_rm("/proc/1/cgroup");
+        CHECK_EQ(sd_pid_get_unit_cgroup(0, &s), -ESRCH);
+        fx("/proc/1/cgroup", "0::/\n");
+
+        CHECK_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
+        CHECK_EQ(sd_peer_get_unit_cgroup(sv[0], &s), -ENODATA);
+        CHECK_EQ(sd_peer_get_user_unit_cgroup(sv[0], &s), -ENODATA);
+        CHECK_EQ(sd_peer_get_unit_cgroup(sv[0], NULL), -ENODATA);
+        CHECK_EQ(sd_peer_get_unit_cgroup(-1, &s), -EBADF);
+        CHECK_EQ(sd_peer_get_user_unit_cgroup(-1, &s), -EBADF);
+        close(sv[0]);
+        close(sv[1]);
+
+        int fd = open("/dev/null", O_RDONLY);
+
+        CHECK_EQ(sd_peer_get_unit_cgroup(fd, &s), -ENOTSOCK);
+        close(fd);
+        CHECK(s == NULL);
+}
+
+/* --- pidfds -------------------------------------------------------------- */
+
+/* For the check after the answer: the process goes away between the
+ * answer and the check, as a pid reused in between would. */
+static void kill_and_reap(pid_t pid)
+{
+        kill(pid, SIGKILL);
+        waitpid(pid, NULL, 0);
+}
+
+static void rewrite_fdinfo(pid_t pid)
+{
+        (void)pid;
+        fx("/fdinfo/7", "pos:\t0\nflags:\t02000002\nPid:\t4244\n");
+}
+
+static void test_pidfd(void)
+{
+        char rel[64], *s = NULL;
+        int pidfd, gate[2];
+        uid_t u = 0;
+        pid_t child;
+
+        /* The fdinfo lines of a pidfd, from a fixture: each answer the
+         * kernel can give. */
+        sl_fdinfo_dir = strdup(fx_path("/fdinfo"));
+        fx("/fdinfo/7", "pos:\t0\nflags:\t02000002\nPid:\t4243\nNSpid:\t4243\n");
+        CHECK_EQ(sd_pidfd_get_session(7, &s), 0); /* OTHER_ESC: /_c2/sub */
+        CHECK_STR(s, "c2");
+        free(s), s = NULL;
+        CHECK_EQ(sd_pidfd_get_user_slice(7, &s), 0);
+        CHECK_STR(s, "_c2/sub");
+        free(s), s = NULL;
+        CHECK_EQ(sd_pidfd_get_owner_uid(7, &u), -ENODATA); /* as sd_pid_* */
+        fx("/fdinfo/7", "Pid:\t0\n");
+        CHECK_EQ(sd_pidfd_get_session(7, &s), -EREMOTE);
+        fx("/fdinfo/7", "Pid:\t-1\n");
+        CHECK_EQ(sd_pidfd_get_session(7, &s), -ESRCH);
+        fx("/fdinfo/7", "pos:\t0\nflags:\t02\nmnt_id:\t15\n");
+        CHECK_EQ(sd_pidfd_get_session(7, &s), -ENOTTY);
+        fx("/fdinfo/7", "NSpid:\t4243\n");
+        CHECK_EQ(sd_pidfd_get_session(7, &s), -ENOTTY);
+        fx("/fdinfo/7", "Pid:\tx\n");
+        CHECK_EQ(sd_pidfd_get_session(7, &s), -EINVAL);
+        fx("/fdinfo/7", "Pid:\t99999999999\n");
+        CHECK_EQ(sd_pidfd_get_session(7, &s), -ERANGE);
+        CHECK_EQ(sd_pidfd_get_session(8, &s), -EBADF);
+        /* A pid in no session: the sd_pid_* call's error, before any
+         * check. */
+        snprintf(rel, sizeof(rel), "Pid:\t%d\n", OTHER_ROOT);
+        fx("/fdinfo/7", rel);
+        CHECK_EQ(sd_pidfd_get_session(7, &s), -ENODATA);
+        CHECK_EQ(sd_pidfd_get_cgroup(7, &s), 0);
+        CHECK_STR(s, "/");
+        free(s), s = NULL;
+        snprintf(rel, sizeof(rel), "Pid:\t%d\n", OTHER_GONE);
+        fx("/fdinfo/7", rel);
+        CHECK_EQ(sd_pidfd_get_cgroup(7, &s), -ESRCH);
+        /* The pidfd says another pid by the time of the check. */
+        snprintf(rel, sizeof(rel), "Pid:\t%d\n", OTHER_ESC);
+        fx("/fdinfo/7", rel);
+        sl_pidfd_hook = rewrite_fdinfo;
+        CHECK_EQ(sd_pidfd_get_session(7, &s), -ESRCH);
+        sl_pidfd_hook = NULL;
+        CHECK(s == NULL);
+        free((char *)sl_fdinfo_dir);
+        sl_fdinfo_dir = "/proc/self/fdinfo";
+
+        CHECK_EQ(sd_pidfd_get_session(-1, &s), -EBADF);
+        CHECK_EQ(sd_pidfd_get_owner_uid(-1, &u), -EBADF);
+        CHECK_EQ(sd_pidfd_get_unit_cgroup(-1, &s), -EBADF);
+
+        /* Not a pidfd, and no descriptor at all. */
+        int fd = open("/dev/null", O_RDONLY);
+
+        CHECK_EQ(sd_pidfd_get_session(fd, &s), -ENOTTY);
+        close(fd);
+        CHECK_EQ(sd_pidfd_get_session(fd, &s), -EBADF);
+
+        /* A real process. */
+        if (pipe(gate) < 0) {
+                perror("pipe");
+                exit(2);
+        }
+        child = fork();
+        if (child < 0) {
+                perror("fork");
+                exit(2);
+        }
+        if (child == 0) {
+                char c;
+
+                close(gate[1]);
+                (void)!read(gate[0], &c, 1);
+                _exit(0);
+        }
+        close(gate[0]);
+        pidfd = (int)syscall(SYS_pidfd_open, child, 0);
+        if (pidfd < 0) {
+                fprintf(stderr, "pidfd_open: %s; pidfd checks skipped\n", strerror(errno));
+                close(gate[1]);
+                waitpid(child, NULL, 0);
+                return;
+        }
+        snprintf(rel, sizeof(rel), "/proc/%d/cgroup", (int)child);
+        fx(rel, "0::/c1\n");
+
+        CHECK_EQ(sd_pidfd_get_session(pidfd, &s), 0);
+        CHECK_STR(s, "c1");
+        free(s), s = NULL;
+        CHECK_EQ(sd_pidfd_get_session(pidfd, NULL), 0);
+        CHECK_EQ(sd_pidfd_get_owner_uid(pidfd, &u), 0);
+        CHECK_EQ(u, 1000);
+        CHECK_EQ(sd_pidfd_get_owner_uid(pidfd, NULL), 0);
+        CHECK_EQ(sd_pidfd_get_slice(pidfd, &s), 0);
+        CHECK_STR(s, "c1");
+        free(s), s = NULL;
+        CHECK_EQ(sd_pidfd_get_user_slice(pidfd, &s), 0);
+        CHECK_STR(s, "c1");
+        free(s), s = NULL;
+        CHECK_EQ(sd_pidfd_get_cgroup(pidfd, &s), 0);
+        CHECK_STR(s, "/c1");
+        free(s), s = NULL;
+        /* As the sd_pid_* calls answer for the pid. */
+        CHECK_EQ(sd_pidfd_get_unit(pidfd, &s), -ESRCH);
+        CHECK_EQ(sd_pidfd_get_user_unit(pidfd, &s), -ESRCH);
+        CHECK_EQ(sd_pidfd_get_machine_name(pidfd, &s), -ESRCH);
+        CHECK_EQ(sd_pidfd_get_unit_cgroup(pidfd, &s), -ENODATA);
+        CHECK_EQ(sd_pidfd_get_user_unit_cgroup(pidfd, &s), -ENODATA);
+        fx(rel, "0::/\n");
+        CHECK_EQ(sd_pidfd_get_session(pidfd, &s), -ENODATA);
+        fx(rel, "0::/c1\n");
+
+        /* Gone between the answer and the check: the answer is not
+         * given, though the cgroup the pid named still says c1. */
+        sl_pidfd_hook = kill_and_reap;
+        CHECK_EQ(sd_pidfd_get_session(pidfd, &s), -ESRCH);
+        sl_pidfd_hook = NULL;
+        CHECK(s == NULL);
+        /* Gone before: -ESRCH from the pidfd, whatever /proc says. */
+        CHECK_EQ(sd_pidfd_get_session(pidfd, &s), -ESRCH);
+        CHECK_EQ(sd_pidfd_get_owner_uid(pidfd, &u), -ESRCH);
+        CHECK_EQ(sd_pidfd_get_cgroup(pidfd, &s), -ESRCH);
+        CHECK_EQ(sd_pidfd_get_unit_cgroup(pidfd, &s), -ESRCH);
+        CHECK_EQ(sd_pidfd_get_slice(pidfd, NULL), -ESRCH);
+        CHECK(s == NULL);
+        close(pidfd);
+        close(gate[1]);
+        fx_rm(rel);
+}
+
 static void test_uid(void)
 {
         char *s = NULL, **l = NULL;
@@ -550,6 +741,101 @@ static void test_session(void)
         CHECK_EQ(sd_session_get_vt("c1", NULL), -EINVAL);
         CHECK_EQ(sd_session_get_state("c1", NULL), -EINVAL);
         CHECK(s == NULL);
+}
+
+/* The session and user calls newer than libelogind 252. */
+static void test_session_newer(void)
+{
+        char *s = NULL, **l = NULL;
+        uint64_t t = 0;
+        pid_t p = 0;
+
+        fx("/run/systemd/sessions/c20",
+           "UID=1000\nUSER=\nLEADER=0\nREALTIME=x\nEXTRA_DEVICE_ACCESS=\n");
+        fx("/run/systemd/sessions/c21",
+           "UID=1000\nLEADER=x\nREALTIME=18446744073709551616\n"
+           "EXTRA_DEVICE_ACCESS=\"tpm  hidraw\ttpm\"\n");
+
+        CHECK_EQ(sd_session_get_username("c1", &s), 0);
+        CHECK_STR(s, "alice");
+        free(s), s = NULL;
+        CHECK_EQ(sd_session_get_username(NULL, &s), 0); /* the caller's: c1 */
+        CHECK_STR(s, "alice");
+        free(s), s = NULL;
+        CHECK_EQ(sd_session_get_username("c1", NULL), 0);
+        CHECK_EQ(sd_session_get_username("c2", &s), -ENODATA);
+        CHECK_EQ(sd_session_get_username("c20", &s), -ENODATA);
+        CHECK_EQ(sd_session_get_username("c20", NULL), -ENODATA);
+        CHECK_EQ(sd_session_get_username("c404", &s), -ENXIO);
+        CHECK_EQ(sd_session_get_username("c-1", &s), -EINVAL);
+
+        CHECK_EQ(sd_session_get_start_time("c1", &t), 0);
+        CHECK(t == 1700000000);
+        CHECK_EQ(sd_session_get_start_time("c1", NULL), 0);
+        CHECK_EQ(sd_session_get_start_time("c2", &t), -EIO);
+        CHECK_EQ(sd_session_get_start_time("c20", &t), -EINVAL);
+        CHECK_EQ(sd_session_get_start_time("c21", &t), -ERANGE);
+        CHECK_EQ(sd_session_get_start_time("c404", &t), -ENXIO);
+        CHECK_EQ(sd_session_get_start_time("../x", &t), -EINVAL);
+        CHECK(t == 1700000000);
+
+        CHECK_EQ(sd_session_get_leader("c1", &p), 0);
+        CHECK_EQ(p, 123);
+        CHECK_EQ(sd_session_get_leader("c1", NULL), 0);
+        CHECK_EQ(sd_session_get_leader("c2", &p), -ENODATA);
+        CHECK_EQ(sd_session_get_leader("c20", &p), -ERANGE); /* LEADER=0 */
+        CHECK_EQ(sd_session_get_leader("c21", &p), -EINVAL);
+        CHECK_EQ(sd_session_get_leader("c404", &p), -ENXIO);
+        CHECK_EQ(p, 123);
+
+        /* Not set: none, not an error. Duplicates kept, as systemd. */
+        CHECK_EQ(sd_session_get_extra_device_access("c1", &l), 0);
+        CHECK(l == NULL);
+        CHECK_EQ(sd_session_get_extra_device_access("c20", &l), 0);
+        CHECK(l == NULL);
+        CHECK_EQ(sd_session_get_extra_device_access("c21", &l), 3);
+        CHECK(l && strcmp(l[0], "tpm") == 0 && strcmp(l[1], "hidraw") == 0 &&
+              strcmp(l[2], "tpm") == 0 && !l[3]);
+        sl_strv_free(l), l = NULL;
+        CHECK_EQ(sd_session_get_extra_device_access("c21", NULL), 3);
+        CHECK_EQ(sd_session_get_extra_device_access("c404", &l), -ENXIO);
+        CHECK_EQ(sd_session_get_extra_device_access("c 1", &l), -EINVAL);
+        CHECK(l == NULL);
+
+        /* Numbers as systemd reads them, prefixes and octal included. */
+        fx("/run/systemd/sessions/c22", "LEADER=0x7b\nREALTIME=010\n");
+        CHECK_EQ(sd_session_get_leader("c22", &p), 0);
+        CHECK_EQ(p, 123);
+        CHECK_EQ(sd_session_get_start_time("c22", &t), 0);
+        CHECK(t == 8);
+        fx("/run/systemd/sessions/c22", "LEADER=2147483648\nREALTIME=-0\n");
+        CHECK_EQ(sd_session_get_leader("c22", &p), -ERANGE);
+        CHECK_EQ(sd_session_get_start_time("c22", &t), 0);
+        CHECK(t == 0);
+
+        fx_rm("/run/systemd/sessions/c20");
+        fx_rm("/run/systemd/sessions/c21");
+        fx_rm("/run/systemd/sessions/c22");
+
+        /* A user's login time: REALTIME= of an active or online user. */
+        fx("/run/systemd/users/1002", "NAME=dave\nSTATE=online\nREALTIME=1700000000123456\n");
+        fx("/run/systemd/users/1003", "NAME=erin\nSTATE=lingering\nREALTIME=1\n");
+        fx("/run/systemd/users/1004", "NAME=fred\nSTATE=active\nREALTIME=-1\n");
+        t = 0;
+        CHECK_EQ(sd_uid_get_login_time(1002, &t), 0);
+        CHECK(t == 1700000000123456ULL);
+        CHECK_EQ(sd_uid_get_login_time(1002, NULL), 0);
+        CHECK_EQ(sd_uid_get_login_time(1003, &t), -ENXIO);
+        CHECK_EQ(sd_uid_get_login_time(1004, &t), -ERANGE); /* as systemd */
+        /* The record without REALTIME=, and one with an empty STATE=. */
+        CHECK_EQ(sd_uid_get_login_time(1000, &t), -EIO);
+        CHECK_EQ(sd_uid_get_login_time(1001, &t), -EIO);
+        CHECK_EQ(sd_uid_get_login_time(4000, &t), -ENXIO);
+        CHECK_EQ(sd_uid_get_login_time((uid_t)-1, &t), -EINVAL);
+        CHECK(t == 1700000000123456ULL);
+        fx_rm("/run/systemd/users/1002");
+        fx_rm("/run/systemd/users/1003");
+        fx_rm("/run/systemd/users/1004");
 }
 
 static void test_seat(void)
@@ -1169,8 +1455,11 @@ int main(void)
         login_fixture();
         test_pid();
         test_peer();
+        test_unit_cgroup();
+        test_pidfd();
         test_uid();
         test_session();
+        test_session_newer();
         test_seat();
         test_listings();
         test_monitor();

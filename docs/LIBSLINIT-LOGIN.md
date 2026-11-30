@@ -22,11 +22,21 @@ to the journal, with the same names, signatures and symbol versions
 libelogind finds each one here unchanged (`lib/libslinit-login.sym`;
 `make check-lib` checks the built library against it).
 
+And 19 sd-login calls systemd added after 252, which a program built
+against a newer sd-login prefers when the library has them: the
+`sd_pidfd_*` calls, which a reused pid cannot fool, a session's leader,
+user name and start time, and the unit cgroups. Each is in the node
+systemd gives it (`sd_pidfd_get_session@LIBSYSTEMD_253`,
+`sd_session_get_leader@LIBSYSTEMD_254`,
+`sd_session_get_extra_device_access@LIBSYSTEMD_260`,
+`sd_pid_get_unit_cgroup@LIBSYSTEMD_263`); 99 symbols in all.
+
 | Family | Calls |
 |---|---|
 | processes | `sd_pid_get_{session,owner_uid,unit,user_unit,slice,user_slice,machine_name,cgroup}`, and `sd_peer_get_*` for the process at the other end of a socket |
-| users | `sd_uid_get_{state,display,sessions,seats}`, `sd_uid_is_on_seat` |
-| sessions | `sd_session_is_{active,remote}`, `sd_session_get_{state,uid,seat,service,type,class,desktop,display,remote_user,remote_host,tty,vt}` |
+| processes, newer | `sd_pidfd_get_*`, the same questions for the process a pidfd refers to; `sd_{pid,pidfd,peer}_get_{unit,user_unit}_cgroup` |
+| users | `sd_uid_get_{state,display,sessions,seats}`, `sd_uid_is_on_seat`; newer: `sd_uid_get_login_time` |
+| sessions | `sd_session_is_{active,remote}`, `sd_session_get_{state,uid,seat,service,type,class,desktop,display,remote_user,remote_host,tty,vt}`; newer: `sd_session_get_{username,start_time,leader,extra_device_access}` |
 | seats | `sd_seat_get_{active,sessions}`, `sd_seat_can_{multi_session,tty,graphical}` |
 | listings | `sd_get_{sessions,seats,uids,machine_names}`, `sd_machine_get_{class,ifindices}` |
 | change notification | `sd_login_monitor_*` |
@@ -34,8 +44,9 @@ libelogind finds each one here unchanged (`lib/libslinit-login.sym`;
 | journal writer | `sd_journal_{print,printv,send,sendv,perror}` and their `_with_location` forms, `sd_journal_stream_fd` |
 
 **Not here:** sd-bus, sd-event, sd-device, sd-hwdb, sd-id128, reading
-the journal, the `sd_pidfd_*` calls, and anything newer than libelogind
-252. Of the 44 Void packages that linked libelogind in November 2026, 28
+the journal, and the rest of what is newer than libelogind 252
+(`sd_pidfd_get_inode_id`, `sd_pid_notify_barrier`,
+`sd_pid_notifyf_with_fds`, ...). Of the 44 Void packages that linked libelogind in November 2026, 28
 used only what is here; 16 also use sd-bus (sway, swayidle,
 xdg-desktop-portal-wlr, libei, libseat, gamemode, fprintd and others),
 and one of those, libratbag, sd-event. Those are to be rebuilt against
@@ -102,6 +113,48 @@ purpose:
 - **`sd_is_mq()` answers `-ENOSYS`.**
 - **The pointer for the answer is required:** `sd_pid_get_session(pid,
   NULL)` is `-EINVAL`, as in libelogind 252 (newer systemd accepts NULL).
+  The calls newer than 252 accept NULL, as systemd's do.
+
+## The calls newer than libelogind 252
+
+libelogind 252 has none of these, so there is no libelogind answer to
+keep; each answers as systemd's sd-login does (v263), from the same
+records, error codes included. On the host's own systemd 262 records
+(ten sessions, five uids, a dead and a foreign descriptor), the 60
+answers they share with its libsystemd were the same.
+
+- **`sd_pidfd_get_*`** read the pid from the pidfd's
+  `/proc/self/fdinfo/<fd>` (`Pid:`), answer the `sd_pid_*` question for
+  it, then read the pid again and give the answer only if the pidfd
+  still refers to that process: one that died and whose pid was reused
+  in between is `-ESRCH`, not someone else's session. As systemd:
+  `-EBADF` for a negative or closed descriptor, `-ENOTTY` for one that is
+  not a pidfd, `-ESRCH` once the process is reaped, `-EREMOTE` when it is
+  in a pid namespace this one cannot see, `-ENOSYS` without `/proc`.
+  The answers are the `sd_pid_*` ones, so `sd_pidfd_get_unit` is
+  `-ESRCH`, as `sd_pid_get_unit` is here. systemd asks the kernel
+  (`PIDFD_GET_INFO`, 6.13) first and reads fdinfo only without it; the
+  one answer that differs is a process in another pid namespace, which
+  the ioctl reports as `-ESRCH`.
+- **`sd_*_get_unit_cgroup`, `sd_*_get_user_unit_cgroup`** answer
+  `-ENODATA`, systemd's answer for a process in no unit: slinit runs no
+  systemd units. The process's cgroup is read first, so one that does
+  not exist is `-ESRCH`. This is not `sd_pid_get_unit`'s libelogind
+  `-ESRCH`, which would tell a caller the process is gone.
+- **`sd_session_get_username`** is `USER=` (`-ENODATA` if unset),
+  **`sd_session_get_leader`** `LEADER=` (`-ENODATA` if unset, `-ERANGE`
+  for `0`), **`sd_session_get_start_time`** `REALTIME=` (`-EIO` if
+  unset), all `-ENXIO` without the record.
+- **`sd_session_get_extra_device_access`** is `EXTRA_DEVICE_ACCESS=`,
+  split on whitespace, and the number of ids: 0 and no list when the
+  record does not set it, as systemd answers for its own records that
+  do not.
+- **`sd_uid_get_login_time`** is the user record's `REALTIME=`, for a
+  user `active` or `online`; `-ENXIO` without a record or in another
+  state, `-EIO` when `STATE=` or `REALTIME=` is unset.
+- Their numbers are read as systemd's `safe_atou64` reads them (leading
+  space, `0x`, `0o`, `0b`, a leading-zero octal; `-ERANGE` for a
+  negative one), not as the libelogind 252 calls here read theirs.
 
 ## Where it differs from libelogind
 
@@ -144,13 +197,31 @@ it reads. slinit-logind now quotes them as systemd does, and
 `tests/lib/test_lib.c` checks that a quoted value with newlines in it
 reads back whole and assigns nothing else.
 
+A third, for the newer calls, found from the code (slinit-logind 4.9.0,
+`writeCompatSessionFile` and `rewriteCompatAggregates`) and not yet
+fixed there:
+
+- a session's `REALTIME=` is written in **seconds** (`Unix()`), where
+  systemd writes microseconds, so `sd_session_get_start_time` answers a
+  time in January 1970. It should be `UnixMicro()`.
+- a user's record has **no `REALTIME=`**, so `sd_uid_get_login_time`
+  answers `-EIO` for every user logged in. systemd writes the time the
+  user's first session began.
+- `LEADER=0` is written for a session whose leader is not known, which
+  `sd_session_get_leader` answers `-ERANGE`; systemd leaves `LEADER=`
+  out then, which is `-ENODATA`.
+
+The library reads what systemd's would and does not guess the unit; the
+fixes belong in slinit-logind. `EXTRA_DEVICE_ACCESS=` is not written
+either, which is right while slinit-logind grants no extra devices.
+
 ## Tests
 
 | Command | What it shows |
 |---|---|
-| `make test-lib` | Every call against a fixture `/run/systemd` and `/proc`, real sockets for notify, a captured syslog; plain and under ASan and UBSan (`tests/lib/test_lib.c`) |
+| `make test-lib` | Every call against a fixture `/run/systemd` and `/proc`, real sockets for notify, a captured syslog, a real child process for the pidfd calls (alive, killed between the answer and the check, reaped); plain and under ASan and UBSan (`tests/lib/test_lib.c`) |
 | `make check-lib` | The library exports exactly the symbols and versions of `lib/libslinit-login.sym`, nothing else, has its soname, and needs only libc |
-| `tests/lib/differential.sh LIBELOGIND` | The same questions to libelogind and to this library on a fixture tree mounted over `/run/systemd`, then the journal and sd-daemon calls by what reaches `/dev/log` and `NOTIFY_SOCKET`; every line compared. Needs unprivileged user namespaces |
+| `tests/lib/differential.sh LIBELOGIND` | The libelogind 252 calls only (libelogind has none of the newer ones to compare): the same questions to libelogind and to this library on a fixture tree mounted over `/run/systemd`, then the journal and sd-daemon calls by what reaches `/dev/log` and `NOTIFY_SOCKET`; every line compared. Needs unprivileged user namespaces |
 | `tests/lib/differential -p LIB` | Every `sd_pid_*` question about every process in `/proc`, for comparing two libraries on a live system |
 
 CI runs the first two with gcc, clang and on musl, and the comparison

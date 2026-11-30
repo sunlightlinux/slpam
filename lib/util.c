@@ -12,6 +12,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/vfs.h>
 
 #include "internal.h"
 
@@ -574,6 +575,49 @@ int sl_parse_uid(const char *s, uid_t *ret)
         return 0;
 }
 
+int sl_atou64_sd(const char *s, unsigned long long *ret)
+{
+        unsigned long long v;
+        int base = 0;
+        char *end;
+
+        if (!s)
+                return -EINVAL;
+        s += strspn(s, WHITESPACE);
+        if (s[0] == '0' && (s[1] == 'b' || s[1] == 'B')) {
+                base = 2;
+                s += 2;
+        } else if (s[0] == '0' && (s[1] == 'o' || s[1] == 'O')) {
+                base = 8;
+                s += 2;
+        }
+        errno = 0;
+        v = strtoull(s, &end, base);
+        if (errno > 0)
+                return -errno;
+        if (end == s || *end)
+                return -EINVAL;
+        if (v != 0 && s[0] == '-')
+                return -ERANGE;
+        if (ret)
+                *ret = v;
+        return 0;
+}
+
+int sl_parse_pid(const char *s, pid_t *ret)
+{
+        unsigned long long v;
+        int r = sl_atou64_sd(s, &v);
+
+        if (r < 0)
+                return r;
+        if (v == 0 || v > INT_MAX)
+                return -ERANGE;
+        if (ret)
+                *ret = (pid_t)v;
+        return 0;
+}
+
 int sl_parse_boolean(const char *s)
 {
         static const char *const yes[] = { "1", "yes", "y", "true", "t", "on" };
@@ -615,4 +659,48 @@ int sl_pid_cgroup(pid_t pid, char **ret)
         }
         free(buf);
         return -ENOMEDIUM;
+}
+
+#ifndef PROC_SUPER_MAGIC
+#define PROC_SUPER_MAGIC 0x9fa0
+#endif
+
+int sl_proc_field(const char *path, const char *key, char **ret)
+{
+        char *buf = NULL, *line, *save = NULL;
+        size_t len = 0, kl = strlen(key);
+        int r;
+
+        r = read_small_file(path, &buf, &len);
+        if (r == -ENOENT) {
+                struct statfs sfs;
+
+                /* /proc not mounted: missing, or something else there. */
+                if (statfs("/proc/", &sfs) < 0 ? errno == ENOENT : sfs.f_type != PROC_SUPER_MAGIC)
+                        return -ENOSYS;
+                return -ENOENT;
+        }
+        if (r < 0)
+                return r;
+        for (line = strtok_r(buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+                const char *v;
+
+                if (strncmp(line, key, kl) != 0 || line[kl] != ':')
+                        continue;
+                v = line + kl + 1;
+                v += strspn(v, " \t");
+                r = 0;
+                if (ret) {
+                        char *c = strndup(v, strcspn(v, WHITESPACE));
+
+                        if (c)
+                                *ret = c;
+                        else
+                                r = -ENOMEM;
+                }
+                free(buf);
+                return r;
+        }
+        free(buf);
+        return -ENODATA;
 }

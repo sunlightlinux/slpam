@@ -5,6 +5,10 @@
  * records the node with the symbol (sd_pid_get_session@LIBSYSTEMD_209).
  * Generated from libelogind.so.0's dynamic symbol table; `make check-lib`
  * compares the built library with this list.
+ *
+ * From LIBSYSTEMD_253 on: sd-login calls newer than libelogind 252, each
+ * in the node systemd's libsystemd.sym gives it. As above, a node that
+ * would be empty here is left out, and each inherits the one before.
  */
 
 LIBSYSTEMD_209 {
@@ -136,3 +140,38 @@ LIBSYSTEMD_246 {
 global:
         sd_notify_barrier;
 } LIBSYSTEMD_233;
+
+LIBSYSTEMD_253 {
+global:
+        sd_pidfd_get_cgroup;
+        sd_pidfd_get_machine_name;
+        sd_pidfd_get_owner_uid;
+        sd_pidfd_get_session;
+        sd_pidfd_get_slice;
+        sd_pidfd_get_unit;
+        sd_pidfd_get_user_slice;
+        sd_pidfd_get_user_unit;
+} LIBSYSTEMD_246;
+
+LIBSYSTEMD_254 {
+global:
+        sd_session_get_leader;
+        sd_session_get_start_time;
+        sd_session_get_username;
+        sd_uid_get_login_time;
+} LIBSYSTEMD_253;
+
+LIBSYSTEMD_260 {
+global:
+        sd_session_get_extra_device_access;
+} LIBSYSTEMD_254;
+
+LIBSYSTEMD_263 {
+global:
+        sd_peer_get_unit_cgroup;
+        sd_peer_get_user_unit_cgroup;
+        sd_pid_get_unit_cgroup;
+        sd_pid_get_user_unit_cgroup;
+        sd_pidfd_get_unit_cgroup;
+        sd_pidfd_get_user_unit_cgroup;
+} LIBSYSTEMD_260;

@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Added
+
+- **`libslinit-login`: the sd-login calls newer than libelogind 252**
+  that programs built against a newer sd-login prefer when the library
+  has them (polkit, mutter, NetworkManager): `sd_pidfd_get_{session,
+  owner_uid,unit,user_unit,slice,user_slice,machine_name,cgroup}`,
+  `sd_{pid,pidfd,peer}_get_{unit,user_unit}_cgroup`,
+  `sd_session_get_{leader,start_time,username,extra_device_access}` and
+  `sd_uid_get_login_time`, 19 in all, each in the symbol node systemd
+  gives it (`LIBSYSTEMD_253`, `254`, `260`, `263`). They answer as
+  systemd's sd-login does, from the same records: a `sd_pidfd_*` call
+  reads the pidfd's pid, answers for it, and gives the answer only if
+  the pidfd still refers to that process, so a pid reused in between is
+  `-ESRCH`, not someone else's session; slinit runs no units, so the
+  unit cgroups are `-ENODATA`. On the host's systemd 262 records, the
+  answers they share with its libsystemd are the same. Found on the way,
+  for slinit-logind: it writes a session's `REALTIME=` in seconds where
+  systemd writes microseconds, no `REALTIME=` in a user's record, and
+  `LEADER=0` for an unknown leader (docs/LIBSLINIT-LOGIN.md).
+
 ### Changed
 
 - **The session class is picked as `pam_systemd` picks it** when none

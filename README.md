@@ -43,7 +43,7 @@ systemd's JSON user records.
 ```sh
 make                 # src/pam_slinit.so, tools/slpam-audit, lib/libslinit-login.so.0
 make check           # the built object: two symbols, NODELETE, three libraries
-make check-lib       # the library: libelogind's 80 symbols and versions, libc only
+make check-lib       # the library: its 99 symbols and versions (libelogind's 80, 19 newer), libc only
 sudo make install    # module, slpam-audit, the two manual pages, NOTICE
 ```
 

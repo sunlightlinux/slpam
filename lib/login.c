@@ -23,6 +23,12 @@
  *  - Paths are taken relative to PID 1's cgroup, as elogind does.
  *  - There are no units: the unit and machine calls answer -ESRCH. The
  *    "slice" of a process is its whole cgroup path.
+ *
+ * The calls newer than libelogind 252 (the sd_pidfd_* calls, the unit
+ * cgroups, a session's leader, user name and start time, a user's login
+ * time) have no libelogind answer to match; they answer as systemd's
+ * sd-login does, on the same records, and take NULL for the answer's
+ * pointer as it does.
  */
 
 #define _GNU_SOURCE
@@ -231,6 +237,40 @@ SL_PUBLIC int sd_pid_get_cgroup(pid_t pid, char **cgroup)
         return sl_pid_cgroup(pid, cgroup);
 }
 
+/*
+ * A unit's cgroup. slinit runs no systemd units, so a process is never in
+ * one: -ENODATA, systemd's answer for a process outside any unit, once
+ * the process's cgroup has been read (-ESRCH for one that does not exist,
+ * as there). Not libelogind's -ESRCH for sd_pid_get_unit(), which has no
+ * libelogind counterpart here to match and would say the process is gone.
+ */
+static int no_unit_cgroup(pid_t pid, char **ret)
+{
+        char *cg = NULL;
+        int r;
+
+        (void)ret;
+        r = pid_cgroup_shifted(pid, &cg);
+        if (r < 0)
+                return no_data(r);
+        free(cg);
+        return -ENODATA;
+}
+
+SL_PUBLIC int sd_pid_get_unit_cgroup(pid_t pid, char **cgroup)
+{
+        if (pid < 0)
+                return -EINVAL;
+        return no_unit_cgroup(pid, cgroup);
+}
+
+SL_PUBLIC int sd_pid_get_user_unit_cgroup(pid_t pid, char **cgroup)
+{
+        if (pid < 0)
+                return -EINVAL;
+        return no_unit_cgroup(pid, cgroup);
+}
+
 /* --- peers ------------------------------------------------------------ */
 
 static int peer_pid(int fd, pid_t *ret)
@@ -280,6 +320,150 @@ PEER(slice, char **, cg_slice)
 PEER(user_slice, char **, cg_slice)
 PEER(machine_name, char **, peer_no_unit)
 PEER(cgroup, char **, sd_pid_get_cgroup)
+
+/* Newer than libelogind 252: as systemd, the answer's pointer may be
+ * NULL. */
+SL_PUBLIC int sd_peer_get_unit_cgroup(int fd, char **cgroup)
+{
+        pid_t pid = 0;
+        int r;
+
+        if (fd < 0)
+                return -EBADF;
+        r = peer_pid(fd, &pid);
+        if (r < 0)
+                return r;
+        return no_unit_cgroup(pid, cgroup);
+}
+
+SL_PUBLIC int sd_peer_get_user_unit_cgroup(int fd, char **cgroup)
+{
+        pid_t pid = 0;
+        int r;
+
+        if (fd < 0)
+                return -EBADF;
+        r = peer_pid(fd, &pid);
+        if (r < 0)
+                return r;
+        return no_unit_cgroup(pid, cgroup);
+}
+
+/* --- pidfds ----------------------------------------------------------- */
+
+#ifdef SLLOGIN_TESTING
+const char *sl_fdinfo_dir = "/proc/self/fdinfo";
+void (*sl_pidfd_hook)(pid_t pid);
+#define PIDFD_HOOK(pid) do { if (sl_pidfd_hook) sl_pidfd_hook(pid); } while (0)
+#else
+#define PIDFD_HOOK(pid) do { } while (0)
+#endif
+
+/*
+ * The pid a pidfd refers to, from the "Pid:" line of its fdinfo, with
+ * the errors systemd's pidfd_get_pid() gives on that path: -EBADF for
+ * no such descriptor, -ENOTTY for one that is not a pidfd, -ESRCH once
+ * the process has been reaped ("-1"), -EREMOTE when it is in a pid
+ * namespace this one cannot see ("0"), -ENOSYS without /proc.
+ */
+static int pidfd_pid(int fd, pid_t *ret)
+{
+        char path[PATH_MAX], *v = NULL;
+        int n, r;
+
+        n = snprintf(path, sizeof(path), "%s/%d", sl_fdinfo_dir, fd);
+        if (n < 0 || (size_t)n >= sizeof(path))
+                return -ENAMETOOLONG;
+        r = sl_proc_field(path, "Pid", &v);
+        if (r == -ENOENT)
+                return -EBADF;
+        if (r == -ENODATA)
+                return -ENOTTY;
+        if (r < 0)
+                return r;
+        if (strcmp(v, "0") == 0)
+                r = -EREMOTE;
+        else if (strcmp(v, "-1") == 0)
+                r = -ESRCH;
+        else
+                r = sl_parse_pid(v, ret);
+        free(v);
+        return r;
+}
+
+/* After the answer: the pidfd still refers to the process the answer is
+ * about, so a pid that was reused meanwhile is not answered for. */
+static int pidfd_verify(int fd, pid_t pid)
+{
+        pid_t now = 0;
+        int r;
+
+        PIDFD_HOOK(pid);
+        r = pidfd_pid(fd, &now);
+        if (r < 0)
+                return r;
+        return now != pid ? -ESRCH : 0;
+}
+
+/* systemd's order: the pid, the sd_pid_* answer for it, the check, and
+ * only then the answer stored. */
+#define PIDFD_STRING(name)                                                      \
+        SL_PUBLIC int sd_pidfd_get_##name(int pidfd, char **ret)                \
+        {                                                                       \
+                char *s = NULL;                                                 \
+                pid_t pid = 0;                                                  \
+                int r;                                                          \
+                if (pidfd < 0)                                                  \
+                        return -EBADF;                                          \
+                r = pidfd_pid(pidfd, &pid);                                     \
+                if (r < 0)                                                      \
+                        return r;                                               \
+                r = sd_pid_get_##name(pid, &s);                                 \
+                if (r < 0)                                                      \
+                        return r;                                               \
+                r = pidfd_verify(pidfd, pid);                                   \
+                if (r < 0) {                                                    \
+                        free(s);                                                \
+                        return r;                                               \
+                }                                                               \
+                if (ret)                                                        \
+                        *ret = s;                                               \
+                else                                                            \
+                        free(s);                                                \
+                return 0;                                                       \
+        }
+
+PIDFD_STRING(session)
+PIDFD_STRING(unit)
+PIDFD_STRING(user_unit)
+PIDFD_STRING(slice)
+PIDFD_STRING(user_slice)
+PIDFD_STRING(machine_name)
+PIDFD_STRING(cgroup)
+PIDFD_STRING(unit_cgroup)
+PIDFD_STRING(user_unit_cgroup)
+
+SL_PUBLIC int sd_pidfd_get_owner_uid(int pidfd, uid_t *ret)
+{
+        uid_t uid = 0;
+        pid_t pid = 0;
+        int r;
+
+        if (pidfd < 0)
+                return -EBADF;
+        r = pidfd_pid(pidfd, &pid);
+        if (r < 0)
+                return r;
+        r = sd_pid_get_owner_uid(pid, &uid);
+        if (r < 0)
+                return r;
+        r = pidfd_verify(pidfd, pid);
+        if (r < 0)
+                return r;
+        if (ret)
+                *ret = uid;
+        return 0;
+}
 
 /* --- users ------------------------------------------------------------ */
 
@@ -337,6 +521,40 @@ SL_PUBLIC int sd_uid_get_display(uid_t uid, char **session)
                 return -ENODATA;
         }
         *session = s;
+        return 0;
+}
+
+/*
+ * When the user logged in: REALTIME= of the user's record, if the user
+ * is "active" or "online". As systemd: -ENXIO without a record or in
+ * another state, -EIO when either field is unset or empty.
+ */
+SL_PUBLIC int sd_uid_get_login_time(uid_t uid, uint64_t *usec)
+{
+        char path[PATH_MAX], *s = NULL, *rt = NULL;
+        unsigned long long v = 0;
+        int r;
+
+        r = user_file(uid, path, sizeof(path));
+        if (r < 0)
+                return r;
+        r = sl_env_get(path, "STATE", &s, "REALTIME", &rt, NULL);
+        if (r == -ENOENT)
+                return -ENXIO;
+        if (r < 0)
+                return r;
+        if (!s || !*s || !rt || !*rt)
+                r = -EIO;
+        else if (strcmp(s, "active") != 0 && strcmp(s, "online") != 0)
+                r = -ENXIO;
+        else
+                r = sl_atou64_sd(rt, &v);
+        free(s);
+        free(rt);
+        if (r < 0)
+                return r;
+        if (usec)
+                *usec = v;
         return 0;
 }
 
@@ -509,6 +727,97 @@ SL_PUBLIC int sd_session_get_vt(const char *session, unsigned *vtnr)
         r = sl_safe_atou(s, vtnr);
         free(s);
         return r;
+}
+
+/* session_field for the calls newer than libelogind 252, whose answer's
+ * pointer may be NULL: the record is read and checked all the same. */
+static int session_field_opt(const char *session, const char *key, int empty_error, char **ret)
+{
+        char *s = NULL;
+        int r = session_field(session, key, empty_error, &s);
+
+        if (r < 0)
+                return r;
+        if (ret)
+                *ret = s;
+        else
+                free(s);
+        return 0;
+}
+
+SL_PUBLIC int sd_session_get_username(const char *session, char **username)
+{
+        return session_field_opt(session, "USER", -ENODATA, username);
+}
+
+/* REALTIME=, which systemd writes in microseconds since the epoch. */
+SL_PUBLIC int sd_session_get_start_time(const char *session, uint64_t *usec)
+{
+        unsigned long long v = 0;
+        char *s = NULL;
+        int r;
+
+        r = session_field(session, "REALTIME", -EIO, &s);
+        if (r < 0)
+                return r;
+        r = sl_atou64_sd(s, &v);
+        free(s);
+        if (r < 0)
+                return r;
+        if (usec)
+                *usec = v;
+        return 0;
+}
+
+SL_PUBLIC int sd_session_get_leader(const char *session, pid_t *leader)
+{
+        char *s = NULL;
+        int r;
+
+        r = session_field(session, "LEADER", -ENODATA, &s);
+        if (r < 0)
+                return r;
+        r = sl_parse_pid(s, leader);
+        free(s);
+        return r;
+}
+
+/*
+ * The ids of the extra devices the session may use: EXTRA_DEVICE_ACCESS=,
+ * split on whitespace, and how many. As systemd: none (0, *ids NULL)
+ * when the record does not set it, -ENXIO without the record.
+ */
+SL_PUBLIC int sd_session_get_extra_device_access(const char *session, char ***ids)
+{
+        char path[PATH_MAX], *s = NULL, **l = NULL;
+        size_t n = 0;
+        int r;
+
+        r = session_file(session, path, sizeof(path));
+        if (r < 0)
+                return r;
+        r = sl_env_get(path, "EXTRA_DEVICE_ACCESS", &s, NULL);
+        if (r == -ENOENT)
+                return -ENXIO;
+        if (r < 0)
+                return r;
+        if (s && *s) {
+                r = sl_strv_split(s, &l, &n);
+                if (r < 0) {
+                        free(s);
+                        return r;
+                }
+        }
+        free(s);
+        if (n > INT_MAX) {
+                sl_strv_free(l);
+                return -EOVERFLOW;
+        }
+        if (ids)
+                *ids = l;
+        else
+                sl_strv_free(l);
+        return (int)n;
 }
 
 /* --- seats ------------------------------------------------------------ */

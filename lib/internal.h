@@ -27,8 +27,14 @@
 extern const char *sl_root;
 /* Where journal.c's syslog(3) calls go instead, when set. */
 extern void (*sl_syslog_hook)(int priority, const char *message);
+/* Where a pidfd's fdinfo is read: /proc/self/fdinfo, or a fixture. */
+extern const char *sl_fdinfo_dir;
+/* Called by the sd_pidfd_* calls between answering for the pid and
+ * checking that the pidfd still refers to it, when set. */
+extern void (*sl_pidfd_hook)(pid_t pid);
 #else
 #define sl_root ""
+#define sl_fdinfo_dir "/proc/self/fdinfo"
 #endif
 
 /* "<sl_root><fmt...>" into buf; -ENAMETOOLONG when it does not fit. */
@@ -60,6 +66,16 @@ bool sl_hostname_valid(const char *name);
 bool sl_uid_valid(uid_t uid);
 
 int sl_parse_uid(const char *s, uid_t *ret);
+/*
+ * A number as systemd's safe_atou64() reads one, for the calls newer
+ * than libelogind 252, which match systemd rather than libelogind:
+ * leading whitespace, a sign, "0x", "0b", "0o" and a leading-zero octal
+ * are accepted; -EINVAL, -ERANGE (also for a negative number).
+ */
+int sl_atou64_sd(const char *s, unsigned long long *ret);
+/* A pid, as systemd's parse_pid (by sl_atou64_sd): -EINVAL, or -ERANGE
+ * for 0 and beyond a pid_t. */
+int sl_parse_pid(const char *s, pid_t *ret);
 int sl_parse_boolean(const char *s);
 int sl_safe_atou(const char *s, unsigned *ret);
 int sl_safe_atou64(const char *s, unsigned long long *ret);
@@ -68,6 +84,12 @@ int sl_safe_atou64(const char *s, unsigned long long *ret);
  * malloc'd: "/" for the root. -ESRCH, -ENOMEDIUM without a unified
  * entry, -errno. */
 int sl_pid_cgroup(pid_t pid, char **ret);
+
+/* The first word after "key:" on a line of a /proc file such as
+ * /proc/self/fdinfo/<fd>, malloc'd. -ENODATA without the line; -ENOENT
+ * without the file, or -ENOSYS when /proc is not procfs; -errno. The
+ * path is taken as given, not under sl_root. */
+int sl_proc_field(const char *path, const char *key, char **ret);
 
 /* Sets *ret to a malloc'd copy of s; -ENOMEM. */
 int sl_strdup_to(char **ret, const char *s);
