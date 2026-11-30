@@ -111,6 +111,15 @@ questions, then compares the journal and sd-daemon calls by what reaches
 does the same for every process in `/proc`, for a live system.
 [docs/LIBSLINIT-LOGIN.md](LIBSLINIT-LOGIN.md) has what it found.
 
+`tests/integration/pam-elogind.sh LOGIND` does the other half of a
+half-migrated system: elogind 252's own `pam_elogind.so` (Alpine's)
+against slinit-logind, through a console, a greeter, the user on the
+greeter's VT, ssh, an X display and an incomplete session; each must get
+a session. It removes the package's D-Bus activation file first and
+checks that slinit-logind, not an activated elogind, owns
+`org.freedesktop.login1`: without that, every login passed whatever the
+daemon under test did.
+
 ## What none of it shows
 
 A display manager itself, a console login on a real VT, and the X

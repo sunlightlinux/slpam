@@ -216,6 +216,11 @@ jobs:
       - name: Logins through login and sshd
         run: tests/integration/container.sh _logind/slinit-logind
 
+      # pam_elogind.so, as a half-migrated system still loads it, against
+      # the same daemon: every login it makes gets a session.
+      - name: pam_elogind against slinit-logind
+        run: tests/integration/pam-elogind.sh _logind/slinit-logind
+
   # The same cases against elogind, the daemon the module replaces and the
   # one a half-migrated system still runs. It differs where it matters: it
   # hands out a session FIFO and ends the session when that closes, and it
