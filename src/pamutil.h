@@ -62,7 +62,7 @@ static inline bool slpam_empty(const char *s)
  * because the module runs inside su and sudo.
  *
  * With debug, says which of the three the value came from, as
- * pam_systemd does since v263: "why is this session a greeter" is the
+ * pam_systemd does since v263-rc1: "why is this session a greeter" is the
  * question it answers.
  */
 const char *slpam_env(pam_handle_t *handle, bool debug, const char *key, const char *fallback);

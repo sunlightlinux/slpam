@@ -37,7 +37,7 @@
 
 - **`debug` says where each `XDG_*` value came from** (the PAM
   environment, the process's, or a module argument), as `pam_systemd`
-  does since v263: the first question when a session comes out a greeter
+  does since v263-rc1: the first question when a session comes out a greeter
   or on the wrong seat.
 - **`slpam-audit` reports a `class=`, `type=` or `desktop=` the daemon
   would refuse**: a class or type outside systemd's tables, or a desktop
