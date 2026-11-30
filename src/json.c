@@ -234,8 +234,8 @@ static int parse_string(struct parser *p, const char **ret, size_t *retlen)
                 case 'r':  *w++ = '\r'; break;
                 case 't':  *w++ = '\t'; break;
                 case 'u': {
-                        unsigned long cp;
-                        size_t used;
+                        unsigned long cp = 0;
+                        size_t used = 0;
                         int r = unicode_escape(p, p->pos, &cp, &used);
 
                         if (r < 0)
