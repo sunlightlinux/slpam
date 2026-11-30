@@ -9,8 +9,9 @@ The commands are in [README.md](../README.md#testing).
 PAM handle and open no bus — `context.c`, `options.c`, `caps.c`,
 `resources.c`, `osc.c`, `area.c` — directly: the session-description
 table, argument parsing, capability names, resource-limit spellings,
-the OSC 3008 sequences and the area directories. `make test-san` runs
-the same under ASan and UBSan.
+the OSC 3008 sequences and the area directories. `tests/test_json.c`
+does the same for `json.c`, with a case for every refusal its header
+lists. `make test-san` runs both under ASan and UBSan.
 
 `make test-audit` (`tests/audit/run.sh`) runs `slpam-audit` over the
 fixture trees in `tests/audit/` and compares its output and exit code

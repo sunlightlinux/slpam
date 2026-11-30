@@ -159,8 +159,22 @@ TEST_SRCS = tests/test_context.c src/context.c src/osc.c src/area.c src/options.
 $(TEST): $(TEST_SRCS) $(HDRS) tools/migrate.h tools/pamconf.h
 	$(CC) -O0 -g -Wall -Wextra -Isrc $(TEST_SRCS) -o $@
 
-test: $(TEST)
+# The JSON reader for user records, on its own: it shares nothing with the
+# files above. Not in the module's SRCS until something there reads a record.
+TEST_JSON      = tests/test_json
+TEST_JSON_SAN  = tests/test_json_san
+TEST_JSON_SRCS = tests/test_json.c src/json.c
+
+$(TEST_JSON): $(TEST_JSON_SRCS) src/json.h
+	$(CC) -O0 -g -Wall -Wextra -Isrc $(TEST_JSON_SRCS) -o $@
+
+$(TEST_JSON_SAN): $(TEST_JSON_SRCS) src/json.h
+	$(CC) -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all \
+		-fno-omit-frame-pointer -Isrc $(TEST_JSON_SRCS) -o $@
+
+test: $(TEST) $(TEST_JSON)
 	./$(TEST)
+	./$(TEST_JSON)
 
 # The same tests with the sanitizers watching: the area code makes and
 # renames directories as root in a directory the user owns, and the OSC
@@ -172,8 +186,9 @@ $(TEST_SAN): $(TEST_SRCS) $(HDRS) tools/migrate.h tools/pamconf.h
 	$(CC) -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all \
 		-fno-omit-frame-pointer -Isrc $(TEST_SRCS) -o $@
 
-test-san: $(TEST_SAN) $(AUDIT_SAN)
+test-san: $(TEST_SAN) $(TEST_JSON_SAN) $(AUDIT_SAN)
 	./$(TEST_SAN)
+	./$(TEST_JSON_SAN)
 	tests/audit/run.sh $(AUDIT_SAN)
 	tests/audit/migrate-apply.sh $(AUDIT_SAN)
 
@@ -185,13 +200,13 @@ $(AUDIT_SAN): $(AUDIT_SRCS) src/options.h src/caps.h src/context.h tools/migrate
 
 # libFuzzer over every parser that takes a string from outside (options,
 # capability lists, resource limits, the session description, OSC
-# escaping), with ASan and UBSan, for FUZZ_SECONDS. Needs clang.
+# escaping, JSON), with ASan and UBSan, for FUZZ_SECONDS. Needs clang.
 FUZZ = tests/fuzz/fuzz_parsers
 FUZZ_SECONDS ?= 60
 FUZZ_SRCS = tests/fuzz/fuzz_parsers.c src/options.c src/caps.c src/resources.c \
-            src/context.c src/osc.c src/area.c tools/migrate.c tools/pamconf.c tools/sshconf.c
+            src/context.c src/osc.c src/area.c src/json.c tools/migrate.c tools/pamconf.c tools/sshconf.c
 
-$(FUZZ): $(FUZZ_SRCS) $(HDRS) tools/migrate.h tools/pamconf.h tools/sshconf.h
+$(FUZZ): $(FUZZ_SRCS) $(HDRS) src/json.h tools/migrate.h tools/pamconf.h tools/sshconf.h
 	clang -O1 -g -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all -Isrc \
 		$(FUZZ_SRCS) -o $@
 
@@ -269,7 +284,7 @@ lint-man:
 	mandoc -Tlint -W warning $(MAN8)
 
 clean:
-	rm -f $(MODULE) $(AUDIT) $(AUDIT_SAN) $(TEST) $(TEST_SAN) $(FUZZ)
+	rm -f $(MODULE) $(AUDIT) $(AUDIT_SAN) $(TEST) $(TEST_SAN) $(TEST_JSON) $(TEST_JSON_SAN) $(FUZZ)
 	rm -f $(LIB) $(TEST_LIB) $(TEST_LIB_SAN)
 	rm -rf tests/fuzz/corpus
 	rm -rf tests/e2e/_build

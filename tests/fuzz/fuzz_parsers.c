@@ -4,8 +4,8 @@
  * libFuzzer harness for every parser in the module that takes a string
  * from outside: a pam.d line's arguments, a capability list, the resource
  * limits another module hands over, the PAM items and XDG_* variables a
- * session is described from, /proc/<pid>/stat, and the OSC escaping of
- * strings the user chose.
+ * session is described from, /proc/<pid>/stat, the OSC escaping of
+ * strings the user chose, and JSON user records.
  *
  * The first byte picks the parser; the rest is its input. Besides "does
  * not crash under ASan and UBSan", each target checks the promises its
@@ -16,6 +16,7 @@
  *   make fuzz FUZZ_SECONDS=60
  */
 
+#include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -25,6 +26,7 @@
 #include "area.h"
 #include "caps.h"
 #include "context.h"
+#include "json.h"
 #include "options.h"
 #include "osc.h"
 #include "resources.h"
@@ -270,6 +272,159 @@ static void fuzz_migrate(const char *data, size_t len)
         free(copy);
 }
 
+/*
+ * Valid UTF-8 without NUL, decoded the long way round rather than by
+ * json.c's range table, so that the two would have to be wrong alike.
+ */
+static bool utf8_ok(const char *s)
+{
+        const unsigned char *p = (const unsigned char *) s;
+
+        while (*p != '\0') {
+                uint32_t cp, min;
+                int more;
+
+                if (*p < 0x80) {
+                        p++;
+                        continue;
+                } else if ((*p & 0xe0) == 0xc0) {
+                        cp = *p & 0x1f, more = 1, min = 0x80;
+                } else if ((*p & 0xf0) == 0xe0) {
+                        cp = *p & 0x0f, more = 2, min = 0x800;
+                } else if ((*p & 0xf8) == 0xf0) {
+                        cp = *p & 0x07, more = 3, min = 0x10000;
+                } else
+                        return false;
+                p++;
+                for (int i = 0; i < more; i++, p++) {
+                        if ((*p & 0xc0) != 0x80)
+                                return false;
+                        cp = cp << 6 | (*p & 0x3f);
+                }
+                if (cp < min || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff))
+                        return false;
+        }
+        return true;
+}
+
+/*
+ * Every node of a parsed tree, through every getter: the walk ends (it
+ * cannot nest deeper than the limit or hold more values than there were
+ * bytes), strings and keys are valid UTF-8 with no NUL, and since keys are
+ * unique, looking a key up finds its own member.
+ */
+static void json_walk(const struct slpam_json *v, unsigned depth, size_t *nodes, size_t size)
+{
+        enum slpam_json_type t = slpam_json_type(v);
+        size_t n = slpam_json_length(v);
+        uint64_t u;
+        int64_t i64;
+        bool b;
+        int ru = slpam_json_uint64(v, &u), ri = slpam_json_int64(v, &i64);
+
+        CHECK(v != NULL && t <= SLPAM_JSON_OBJECT);
+        CHECK(depth <= SLPAM_JSON_MAX_DEPTH);
+        CHECK(++*nodes <= size);
+        CHECK((slpam_json_string(v) != NULL) == (t == SLPAM_JSON_STRING));
+        CHECK(slpam_json_string(v) == NULL || utf8_ok(slpam_json_string(v)));
+        CHECK((slpam_json_bool(v, &b) == 0) == (t == SLPAM_JSON_BOOL));
+        CHECK(ru == 0 || ru == -EINVAL || ru == -ERANGE);
+        CHECK(ri == 0 || ri == -EINVAL || ri == -ERANGE);
+        CHECK(t == SLPAM_JSON_NUMBER || (ru == -EINVAL && ri == -EINVAL));
+        /* Both fit: the same value. A uint64 too big for int64 is the only way they differ. */
+        if (ru == 0 && ri == 0)
+                CHECK(i64 >= 0 && (uint64_t) i64 == u);
+        if (ru == 0 && ri != 0)
+                CHECK(ri == -ERANGE && u > INT64_MAX);
+        CHECK(n == 0 || t == SLPAM_JSON_ARRAY || t == SLPAM_JSON_OBJECT);
+        CHECK(slpam_json_at(v, n) == NULL && slpam_json_key_at(v, n) == NULL);
+        CHECK(t == SLPAM_JSON_OBJECT || slpam_json_get(v, "") == NULL);
+        for (size_t i = 0; i < n; i++) {
+                const struct slpam_json *c = slpam_json_at(v, i);
+                const char *k = slpam_json_key_at(v, i);
+
+                CHECK(c != NULL);
+                CHECK((k != NULL) == (t == SLPAM_JSON_OBJECT));
+                if (k != NULL) {
+                        CHECK(utf8_ok(k));
+                        /* A linear lookup each: enough of them to see a duplicate, not n squared. */
+                        if (i < 64 || i == n - 1)
+                                CHECK(slpam_json_get(v, k) == c);
+                }
+                json_walk(c, depth + 1, nodes, size);
+        }
+}
+
+/* Two trees from the same input are the same tree. */
+static void json_same(const struct slpam_json *a, const struct slpam_json *b)
+{
+        enum slpam_json_type t = slpam_json_type(a);
+        uint64_t ua = 1, ub = 2;
+        int64_t ia = 1, ib = 2;
+        bool ba = false, bb = true;
+
+        CHECK(a != b && t == slpam_json_type(b));
+        CHECK(slpam_json_length(a) == slpam_json_length(b));
+        if (t == SLPAM_JSON_STRING)
+                CHECK(strcmp(slpam_json_string(a), slpam_json_string(b)) == 0);
+        if (t == SLPAM_JSON_BOOL)
+                CHECK(slpam_json_bool(a, &ba) == 0 && slpam_json_bool(b, &bb) == 0 && ba == bb);
+        if (t == SLPAM_JSON_NUMBER) {
+                int r = slpam_json_uint64(a, &ua);
+
+                CHECK(r == slpam_json_uint64(b, &ub) && (r != 0 || ua == ub));
+                r = slpam_json_int64(a, &ia);
+                CHECK(r == slpam_json_int64(b, &ib) && (r != 0 || ia == ib));
+        }
+        for (size_t i = 0; i < slpam_json_length(a); i++) {
+                const char *ka = slpam_json_key_at(a, i), *kb = slpam_json_key_at(b, i);
+
+                CHECK((ka == NULL) == (kb == NULL) && (ka == NULL || strcmp(ka, kb) == 0));
+                json_same(slpam_json_at(a, i), slpam_json_at(b, i));
+        }
+}
+
+/*
+ * The JSON reader on raw bytes: a failed parse leaves *out alone and says
+ * where, a successful one gives a tree json_walk can take apart, and the
+ * same input parses the same way twice. The error buffer's size comes
+ * from the input, so that a short one is truncated rather than overrun.
+ */
+static void fuzz_json(const char *data, size_t len)
+{
+        struct slpam_json *sentinel = (struct slpam_json *) &sentinel, *a = sentinel, *b = sentinel;
+        char erra[128], errb[128];
+        size_t errlen = len > 0 ? (unsigned char) data[len - 1] % (sizeof(erra) + 1) : sizeof(erra);
+        int ra, rb;
+
+        memset(erra, 'x', sizeof(erra));
+        memset(errb, 'x', sizeof(errb));
+        ra = slpam_json_parse(data, len, &a, erra, errlen);
+        rb = slpam_json_parse(data, len, &b, errb, errlen);
+        CHECK(ra == 0 || ra == -EINVAL || ra == -E2BIG || ra == -ENOMEM);
+        CHECK(ra == rb || ra == -ENOMEM || rb == -ENOMEM);
+        if (ra != 0) {
+                CHECK(a == sentinel);
+                CHECK(errlen == 0 ? erra[0] == 'x' : memchr(erra, '\0', errlen) != NULL);
+                CHECK(errlen <= sizeof(erra) - 1 ? erra[errlen] == 'x' : 1);
+        } else {
+                size_t nodes = 0;
+
+                CHECK(a != sentinel && a != NULL);
+                json_walk(a, 0, &nodes, len);
+        }
+        if (ra == 0 && rb == 0) {
+                json_same(a, b);
+        } else if (ra == rb && errlen > 0)
+                CHECK(strcmp(erra, errb) == 0);
+        if (ra == 0)
+                slpam_json_free(a);
+        if (rb == 0)
+                slpam_json_free(b);
+        else
+                CHECK(b == sentinel);
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
         char *s;
@@ -298,9 +453,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                 fuzz_osc(s, size - 1);
                 break;
         case 5:
-                /* Raw bytes, NULs and all: a pam.d file is not a C string. */
+                /* Raw bytes, NULs and all: neither a pam.d file nor a JSON record is a C string. */
                 fuzz_pamconf((const char *) data + 1, size - 1);
                 fuzz_migrate((const char *) data + 1, size - 1);
+                fuzz_json((const char *) data + 1, size - 1);
                 break;
         default:
                 fuzz_sshconf(s, size - 1);

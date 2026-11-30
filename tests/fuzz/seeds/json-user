@@ -1,0 +1,1 @@
+{"userName":"jane","uid":60100,"gid":60100,"realName":"J\u00f6rg \"J\"","memberOf":["wheel","video"],"disposition":"regular","locked":false,"privileged":{"hashedPassword":["$6$x$y"]},"perMachine":[{"matchMachineId":["0123456789abcdef0123456789abcdef"],"memorySize":-1.5e3}],"x":null}

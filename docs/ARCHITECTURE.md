@@ -21,6 +21,7 @@ the larger decisions (C, libdbus-1, the session lifetime) are in
 | `src/marker.c` | The terminal side of the OSC 3008 session markers. | PAM |
 | `src/osc.c` | The OSC 3008 sequences, as strings. | libc only |
 | `src/pamutil.c` | Reading items and variables, exporting variables, keeping data in the handle. | PAM, libdbus-1 (UTF-8 check) |
+| `src/json.c` | A strict JSON reader for systemd's JSON user records (`/etc/userdb`); its header says what it refuses and why. Not linked into the module until something there reads a record; `make test` and `make fuzz` build it. | libc only |
 
 Beside the module, `tools/slpam-audit.c` is a separate program that
 checks `/etc/pam.d` and `sshd_config` for what would make the module

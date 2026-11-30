@@ -146,7 +146,7 @@ package](https://github.com/sunlightlinux/sldocs/blob/e87265b7c88cda95b234eb1d42
 ## Testing
 
 ```sh
-make test            # session rules, options, capabilities, limits, OSC, areas: no PAM, no bus
+make test            # session rules, options, capabilities, limits, OSC, areas, JSON: no PAM, no bus
 make test-san        # the same under ASan and UBSan
 make test-audit      # slpam-audit against the fixture trees in tests/audit
 make e2e             # the module in a real PAM application, against a mock daemon
