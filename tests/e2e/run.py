@@ -956,7 +956,7 @@ class SlinitLogind(RealDaemon, Case):
             time.sleep(0.1)
         self.assertFalse(os.path.exists(scope), "%s outlived the session" % scope)
 
-    def paused_login(self, data, tty, options="", pamenv=(), name="held"):
+    def paused_login(self, data, tty, options="", pamenv=(), name="held", args=()):
         """A login held open (pamapp --pause) with `data` left for the
         module by setdata.so: (process, Login). Send a newline to the
         process's stdin to end it. `name` keeps two held logins apart."""
@@ -976,6 +976,7 @@ class SlinitLogind(RealDaemon, Case):
         cmd = [os.path.join(BUILD, "pamapp"), USER, pamd, report, "--tty", tty, "--pause", "1"]
         for kv in pamenv:
             cmd += ["--env", kv]
+        cmd += list(args)
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                 env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")})
         self.addCleanup(proc.wait, 30)
@@ -986,6 +987,38 @@ class SlinitLogind(RealDaemon, Case):
             self.assertIsNone(proc.poll(), "pamapp exited before its session was open")
             time.sleep(0.05)
         return proc, Login(0, text(), [], b"", 0)
+
+    # slinit-logind after 4.7.0 quotes the strings it writes into
+    # /run/systemd/sessions/<id>, as systemd does, and writes the remote
+    # host and user; libslinit-login must read them back as they were.
+    @unittest.skipUnless(os.environ.get("SLPAM_E2E_LIMITS") == "1",
+                         "SLPAM_E2E_LIMITS=1 with a slinit-logind newer than 4.7.0")
+    def test_libslinit_login_reads_back_what_the_daemon_wrote(self):
+        lib = os.path.join(ROOT, "lib", "libslinit-login.so.0")
+        if not os.path.exists(lib):
+            self.skipTest("lib/libslinit-login.so.0 is not built")
+        tool = os.path.join(BUILD, "differential")
+        # As tests/lib/differential.sh builds it.
+        subprocess.run([os.environ.get("CC", "cc"), "-O1", "-include", "stdbool.h", "-o", tool,
+                        os.path.join(ROOT, "tests", "lib", "differential.c"), "-ldl"], check=True)
+        proc, held = self.paused_login([], "ssh", name="quoted",
+                                       pamenv=["XDG_SESSION_DESKTOP=KDE Plasma $HOME:*"],
+                                       args=["--rhost", "host.example", "--ruser", "ana"])
+        sid = held.env["XDG_SESSION_ID"]
+        try:
+            with open("/run/systemd/sessions/" + sid) as f:
+                record = f.read()
+            # Quoted, with $ escaped, as env_file_fputs_assignment() writes
+            # it. (A quote in a desktop is refused outright, as by systemd.)
+            self.assertIn('DESKTOP="KDE Plasma \\$HOME:*"\n', record)
+            out = subprocess.run([tool, lib], capture_output=True, text=True, check=True).stdout
+            q = sid
+            self.assertIn('sd_session_get_desktop(%s) = 0 "KDE Plasma $HOME:*"' % q, out)
+            self.assertIn('sd_session_get_remote_host(%s) = 0 "host.example"' % q, out)
+            self.assertIn('sd_session_get_remote_user(%s) = 0 "ana"' % q, out)
+            self.assertIn("sd_session_is_remote(%s) = 1" % q, out)
+        finally:
+            self.resume(proc)
 
     def test_a_display_manager_hands_its_vt_to_the_user(self):
         # What a display manager does on seat0: its greeter holds the VT,
