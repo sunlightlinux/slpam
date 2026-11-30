@@ -36,9 +36,11 @@ e2e pin moved to that release so CI checks the cgroup files.
 mock `org.freedesktop.login1`; docs/TESTING.md says what is in it.
 The real slinit-logind is covered too (`RealDaemon`, in a privileged
 container, against a pinned release), and so are logins through login(1)
-and sshd (`make integration`). Still not covered anywhere: a display
-manager, a console login on a real VT, and the X display path against a
-server that is in fact on a VT.
+and sshd (`make integration`), and so is the VT hand-off a display
+manager asks of slinit-logind (greeter, then the user's session on the
+same VT; docs/TESTING.md). Still not covered anywhere: a display manager
+itself (its stacks, its VT switch), a console login on a real VT, and the
+X display path against a server that is in fact on a VT.
 
 The module is in pam-base 0.4's `system-login`. `slpam-audit` on a demo
 VM (November 2026) found no error or warning; what it noted there was

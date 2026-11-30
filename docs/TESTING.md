@@ -110,9 +110,15 @@ does the same for every process in `/proc`, for a live system.
 
 ## What none of it shows
 
-A display manager, a console login on a real VT, and the X display path
-against a server that is in fact on a VT: those take Sunlight on
-hardware or a VM.
+A display manager itself, a console login on a real VT, and the X
+display path against a server that is in fact on a VT: those take
+Sunlight on hardware or a VM. What a display manager asks of
+slinit-logind is covered against the real daemon
+(`test_a_display_manager_hands_its_vt_to_the_user`): a greeter holding
+seat0's VT, the user's session opening on that VT beside it, a second
+non-greeter session there refused with `SessionBusy`, and a greeter
+allowed back. The display manager's own PAM stacks and its VT switching
+are not.
 
 ## In CI
 

@@ -956,31 +956,63 @@ class SlinitLogind(RealDaemon, Case):
             time.sleep(0.1)
         self.assertFalse(os.path.exists(scope), "%s outlived the session" % scope)
 
-    def paused_login(self, data, tty):
+    def paused_login(self, data, tty, options="", pamenv=(), name="held"):
         """A login held open (pamapp --pause) with `data` left for the
-        module by setdata.so: (process, session id). Send a newline to the
-        process's stdin to end it."""
-        with open(os.path.join(self.dir, "pam.d", "svc"), "w") as f:
-            f.write("session required %s %s\n" % (os.path.join(BUILD, "setdata.so"), " ".join(data)))
-            f.write("session required %s\n" % BUS.module)
-        report = os.path.join(self.dir, "report")
+        module by setdata.so: (process, Login). Send a newline to the
+        process's stdin to end it. `name` keeps two held logins apart."""
+        pamd = os.path.join(self.dir, "pam.d-" + name)
+        os.makedirs(pamd, exist_ok=True)
+        with open(os.path.join(pamd, "svc"), "w") as f:
+            if data:
+                f.write("session required %s %s\n" % (os.path.join(BUILD, "setdata.so"), " ".join(data)))
+            f.write("session required %s %s\n" % (BUS.module, options))
+        report = os.path.join(self.dir, "report-" + name)
         open(report, "w").close()
 
         def text():
             with open(report) as f:
                 return f.read()
 
-        proc = subprocess.Popen([os.path.join(BUILD, "pamapp"), USER, os.path.join(self.dir, "pam.d"),
-                                 report, "--tty", tty, "--pause", "1"],
-                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+        cmd = [os.path.join(BUILD, "pamapp"), USER, pamd, report, "--tty", tty, "--pause", "1"]
+        for kv in pamenv:
+            cmd += ["--env", kv]
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                 env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")})
         self.addCleanup(proc.wait, 30)
         self.addCleanup(self.resume, proc)
         deadline = time.monotonic() + 30
         while "paused" not in text():
             self.assertLess(time.monotonic(), deadline, "pamapp never opened its session")
+            self.assertIsNone(proc.poll(), "pamapp exited before its session was open")
             time.sleep(0.05)
-        return proc, Login(0, text(), [], b"", 0).env["XDG_SESSION_ID"]
+        return proc, Login(0, text(), [], b"", 0)
+
+    def test_a_display_manager_hands_its_vt_to_the_user(self):
+        # What a display manager does on seat0: its greeter holds the VT,
+        # and the user's session opens on the same VT while the greeter
+        # is still there. A second non-greeter session on that VT is
+        # refused (SessionBusy: the module goes on without a session);
+        # a greeter may come back beside the user's session.
+        greeter, g = self.paused_login([], "tty1", options="class=greeter", name="greeter")
+        self.assertEqual((g.env["XDG_SESSION_CLASS"], g.env["XDG_SEAT"], g.env["XDG_VTNR"]),
+                         ("greeter", "seat0", "1"))
+        user, u = self.paused_login([], "tty1", name="user")
+        self.assertIn("XDG_SESSION_ID", u.env, "the user's session was refused the greeter's VT")
+        self.assertNotEqual(u.env["XDG_SESSION_ID"], g.env["XDG_SESSION_ID"])
+        self.assertEqual((u.env["XDG_SESSION_CLASS"], u.env["XDG_VTNR"]), ("user", "1"))
+
+        second = self.login(mode="real", tty="tty1")
+        self.assertEqual(second.opened, PAM_SUCCESS)
+        self.assertNotIn("XDG_SESSION_ID", second.env, "a second user session took an occupied VT")
+
+        again = self.login(mode="real", tty="tty1", options="class=greeter")
+        self.assertEqual(again.opened, PAM_SUCCESS)
+        self.assertIn("XDG_SESSION_ID", again.env, "a greeter was refused beside the user's session")
+
+        for proc in (user, greeter):
+            self.resume(proc)
+        for env in (u.env, g.env):
+            self.assertTrue(self.wait_gone(env["XDG_SESSION_ID"]))
 
     @staticmethod
     def resume(proc):
@@ -1005,8 +1037,9 @@ class SlinitLogind(RealDaemon, Case):
     @unittest.skipUnless(os.environ.get("SLPAM_E2E_LIMITS") == "1",
                          "SLPAM_E2E_LIMITS=1 with a slinit-logind newer than 4.7.0")
     def test_the_limits_are_in_the_session_cgroup(self):
-        proc, sid = self.paused_login(["systemd.memory_max=200M", "systemd.tasks_max=50",
-                                       "systemd.io_weight=300", "systemd.cpu_weight=idle"], "tty7")
+        proc, held = self.paused_login(["systemd.memory_max=200M", "systemd.tasks_max=50",
+                                        "systemd.io_weight=300", "systemd.cpu_weight=idle"], "tty7")
+        sid = held.env["XDG_SESSION_ID"]
         scope = "/sys/fs/cgroup/" + sid
 
         def read(name):
@@ -1028,7 +1061,8 @@ class SlinitLogind(RealDaemon, Case):
     @unittest.skipUnless(os.environ.get("SLPAM_E2E_LIMITS") == "1",
                          "SLPAM_E2E_LIMITS=1 with a slinit-logind newer than 4.7.0")
     def test_a_session_ends_when_its_run_time_is_up(self):
-        proc, sid = self.paused_login(["systemd.runtime_max_sec=1"], "tty8")
+        proc, held = self.paused_login(["systemd.runtime_max_sec=1"], "tty8")
+        sid = held.env["XDG_SESSION_ID"]
         try:
             self.assertTrue(self.wait_gone(sid, seconds=10),
                             "the session outlived its RuntimeMaxUSec")
