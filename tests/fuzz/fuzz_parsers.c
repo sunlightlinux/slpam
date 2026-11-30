@@ -127,6 +127,28 @@ static void fuzz_context(char *s, size_t len)
         CHECK(slpam_vtnr_from_stat(s) <= 63);
         (void) slpam_is_localhost(s);
         (void) slpam_area_name_ok(s);
+
+        /* Incomplete: only user becomes user-incomplete, and says so. */
+        c = (struct slpam_context) { .type = f[1], .session_class = f[2], .tty = f[4],
+                                     .incomplete = len % 2 == 0 };
+        slpam_context_settle(&c);
+        CHECK(!c.incomplete || slpam_context_incomplete_ignored(&c) ==
+                               (strcmp(c.session_class, "user-incomplete") != 0));
+
+        /* What the daemon accepts: a safe desktop has no byte that ends a record line. */
+        (void) slpam_session_type_known(f[1]);
+        (void) slpam_session_class_known(f[2]);
+        if (f[3] != NULL && slpam_desktop_safe(f[3]))
+                CHECK(strpbrk(f[3], "\n\r\"'\\") == NULL);
+
+        /* A bus address: a name that fits, NUL-terminated, never with '%'. */
+        {
+                char out[108];
+                bool abstract;
+
+                if (slpam_bus_unix_socket(f[0], out, sizeof(out), &abstract))
+                        CHECK(strlen(out) > 0 && strlen(out) < sizeof(out) && strchr(out, '%') == NULL);
+        }
 }
 
 static void fuzz_osc(char *s, size_t len)
