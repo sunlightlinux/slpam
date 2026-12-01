@@ -81,7 +81,13 @@ module is. The plan is in sldocs:
   socket the module connected. Closing it means connecting without
   libdbus (`dbus_connection_open` has no fd variant).
 
-## 8. After the night of 2026-12-01 (branch `dev/features-20261201`)
+## 8. After 1.14.0 (2026-12-01)
+
+- **Release.** slpam 1.14.0 is cut. Its Varlink registration needs a
+  slinit-logind that serves `io.systemd.Login`, which is on slinit's
+  branch `dev/logind-20261201` and not released; CI still pins
+  slinit-logind v4.9.0, where the Varlink cases skip. Move the pin with
+  that slinit release.
 
 - **Per-user limits from user records.** systemd-logind puts a record's
   `memoryMax`, `tasksMax`, `cpuWeight` and `ioWeight` on the user's
