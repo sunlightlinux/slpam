@@ -1409,7 +1409,7 @@ class Varlink(Case):
         self.assertEqual([c["id"] for c in r.called("ReleaseSession")], ["c9"])
 
     def test_no_socket_is_dbus(self):
-        # The control: released slinit-logind (4.9.0 and before) has no socket.
+        # The control: released slinit-logind (4.10.0 and before) has no socket.
         r = self.login()
         self.assertEqual(r.opened, PAM_SUCCESS)
         self.assertEqual(r.called("varlink.CreateSession"), [])

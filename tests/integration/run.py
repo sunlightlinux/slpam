@@ -288,7 +288,7 @@ class Varlink(Case):
 
     def setUp(self):
         if not os.path.exists("/run/systemd/io.systemd.Login"):
-            self.skipTest("this slinit-logind serves no Varlink (before 4.10.0)")
+            self.skipTest("this slinit-logind serves no Varlink (4.10.0 and before)")
         # dbus-daemon stopped: a login that needed it would wait for the
         # module's bus deadline and register nothing.
         os.kill(SYSTEM.bus_daemon.pid, signal.SIGSTOP)

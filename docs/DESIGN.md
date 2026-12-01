@@ -316,7 +316,7 @@ When Varlink is used, and what each answer means:
   exported and not sent.
 - **No socket, nothing listening, not a socket** (`ENOENT`,
   `ECONNREFUSED`, `ENOTSOCK`): D-Bus, with a line only under `debug`.
-  That is slinit-logind 4.9.0 and before, and elogind.
+  That is slinit-logind 4.10.0 and before, and elogind.
 - **A full listen queue** (`EAGAIN` from a connect that does not block):
   D-Bus, with a warning. Nothing was sent, so nothing can have been
   created, and the D-Bus path has bounds of its own.

@@ -62,7 +62,7 @@ and `ssh`.
 
 Fields slpam does not read are ignored, so a record written for systemd
 works unchanged. Two more are the login daemon's, as in systemd:
-slinit-logind (after 4.9.0) reads `stopDelayUSec`, how long the user's
+slinit-logind (after 4.10.0) reads `stopDelayUSec`, how long the user's
 service manager outlives their last session, and `killProcesses`, whether
 what a session leaves running is stopped at its end, from the same file.
 The per-user slice limits systemd-logind takes from a record (`memoryMax`

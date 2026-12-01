@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Fixed
+
+- **1.14.0 named the wrong slinit-logind release.** Its notes, README,
+  DESIGN, TROUBLESHOOTING, TESTING, USER-RECORDS and LIBSLINIT-LOGIN
+  said the daemon side (the `io.systemd.Login` Varlink socket, the
+  records' `REALTIME=` in microseconds, `stopDelayUSec` and
+  `killProcesses` from user records) came with "the slinit-logind
+  release after 4.9.0". slinit 4.10.0, cut the same night from another
+  branch, has none of it; it is on slinit's `dev/logind-20261201`, for a
+  release after 4.10.0. The documents say so now; the 1.14.0 entry
+  below is left as it was cut. The module itself is unaffected: against
+  4.10.0 it registers over D-Bus, as against 4.9.0.
+
 ## 1.14.0 — 2026-12-01
 
 A minor release. Sessions are registered over systemd's Varlink

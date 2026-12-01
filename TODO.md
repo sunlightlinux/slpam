@@ -85,9 +85,10 @@ module is. The plan is in sldocs:
 
 - **Release.** slpam 1.14.0 is cut. Its Varlink registration needs a
   slinit-logind that serves `io.systemd.Login`, which is on slinit's
-  branch `dev/logind-20261201` and not released; CI still pins
-  slinit-logind v4.9.0, where the Varlink cases skip. Move the pin with
-  that slinit release.
+  branch `dev/logind-20261201` and not released (slinit 4.10.0 was cut
+  from another branch without it); CI still pins slinit-logind v4.9.0,
+  where the Varlink cases skip. Move the pin with the slinit release
+  that carries it.
 
 - **Per-user limits from user records.** systemd-logind puts a record's
   `memoryMax`, `tasksMax`, `cpuWeight` and `ioWeight` on the user's
