@@ -197,11 +197,9 @@ it reads. slinit-logind now quotes them as systemd does, and
 `tests/lib/test_lib.c` checks that a quoted value with newlines in it
 reads back whole and assigns nothing else.
 
-A third, for the newer calls, found from the code (slinit-logind 4.9.0;
-4.10.0 has the same code,
-`writeCompatSessionFile` and `rewriteCompatAggregates`), and fixed on
-slinit's branch `dev/logind-20261201` (`e4454f1b`), not in any release
-yet; 4.10.0, cut from another branch, does not have it:
+A third, for the newer calls, found from the code (slinit-logind 4.9.0
+and 4.10.0, `writeCompatSessionFile` and `rewriteCompatAggregates`), and
+fixed in slinit 4.11.0 (`e4454f1b`):
 
 - a session's `REALTIME=` is written in **seconds** (`Unix()`), where
   systemd writes microseconds, so `sd_session_get_start_time` answers a

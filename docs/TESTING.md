@@ -106,7 +106,7 @@ host, not remote from 127.0.0.1), that both sessions end with the
 logout, and that slpam-audit calls those stacks clean.
 
 
-Against a slinit-logind that serves `io.systemd.Login` (after 4.10.0), a
+Against a slinit-logind that serves `io.systemd.Login` (4.11.0 and later), a
 login through `login -f` and one through sshd each get a session with the
 dbus-daemon stopped (SIGSTOP): the module registered them over Varlink.
 

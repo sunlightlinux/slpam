@@ -180,11 +180,13 @@ jobs:
   # under systemd: the kernel will not enable memory or io in a namespace
   # root that holds processes, and slinit-logind after 4.8.0 writes the
   # session's limits there (docs/TESTING.md), which the limit cases
-  # (SLPAM_E2E_LIMITS=1) check from v4.9.0 on.
+  # (SLPAM_E2E_LIMITS=1) check from v4.9.0 on. From v4.11.0 it serves
+  # io.systemd.Login over Varlink, so the Varlink cases of the integration
+  # suite (logins with the dbus-daemon stopped) run instead of skipping.
   real-daemon:
     runs-on: ubuntu-latest
     env:
-      SLINIT_TAG: v4.9.0
+      SLINIT_TAG: v4.11.0
     steps:
       - uses: actions/checkout@v7
 
