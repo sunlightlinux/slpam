@@ -630,13 +630,13 @@ static void check_user_env(const struct stack *auth, const struct stack *session
         for (size_t i = 0; i < auth->n; i++)
                 if (reads_user_env(&auth->lines[i]))
                         report(auth->lines[i].file, auth->lines[i].lineno, service, level,
-                               "pam_env.so user_readenv=1 lets the user set XDG_SEAT, XDG_VTNR and "
-                               "XDG_SESSION_CLASS before %s reads them", who);
+                               "pam_env.so user_readenv=1 lets the user set XDG_SEAT, XDG_VTNR, "
+                               "XDG_SESSION_CLASS and XDG_SESSION_EXTRA_DEVICE_ACCESS before %s reads them", who);
         for (size_t i = 0; i < at; i++)
                 if (reads_user_env(&session->lines[i]))
                         report(session->lines[i].file, session->lines[i].lineno, service, level,
                                "pam_env.so user_readenv=1 before %s lets the user set XDG_SEAT, "
-                               "XDG_VTNR and XDG_SESSION_CLASS", who);
+                               "XDG_VTNR, XDG_SESSION_CLASS and XDG_SESSION_EXTRA_DEVICE_ACCESS", who);
 }
 
 static void audit_service(const char *service, unsigned *checked, unsigned *candidates)
@@ -1286,6 +1286,18 @@ static void audit_userdb(void)
                         if (user == NULL || asprintf(&path, "%s/%s", dir, e->d_name) < 0) {
                                 free(user);
                                 oom = true;
+                                continue;
+                        }
+                        /* <uid>.user is systemd's link for lookups by uid, to the
+                         * <name>.user beside it; an all-digit name is never a user
+                         * name there (valid_user_group_name). The module looks
+                         * records up by name and does not read it. */
+                        if (user[strspn(user, "0123456789")] == '\0') {
+                                report(path, 0, NULL, NOTE,
+                                       "user record named by uid (systemd's lookup by uid); pam_slinit.so reads "
+                                       "records by user name and does not use this one");
+                                free(path);
+                                free(user);
                                 continue;
                         }
                         for (size_t i = 0; i < n_seen && !shadowed; i++)

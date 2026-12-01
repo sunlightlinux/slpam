@@ -306,7 +306,12 @@ is registered as
 instead, and its owner upgrades it later with the session's
 .Fn SetClass user
 call.
-Any other class stays as it is, with a warning.
+Any other class stays as it is, with a warning; that includes root's and
+a system user's sessions, whose class is
+.Ql user-early
+or
+.Ql user-light
+when none is asked for.
 A daemon that does not know the class
 .Pq elogind 252, systemd-logind before v256
 refuses it; the session is then registered as

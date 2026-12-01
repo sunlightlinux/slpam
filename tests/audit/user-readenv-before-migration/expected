@@ -1,1 +1,1 @@
-/etc/pam.d/system-auth:3: warning: pam_env.so user_readenv=1 lets the user set XDG_SEAT, XDG_VTNR and XDG_SESSION_CLASS before pam_slinit.so (in place of pam_elogind.so) reads them [login, sshd, system-local-login, system-login, system-remote-login]
+/etc/pam.d/system-auth:3: warning: pam_env.so user_readenv=1 lets the user set XDG_SEAT, XDG_VTNR, XDG_SESSION_CLASS and XDG_SESSION_EXTRA_DEVICE_ACCESS before pam_slinit.so (in place of pam_elogind.so) reads them [login, sshd, system-local-login, system-login, system-remote-login]

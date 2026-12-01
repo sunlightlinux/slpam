@@ -352,6 +352,14 @@ over D-Bus when the Varlink service cannot be reached or does not have
 the method; one created over D-Bus is released over D-Bus. The inhibitor
 lock is D-Bus only, as it is for `pam_systemd`.
 
+A Varlink release the daemon refuses is not retried over D-Bus, as
+`pam_systemd` does not retry it. slinit-logind honours it only from
+inside the session, so an application that calls `pam_close_session`
+from a process outside the session it opened (none of login, su, sshd,
+cron or the display managers do) gets `PAM_SESSION_ERR` at close where
+1.13.0, releasing over D-Bus as root, did not; the session then ends
+with its leader.
+
 ## What the module does not trust
 
 - **The bus address.** The system bus address is compiled in

@@ -1,1 +1,1 @@
-/etc/pam.d/other:1: error: pam_env.so user_readenv=1 before pam_slinit.so lets the user set XDG_SEAT, XDG_VTNR and XDG_SESSION_CLASS [other, svc]
+/etc/pam.d/other:1: error: pam_env.so user_readenv=1 before pam_slinit.so lets the user set XDG_SEAT, XDG_VTNR, XDG_SESSION_CLASS and XDG_SESSION_EXTRA_DEVICE_ACCESS [other, svc]

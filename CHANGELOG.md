@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- **`slpam-audit` called systemd's `<uid>.user` link an error** ("a
+  record for another user", exit 1): `/etc/userdb/1000.user ->
+  alice.user` is how systemd looks records up by uid, and the module
+  reads records by name only. It is a note now. (The userdb check is
+  itself unreleased; found by a review of what this release changes.)
+
 - **`slpam-audit --migrate` could print a broken line** for a session
   line whose module token was itself bracketed (`[x\]y/pam_systemd.so`):
   libpam reads such a token shifted, and the rewrite took the module's
@@ -94,7 +100,14 @@
   ssh set, stay as they are. A daemon that does not know these classes
   (elogind 252, as on a half-migrated system) refuses them; the module
   then registers the session as `user` or `background`, with a warning,
-  as it did with `user-incomplete` already.
+  as it did with `user-incomplete` already. **What an upgrade changes:**
+  root's `XDG_SESSION_CLASS` is now `user-early`; a login into an area
+  (`XDG_AREA`, `area=`, a record's `defaultArea`) is `user-light`, for
+  which slinit-logind starts no user service manager, as systemd starts
+  none; and on elogind every root or system-user login logs the warning
+  above and makes one more `CreateSession` call.
+- **`slpam-audit`'s `pam_env.so user_readenv=1` finding names
+  `XDG_SESSION_EXTRA_DEVICE_ACCESS`** too, which the module now reads.
 
 ## 1.13.0 — 2026-11-30
 
