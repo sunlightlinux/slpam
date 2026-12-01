@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+## 1.14.0 — 2026-12-01
+
+A minor release. Sessions are registered over systemd's Varlink
+interface `io.systemd.Login` first, as `pam_systemd` registers them, and
+over D-Bus when the daemon does not serve it: against a slinit-logind
+that does (the release after 4.9.0), a login needs no dbus-daemon, and
+one that is stopped or wedged no longer holds it up. systemd's JSON user
+records in `/etc/userdb` are applied at login (umask, environment,
+language, time zone, nice level, limits, capabilities), the session
+class is picked as `pam_systemd` picks it, `libslinit-login` gains the
+19 sd-login calls newer than libelogind 252, and `slpam-audit` checks
+the records and prints `--json`.
+
+What an upgrade changes: root's `XDG_SESSION_CLASS` is `user-early`, a
+system user's text session and a login into an area are `user-light`
+(no user service manager for those); on elogind 252 such a login logs a
+warning and is registered as `user`; `XDG_SESSION_EXTRA_DEVICE_ACCESS`
+is sent to the daemon; and a record in `/etc/userdb` for a user, root
+included, now changes that user's logins. With slinit-logind 4.9.0 and
+before, `libslinit-login`'s `sd_session_get_start_time` reads the
+records' seconds as microseconds; use the slinit-logind release after
+4.9.0 with it.
+
+Tested against slinit-logind 4.9.0 (D-Bus), slinit-logind's branch
+`dev/logind-20261201` at `8299f8e0` (Varlink), elogind 252 (Alpine 3.22)
+and, for the daemon's side, systemd 262's own `pam_systemd.so`; `login`
+and `sshd` logins in a container, with the dbus-daemon stopped too.
+
 ### Fixed
 
 - **`slpam-audit` called systemd's `<uid>.user` link an error** ("a
