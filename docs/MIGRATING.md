@@ -8,8 +8,9 @@ knowing how to go back.
 
 ## Before you start
 
-- **slinit-logind must own `org.freedesktop.login1`.** The module talks to
-  whatever answers on that name; if elogind is still running, sessions go
+- **slinit-logind must own `org.freedesktop.login1`.** Over D-Bus the
+  module talks to whatever answers on that name (over Varlink, to whatever
+  listens on `/run/systemd/io.systemd.Login`); if elogind is still running, sessions go
   to elogind. Check:
 
   ```sh
@@ -144,8 +145,8 @@ the ones worth knowing in advance:
 
 ## The package side
 
-Replacing the PAM line does not remove elogind: `gnome-shell`, `xfce4` and
-`kde-plasma`
-depend on the elogind *package*. That dependency is changed in `slpkgs`,
-separately; until it is, elogind stays installed whether or not anything
-uses it.
+Replacing the PAM line does not remove elogind: on Void, `gnome-shell`,
+`xfce4` and `kde-plasma` depend on the elogind *package*. That dependency
+is changed in `slpkgs`, separately; until it is, elogind stays installed
+whether or not anything uses it. On Sunlight it has been changed on
+slpkgs' `next` since 2026-11-29.

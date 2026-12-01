@@ -13,8 +13,10 @@ closed: since systemd v258 a session ends with its leader's pidfd, and
 slinit-logind 3.16 does the same and returns a placeholder fd, which the
 module closes. docs/DESIGN.md records the contract.
 
-Still to do for these steps: run them on a real login (console, sshd, a
-display manager) on Sunlight, not only through a test PAM service.
+Since done on Sunlight: console and ssh logins go through pam-base's
+`system-login`, and a demo VM ran SDDM, GDM and LightDM sessions (see the
+README's Status). What remains is a test suite that covers a display
+manager and a console login on a real VT (section 8).
 
 ## 5. The rest of elogind parity
 
@@ -27,10 +29,9 @@ credentials, `debug=`. docs/DESIGN.md lists what still differs and why.
 `pam_slinit.8` is written (`man/`, installed by `make install`). `MemoryMax`
 and the other limits are now sent as
 `pam_systemd` sends them; slinit-logind applies them to the session's
-cgroup (`/sys/fs/cgroup/<id>`) from the release after 4.8.0
-(sunlightlinux/slinit branch `dev/logind-session-limits-20261130`). Still
-to do: a login on a real system with a limit set, and the `RealDaemon`
-e2e pin moved to that release so CI checks the cgroup files.
+cgroup (`/sys/fs/cgroup/<id>`) from 4.9.0. CI builds a released
+slinit-logind and runs the limit cases (`SLPAM_E2E_LIMITS=1`; section 7).
+Still to do: a login on a real system with a limit set.
 
 `make e2e` covers the calls themselves, through a PAM application and a
 mock `org.freedesktop.login1`; docs/TESTING.md says what is in it.
@@ -50,16 +51,17 @@ runtime directory where that module is installed. Both were slpkgs work
 and both are done in the packages on slpkgs' `next` branch:
 [pam-base 0.4_5](https://github.com/sunlightlinux/slpkgs/blob/21a8fc38ba87061cb9328e69643749ba6e5f66a6/srcpkgs/pam-base/files/system-login) drops the
 `pam_dumb_runtime_dir.so` line and [sddm 0.21.0_3](https://github.com/sunlightlinux/slpkgs/blob/21a8fc38ba87061cb9328e69643749ba6e5f66a6/srcpkgs/sddm/template) names `pam_slinit.so`
-in `sddm-greeter`. The gdm and lightdm greeter stacks still name
-`pam_elogind.so`.
+in `sddm-greeter`. Since 2026-11-29, on slpkgs' `next`, the gdm,
+lightdm and xdm stacks name it too.
 
 ## 6. Distro side — a separate piece of work
 
-Shipping this module does not remove elogind. `gnome-shell`, `xfce4` and
-`kde-plasma`
-depend on the elogind *package*, so the dependency has to change in
-`slpkgs` as well, and `/etc/pam.d/*` has to reference `pam_slinit.so`
-(done for `system-login` and `sddm-greeter`, see section 5).
+Done on slpkgs' `next` since 2026-11-29: the desktop
+metapackages (`gnome-shell`, `xfce4`, `kde-plasma`) depend on `slpam`
+instead of the elogind package, and `/etc/pam.d/*` references
+`pam_slinit.so` (`system-login`, `sddm-greeter`, gdm, lightdm, xdm).
+Shipping the module alone would not have removed elogind; both halves
+had to change.
 
 Plan both halves or elogind stays installed regardless of how good the
 module is. The plan is in sldocs:

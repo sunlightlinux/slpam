@@ -36,6 +36,19 @@ functions ported from Linux-PAM 1.5.3 under Linux-PAM's licence (see
 differential test could find. `sshd_config` is read by
 `tools/sshconf.c`, four functions ported from OpenSSH 9.6p1 for the same
 reason. `tests/audit-differential` checks both against the real readers.
+`tools/migrate.c` is `--migrate`: the one change a pam.d line needs to
+move from `pam_elogind.so` or `pam_systemd.so` to `pam_slinit.so`, kept
+pure so it can be tested and fuzzed without a tree.
+
+The library, `libslinit-login.so.0`, is separate from the module too: it
+answers the sd-login, sd-daemon and sd-journal writer calls of programs
+built against libelogind. `lib/login.c` answers sd-login from
+slinit-logind's records, `lib/daemon.c` the sd-daemon protocols slinit
+speaks (`NOTIFY_SOCKET`, `LISTEN_FDS`, `WATCHDOG_USEC`), `lib/journal.c`
+the journal writer through syslog(3), `lib/util.c` what they share, and
+`lib/libslinit-login.sym` the exported symbols and their versions.
+[LIBSLINIT-LOGIN.md](LIBSLINIT-LOGIN.md) says what it answers and where
+it differs from libelogind.
 
 ## The line between them
 

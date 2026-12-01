@@ -1,5 +1,5 @@
 .\" SPDX-License-Identifier: Apache-2.0
-.Dd November 27, 2026
+.Dd December 1, 2026
 .Dt PAM_SLINIT 8
 .Os Sunlight Linux
 .Sh NAME
@@ -544,9 +544,12 @@ every call and its answer is logged.
 .Xr slinit-logind 8 ,
 .Xr slpam-audit 8
 .Sh STANDARDS
-The D-Bus calls are those of the
+The Varlink calls are those of the
+.Sy io.systemd.Login
+interface, and the D-Bus calls those of the
 .Sy org.freedesktop.login1.Manager
-interface as systemd-logind defines it.
+interface, as systemd-logind defines them.
+User records follow systemd's JSON user record format.
 The terminal sequences follow the
 OSC 3008 hierarchical context signalling specification.
 .Sh HISTORY

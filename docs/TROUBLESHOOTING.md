@@ -70,6 +70,10 @@ the login goes on without a session; with `required` it is refused.
 | `area '…' under … is not owned by the user / not accessible (…), using the home directory` | warning | `~/Areas/<area>` is missing or not the user's. The user is told only that the area cannot be used (unless `PAM_SILENT`); the reason is in this line, not theirs. | Create it, owned by the user. |
 | `cannot create …/Areas/…: …` | err | The area's runtime directory could not be made safely. The login fails. | Something in `$XDG_RUNTIME_DIR/Areas` is not a plain directory the user owns. |
 | `cannot set the ambient capabilities, ignoring: …` / `… bounding …` | err | The kernel refused (the process is not root, or lacks `CAP_SETPCAP`). The login goes on. | Expected when the service does not run as root. |
+| `cannot set the nice level to …, ignoring: …` | warning | The user record asks for a nice level the kernel refused (a negative one without `CAP_SYS_NICE`). The login goes on at the inherited level. | Check `niceLevel` in the user record ([USER-RECORDS.md](USER-RECORDS.md)). |
+| `cannot set RLIMIT_…, ignoring: …` | err | The user record asks for a resource limit the kernel refused (a hard limit above the current one, without `CAP_SYS_RESOURCE`). The login goes on with the inherited limit. | Check the limit in the user record, or raise the hard limit earlier in the stack. |
+| `XDG_SESSION_INCOMPLETE=… is not yes or no, taking no` | warning | A caller set the variable to something other than a boolean. The session is registered as complete. | Fix whatever sets the variable (usually a display manager's PAM configuration). |
+| `a session of class … cannot be incomplete, XDG_SESSION_INCOMPLETE ignored` | warning | Only `user` sessions can be marked incomplete; for other classes the variable is ignored, as `pam_systemd` does. | Nothing, unless the class itself is wrong. |
 | `cannot parse systemd.…, ignoring: …` | warning | A resource limit another module left does not parse; it is not sent. | Fix the module that sets it; `man pam_slinit`, "RESOURCE LIMITS", has the spellings. |
 | `cannot write the session-start sequence: …` | warning | The terminal refused the OSC 3008 marker. The login goes on. | Nothing. |
 | `unknown option: …, ignoring` / `cannot parse: …, ignoring` / `unknown capability: …, ignoring` | warning | An argument on the module's line is not one it knows. | `slpam-audit` lists them all; `man pam_slinit` has the real ones. |
@@ -98,7 +102,7 @@ XDG_SESSION_TYPE='wayland' from the PAM environment
 XDG_SEAT='seat0' from the process environment
 XDG_SESSION_CLASS unset, 'user' from the module's arguments
 CreateSession uid=1000 service=login type=tty class=user desktop= seat= vtnr=0 tty=tty2 …
-session c3 path=/org/freedesktop/login1/session/c3 runtime=/run/user/1000 seat=seat0 vtnr=2 existing=no
+session c3 path=/org/freedesktop/login1/session/c3 runtime=/run/user/1000 seat=seat0 vtnr=2 existing=no via=dbus
 released session c3
 ```
 

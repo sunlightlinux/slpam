@@ -23,7 +23,8 @@ mandatory.
 
 **Shipping this module does not by itself remove elogind.** The
 dependency has to change distro-side in `slpkgs` as well. Two pieces of
-work, not one.
+work, not one. (On Sunlight both are done: since 2026-11-29, on slpkgs'
+`next`, the desktop metapackages depend on `slpam` instead.)
 
 ## Decisions, and the evidence behind them
 

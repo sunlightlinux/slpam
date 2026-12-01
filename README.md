@@ -53,7 +53,7 @@ files; there is no userdbd).
 make                 # src/pam_slinit.so, tools/slpam-audit, lib/libslinit-login.so.0
 make check           # the built object: two symbols, NODELETE, three libraries
 make check-lib       # the library: its 99 symbols and versions (libelogind's 80, 19 newer), libc only
-sudo make install    # module, slpam-audit, the two manual pages, NOTICE
+sudo make install    # module, slpam-audit, libslinit-login, the manual pages, NOTICE
 ```
 
 | Installed | Default path (`PREFIX=/usr`) |
@@ -112,7 +112,7 @@ in [docs/DESIGN.md](docs/DESIGN.md#where-it-still-differs-from-pam_systemd).
 | **slinit-logind 3.16+** | `CreateSessionWithPIDFD`; older versions get `CreateSession` and the pid |
 | **slinit-logind 4.0.6+ (4.0 line), 4.1.1+** | The session's cgroup is removed at logout; 4.1.0 itself leaves an empty cgroup per logout |
 | **slinit-logind 4.9.0+** | Session limits (`systemd.memory_max` and the rest) are applied |
-| **slinit-logind 4.11.0+** | Registration over Varlink (`io.systemd.Login`); without it the module uses D-Bus |
+| **slinit-logind 4.11.0+** | Registration over Varlink (`io.systemd.Login`), and with it `XDG_SESSION_EXTRA_DEVICE_ACCESS`, which only Varlink carries; without it the module uses D-Bus |
 | **elogind** | Works; its session FIFO is kept until logout. The classes elogind 252 does not know (`user-early`, `user-light`, `user-incomplete`, `background-light`) are registered as `user` or `background` after a first refusal, with a warning at each such login — root's and system users' logins included |
 
 ## Status
@@ -125,10 +125,10 @@ slpkgs' `next` at [b7a77e0](https://github.com/sunlightlinux/slpkgs/commit/b7a77
 (2026-11-29) gdm, lightdm and xdm name it too, the desktop metapackages
 depend on `slpam` instead of `elogind`, and the elogind package is no
 longer needed; a demo VM ran SDDM, GDM and LightDM sessions without it.
-`libelogind` is still installed: `libslinit-login`, packaged from 1.12.0
-(`libslinit-login` and `libslinit-login-devel` in slpkgs), is what is to
-replace it, and is installed beside it for now; programs that also use
-sd-bus have to be rebuilt against basu first. `slpam-audit` on a demo VM (November 2026)
+`libelogind` can go as well: since 2026-11-29 slpkgs' `next` has `libslinit-login-elogind`, which provides
+`libelogind.so.0` from `libslinit-login` and replaces the `libelogind`
+package, and conflicts with the older builds of the packages that also
+use sd-bus, which are rebuilt against basu. `slpam-audit` on a demo VM (November 2026)
 found no error or warning; no test suite covers a display manager or a
 console login on a real VT.
 [TODO.md](TODO.md) lists what remains;
