@@ -1,5 +1,12 @@
 # slpam
 
+[![Tests](https://github.com/sunlightlinux/slpam/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/sunlightlinux/slpam/actions/workflows/tests.yml)
+[![Release](https://img.shields.io/github/v/tag/sunlightlinux/slpam?sort=semver&label=release)](CHANGELOG.md)
+[![Language: C](https://img.shields.io/badge/language-C-555)](src)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+
+<sub>Part of **[Sunlight Linux](https://github.com/sunlightlinux)** · [slinit](https://github.com/sunlightlinux/slinit) · **slpam** · [slinstaller](https://github.com/sunlightlinux/slinstaller) · [slkernel](https://github.com/sunlightlinux/slkernel) · [slpkgs](https://github.com/sunlightlinux/slpkgs) · [sldocs](https://github.com/sunlightlinux/sldocs) · [slmanifests](https://github.com/sunlightlinux/slmanifests)</sub>
+
 **The PAM module that registers logins with slinit-logind, so a system
 can log users in without `pam_elogind.so`.** `pam_slinit.so` is loaded
 into `login`, `sshd`, `su` and display managers; at session open it calls
@@ -12,7 +19,7 @@ make through libelogind, from slinit-logind's records, so that
 | Project | Details |
 |---|---|
 | **Latest release** | v1.14.0 (2026-12-01) — see [CHANGELOG.md](CHANGELOG.md) |
-| **Works with** | slinit-logind 3.16+ (`CreateSessionWithPIDFD`; older versions get `CreateSession` and the pid). For the session's cgroup to be removed at logout: 4.0.6+ on the 4.0 line, and on the 4.1 line the first release after 4.1.0 — 4.1.0 itself leaves an empty cgroup per logout. Session limits (`systemd.memory_max` and the rest) hold from the release after 4.8.0, which applies them. elogind works too (its session FIFO is kept until logout; the classes elogind 252 does not know, `user-early`, `user-light`, `user-incomplete` and `background-light`, are registered as `user` or `background` after a first refusal, with a warning at each such login — root's and system users' logins included). Registration over Varlink needs a daemon that serves `io.systemd.Login` (slinit-logind 4.11.0 and later); without one the module uses D-Bus |
+| **Works with** | slinit-logind 3.16+, or elogind — see [Compatibility](#compatibility) for what each version gives |
 | **Requires** | `libpam` and `libdbus-1` (`pam-devel`, `dbus-devel` to build); the built module needs exactly libc, libdbus-1 and libpam |
 | **License** | [Apache 2.0](LICENSE), except the functions `slpam-audit` ported from Linux-PAM (`tools/pamconf.c`) and OpenSSH (`tools/sshconf.c`), under their own licences ([NOTICE](NOTICE)) |
 
@@ -97,6 +104,16 @@ pam-base 0.4_5 already has this line.
 
 Where it still differs from `pam_systemd` and `pam_elogind`, and why, is
 in [docs/DESIGN.md](docs/DESIGN.md#where-it-still-differs-from-pam_systemd).
+
+## Compatibility
+
+| Daemon | What the module gets from it |
+|---|---|
+| **slinit-logind 3.16+** | `CreateSessionWithPIDFD`; older versions get `CreateSession` and the pid |
+| **slinit-logind 4.0.6+ (4.0 line), 4.1.1+** | The session's cgroup is removed at logout; 4.1.0 itself leaves an empty cgroup per logout |
+| **slinit-logind 4.9.0+** | Session limits (`systemd.memory_max` and the rest) are applied |
+| **slinit-logind 4.11.0+** | Registration over Varlink (`io.systemd.Login`); without it the module uses D-Bus |
+| **elogind** | Works; its session FIFO is kept until logout. The classes elogind 252 does not know (`user-early`, `user-light`, `user-incomplete`, `background-light`) are registered as `user` or `background` after a first refusal, with a warning at each such login — root's and system users' logins included |
 
 ## Status
 
