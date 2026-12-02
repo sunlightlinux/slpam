@@ -14,6 +14,12 @@
   all. The documents say so now; the 1.14.0 entry
   below is left as it was cut. The module itself is unaffected: against
   4.10.0 it registers over D-Bus, as against 4.9.0.
+- **`XDG_VTNR` outlived a session with no VT.** A display manager's
+  `XDG_SEAT` and `XDG_VTNR` are passed to the daemon as its request;
+  when the daemon gave the session no seat and no VT, `XDG_SEAT` was
+  removed but `XDG_VTNR` stayed, a session on a VT with no seat. It is
+  removed too now (pam_systemd keeps both; slpam already removed
+  `XDG_SEAT`).
 
 ### Documentation
 

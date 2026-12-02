@@ -144,13 +144,15 @@ It then exports `XDG_SESSION_ID`, `XDG_SESSION_TYPE`, `XDG_SESSION_CLASS`,
 `XDG_SESSION_DESKTOP`, `XDG_SEAT`, `XDG_VTNR`, and, when the session
 belongs to the user being logged in and its runtime directory exists and
 is theirs, `XDG_RUNTIME_DIR` — plus `DBUS_SESSION_BUS_ADDRESS` if a user
-bus is listening at `$XDG_RUNTIME_DIR/bus`. `XDG_SESSION_DESKTOP` and
-`XDG_SEAT` with no value, and `XDG_AREA` when there is no area, are
-removed rather than left as an earlier module set them. `XDG_VTNR`,
-`XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` are only ever set: when
-the session has no VT, no runtime directory of this user's, or no user
-bus, a value already in the PAM environment stays (an area login with no
-runtime directory is the exception: its `XDG_RUNTIME_DIR` is removed).
+bus is listening at `$XDG_RUNTIME_DIR/bus`. `XDG_SESSION_DESKTOP`,
+`XDG_SEAT` and `XDG_VTNR` with no value, and `XDG_AREA` when there is no
+area, are removed rather than left as an earlier module set them (a
+display manager's `XDG_VTNR` is a request; a session the daemon gave no
+VT is not on one). `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` are
+only ever set: when the session has no runtime directory of this user's,
+or no user bus, a value already in the PAM environment stays (an area
+login with no runtime directory is the exception: its `XDG_RUNTIME_DIR`
+is removed).
 
 A `SessionBusy` answer is success with no session variables exported:
 there is nothing to open. systemd-logind sends it for a caller already in

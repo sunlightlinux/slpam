@@ -546,9 +546,15 @@ static int register_session(pam_handle_t *handle, const struct slpam_options *o,
                 r = slpam_put(handle, "XDG_SESSION_DESKTOP", c->desktop);
         if (r == PAM_SUCCESS)
                 r = slpam_put(handle, "XDG_SEAT", s.seat);
-        if (r == PAM_SUCCESS && s.vtnr > 0) {
-                snprintf(vtbuf, sizeof(vtbuf), "%u", (unsigned) s.vtnr);
-                r = slpam_put(handle, "XDG_VTNR", vtbuf);
+        /*
+         * Removed when the session has no VT, as XDG_SEAT is when it has
+         * no seat: a VT the caller asked for and the daemon did not give
+         * stayed behind, a session on a VT with no seat.
+         */
+        if (r == PAM_SUCCESS) {
+                if (s.vtnr > 0)
+                        snprintf(vtbuf, sizeof(vtbuf), "%u", (unsigned) s.vtnr);
+                r = slpam_put(handle, "XDG_VTNR", s.vtnr > 0 ? vtbuf : NULL);
         }
 
         /*

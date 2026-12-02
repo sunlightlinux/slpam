@@ -266,6 +266,15 @@ class Registration(Case):
         self.assertEqual(r.env["XDG_RUNTIME_DIR"], self.runtime)
         self.assertEqual([c["id"] for c in r.called("ReleaseSession")], ["c7"])
 
+    def test_no_seat_from_the_daemon_leaves_no_seat_or_vt(self):
+        # A display manager's XDG_SEAT and XDG_VTNR are its request; a
+        # daemon that gives no seat and no VT gets neither back. XDG_VTNR
+        # used to stay, a session on a VT with no seat.
+        r = self.login(mode="ok", tty="tty3", pamenv=["XDG_SEAT=seat0", "XDG_VTNR=9"])
+        self.assertEqual(r.opened, PAM_SUCCESS)
+        self.assertNotIn("XDG_SEAT", r.env)
+        self.assertNotIn("XDG_VTNR", r.env)
+
     def test_a_second_open_on_one_handle_registers_nothing_more(self):
         # Otherwise the first session's id is overwritten, and it is never
         # released.
