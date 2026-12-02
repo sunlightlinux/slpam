@@ -64,11 +64,13 @@ line). The rest of this section is what that diff does, and what to do
 by hand where `patch` is not wanted.
 
 In `/etc/pam.d/system-login` (Void's name for the shared login stack;
-Debian-style systems call it `common-session`):
+Debian-style systems call it `common-session`). Void's line begins with
+`-`, which makes libpam skip it quietly when the module is not installed;
+in the diff that `-` follows the diff's own `-` or `+`:
 
 ```diff
--session   optional   pam_elogind.so
-+session   optional   pam_slinit.so
+--session   optional   pam_elogind.so
++-session   optional   pam_slinit.so
 ```
 
 On Void the same file runs `pam_dumb_runtime_dir.so` right after; it
