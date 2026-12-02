@@ -1,5 +1,5 @@
 .\" SPDX-License-Identifier: Apache-2.0
-.Dd November 30, 2026
+.Dd December 2, 2026
 .Dt SLPAM-AUDIT 8
 .Os Sunlight Linux
 .Sh NAME
@@ -14,14 +14,20 @@
 .Nm
 .Op Fl -root Ar dir
 .Fl -migrate
+.Nm
+.Fl -help
 .Sh DESCRIPTION
 .Nm
 reads every service in
 .Pa /etc/pam.d
-.Pq and the vendor directories Pa /usr/lib/pam.d No and Pa /usr/share/pam.d ,
+.Po and the vendor directories
+.Pa /usr/lib/pam.d
+and
+.Pa /usr/share/pam.d ,
 which
 .Pa /etc
 overrides
+.Pc
 and
 .Pa /etc/ssh/sshd_config ,
 and reports what would make
@@ -40,9 +46,17 @@ It only reads.
 It loads no PAM module and opens no bus, so it is safe to run against a
 system that is not running, such as an installer's target.
 .Pp
-The options are:
+The options are below.
+Each has a one-letter form, and one-letter forms combine:
+.Ql -sq
+is
+.Ql --strict --quiet .
+.Ql --root= Ns Ar dir
+and
+.Ql -r Ns Ar dir
+work as well.
 .Bl -tag -width Ds
-.It Fl -root Ar dir
+.It Fl r Ar dir , Fl -root Ar dir
 Audit the system whose root directory is
 .Ar dir ,
 for example
@@ -57,12 +71,18 @@ not on the running system
 and
 .Dv RESOLVE_IN_ROOT ;
 on a kernel older than 5.6, as plain paths).
-.It Fl -strict
+.It Fl s , Fl -strict
 Exit with status 1 on a warning as well as on an error.
-.It Fl -quiet
+.It Fl q , Fl -quiet
 Print errors and warnings only: no notes and no summary.
-.It Fl -json
-Print the report as one JSON object instead of lines: the counts
+.It Fl j , Fl -json
+Print the report as one JSON object instead of lines:
+.Sy root
+(the
+.Fl -root
+directory as given, or
+.Ql / ) ,
+the counts
 .Pq Sy errors , Sy warnings , Sy notes , Sy services , Sy with_pam_slinit
 and a
 .Sy findings
@@ -77,9 +97,13 @@ and
 For an installer or a CI job that acts on the findings.
 The exit status is the same;
 .Fl -quiet
-leaves the notes out.
+leaves the notes out of
+.Sy findings ,
+not out of the
+.Sy notes
+count.
 A byte in a file name that is not UTF-8 is printed as U+FFFD.
-.It Fl -migrate
+.It Fl m , Fl -migrate
 Print, on standard output, the change that moves every session stack from
 .Nm pam_elogind.so
 or
@@ -110,8 +134,8 @@ Cannot be combined with
 .Fl -quiet
 or
 .Fl -json .
-.It Fl -help
-Print a summary of the options.
+.It Fl h , Fl -help
+Print a summary of the options on standard output and exit with status 0.
 .El
 .Ss What is checked
 In a service that loads
@@ -333,8 +357,18 @@ With
 .Fl -migrate ,
 also a line that has to be changed by hand.
 .It 2
-There was nothing to audit: no PAM services under the root, or the program
-was used wrongly.
+There was nothing to audit, or no report to trust: no PAM services under
+the root, a
+.Fl -root
+directory that cannot be opened, the program used wrongly (an unknown
+option, an argument that is not an option, or
+.Fl -migrate
+with
+.Fl -strict ,
+.Fl -quiet
+or
+.Fl -json ) ,
+or memory ran out and the report is incomplete.
 .El
 .Sh EXAMPLES
 Before changing
