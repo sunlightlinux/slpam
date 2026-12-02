@@ -24,6 +24,14 @@
   `-` of the line only in the text; the diff dropped it. It now shows
   what `slpam-audit --migrate` prints.
 - TESTING says what each make target and each CI job runs.
+- DESIGN and `man pam_slinit` said every session variable without a
+  value is removed. Only `XDG_SESSION_DESKTOP`, `XDG_SEAT` and
+  `XDG_AREA` are; `XDG_VTNR`, `XDG_RUNTIME_DIR` and
+  `DBUS_SESSION_BUS_ADDRESS` are only ever set, so a value an earlier
+  module left stays. DESIGN also gives root's background session class
+  (`background-light`) and every Varlink connect error's fallback.
+- USER-RECORDS and `man pam_slinit`: a `perMachine` section does not
+  override `emailAddress`, `uid` or `disposition`.
 
 ## 1.14.0 — 2026-12-01
 
