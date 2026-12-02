@@ -480,7 +480,11 @@ sections whose
 .Sy matchHostname
 or
 .Sy matchNotHostname
-fit this machine override the fields above.
+fit this machine override the fields above, except
+.Sy emailAddress
+and
+.Sy disposition ,
+which are read from the top level only.
 .El
 .Pp
 The file must be a regular file owned by root and writable by nobody

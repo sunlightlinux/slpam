@@ -9,8 +9,8 @@ and why.
 
 ## Where the file goes
 
-`/etc/userdb/<user>.user`, one file per user, owned by root and
-writable by nobody else:
+`/etc/userdb/<user>.user`, one file per user: a regular file of at most
+1 MiB, owned by root and writable by nobody else:
 
 ```sh
 install -d -m 0755 /etc/userdb
@@ -82,7 +82,9 @@ A `perMachine` array holds sections that apply only where they match:
 `matchHostname` and `matchMachineId` (a string or an array), and
 `matchNotHostname` and `matchNotMachineId`: a section applies when any
 of its conditions holds, and its fields replace the top level's. A field
-set to `null` there clears it.
+set to `null` there clears it. slpam reads `emailAddress`, `uid` and
+`disposition` from the top level only: in a section they are ignored,
+without a warning.
 
 ## Check it before anyone logs in
 
