@@ -5,26 +5,49 @@ The commands are in [README.md](../README.md#testing).
 
 ## Unit tests
 
-`make test` (`tests/test_context.c`) exercises the files that take no
-PAM handle and open no bus — `context.c`, `options.c`, `caps.c`,
-`resources.c`, `osc.c`, `area.c` — directly: the session-description
-table, argument parsing, capability names, resource-limit spellings,
-the OSC 3008 sequences and the area directories. `tests/test_json.c`
-does the same for `json.c`, with a case for every refusal its header
-lists. `tests/test_varlink.c` checks `varlinkmsg.c`: the
-`io.systemd.Login` calls byte for byte (escaping, enum spellings, what is
-left out), and a reply case for every rule the header gives. `make
-test-san` runs all three under ASan and UBSan.
+`make test` builds and runs three programs. `tests/test_context.c`
+exercises the files that take no PAM handle and open no bus — `context.c`,
+`options.c`, `caps.c`, `resources.c`, `osc.c`, `area.c`, `userrecord.c`
+and `tools/migrate.c` — directly: the session-description table,
+argument parsing, capability names, resource-limit spellings, the OSC
+3008 sequences, the area directories, the session types, classes and
+desktops the daemon accepts, the older class a daemon without systemd
+v256's gets, user records (fields, `perMachine`, what is refused), the
+socket path read out of the bus address, and the line rewrite behind
+`slpam-audit --migrate`. `tests/test_json.c` does the same for
+`json.c`, with a case for every refusal its header lists.
+`tests/test_varlink.c` checks `varlinkmsg.c`: the `io.systemd.Login`
+calls byte for byte (escaping, enum spellings, what is left out), and a
+reply case for every rule the header gives.
 
-`make test-audit` (`tests/audit/run.sh`) runs `slpam-audit` over the
-fixture trees in `tests/audit/` and compares its output and exit code
-with what each case expects; [tests/audit/README.md](../tests/audit/README.md)
-describes the layout. `tests/audit-differential/run.sh` checks how
-`slpam-audit` reads `/etc/pam.d` against libpam itself and how it reads
-`sshd_config` against `sshd -T` (as root, in a container).
+`make test-audit` runs four scripts against `tools/slpam-audit`:
+`tests/audit/run.sh` runs it over the fixture trees in `tests/audit/` and
+compares its output and exit code with what each case expects;
+`migrate-apply.sh` applies `--migrate`'s diff with patch(1) and checks
+the result and that a second run finds nothing; `userdb-perms.sh` makes a
+user record writable by others, which git cannot store, and expects it
+reported; `json.sh` runs `--json` on every fixture and checks it against
+the text run. [tests/audit/README.md](../tests/audit/README.md)
+describes the layout.
 
-`make fuzz` runs libFuzzer over the parsers (`tests/fuzz/`) for
-`FUZZ_SECONDS` (60 by default); it needs clang.
+`make test-san` runs the three unit programs and the four `slpam-audit`
+scripts again, built with ASan and UBSan.
+
+`tests/audit-differential/run.sh` checks how `slpam-audit` reads
+`/etc/pam.d` against libpam itself (through `tests/e2e/pamapp.c`, whether
+libpam really reads `~/.pam_environment`) and how it reads `sshd_config`
+against `sshd -T`. It needs a built `tools/slpam-audit`, the libpam
+headers and root, since it writes `/root/.pam_environment`: run it in a
+throwaway container. The `sshd_config` half runs only where
+`/usr/sbin/sshd` is installed, and skips a layout sshd refuses to start
+with.
+
+`make fuzz` runs libFuzzer (`tests/fuzz/fuzz_parsers.c`) over every
+parser that takes a string from outside — module arguments, capability
+lists, resource limits, the session description, OSC escaping, pam.d
+lines, `sshd_config` words, the `--migrate` rewrite, JSON, user records
+and Varlink replies — under ASan and UBSan, for `FUZZ_SECONDS` (60 by
+default), starting from `tests/fuzz/seeds`; it needs clang.
 
 ## End to end, against a mock daemon
 
@@ -105,7 +128,6 @@ the terminal, the daemon's record of an ssh session (service, remote
 host, not remote from 127.0.0.1), that both sessions end with the
 logout, and that slpam-audit calls those stacks clean.
 
-
 Against a slinit-logind that serves `io.systemd.Login` (4.11.0 and later), a
 login through `login -f` and one through sshd each get a session with the
 dbus-daemon stopped (SIGSTOP): the module registered them over Varlink.
@@ -113,6 +135,7 @@ dbus-daemon stopped (SIGSTOP): the module registered them over Varlink.
 A user record in `/etc/userdb` for the test user is applied as it must
 be on a real login: the shells that `login -f` and an ssh connection
 start see its `EMAIL`, its `environment`, `LANG` and its umask.
+
 ## libslinit-login
 
 `make test-lib` runs every call of the library against a fixture
@@ -130,7 +153,9 @@ private namespace and asks libelogind and this library the same
 questions, then compares the journal and sd-daemon calls by what reaches
 `/dev/log` and `NOTIFY_SOCKET`. Every line must match. It asks only the
 calls libelogind 252 has; the newer ones (`sd_pidfd_*` and the rest) have
-no libelogind answer to compare with. `tests/lib/differential -p`
+no libelogind answer to compare with. It needs unprivileged user
+namespaces; where AppArmor refuses them (Ubuntu runners), run it in a
+privileged container, as CI does. `tests/lib/differential -p`
 does the same for every process in `/proc`, for a live system.
 [docs/LIBSLINIT-LOGIN.md](LIBSLINIT-LOGIN.md) has what it found.
 
@@ -138,7 +163,8 @@ does the same for every process in `/proc`, for a live system.
 half-migrated system: elogind 252's own `pam_elogind.so` (Alpine's)
 against slinit-logind, through a console, a greeter, the user on the
 greeter's VT, ssh, an X display and an incomplete session; each must get
-a session. It removes the package's D-Bus activation file first and
+a session. It runs in a throwaway privileged Alpine 3.22 container, which
+packages elogind 252. It removes the package's D-Bus activation file first and
 checks that slinit-logind, not an activated elogind, owns
 `org.freedesktop.login1`: without that, every login passed whatever the
 daemon under test did.
@@ -157,9 +183,23 @@ are not.
 
 ## In CI
 
-`.github/workflows/tests.yml` runs all of the above on every push and
-pull request, with gcc and clang, the two static analysers (clang's
-`scan-build` and `gcc -fanalyzer`), the manual pages through mandoc,
-the build as a packager does it, the fuzzer, the real-daemon cases,
-libslinit-login's tests and its comparison with Void's libelogind 252.39,
-and again on musl (Alpine 3.22).
+`.github/workflows/tests.yml` runs on every pull request and every push
+to `main` (and by hand, `workflow_dispatch`). Its jobs:
+
+| Job | Runs |
+|---|---|
+| `build` (gcc, clang) | the build with `-Werror`, `make check`, `test`, `test-audit`, `test-san`, `check-lib`, `test-lib`, then the build and `install` the way a packager passes `CFLAGS` and `LDFLAGS` |
+| `static-analysis` | clang's `scan-build --status-bugs`, `gcc -fanalyzer -Werror`, `make lint-man` |
+| `e2e` | `make e2e` as the runner's user, then as root (the capability cases) |
+| `real-daemon` | the e2e cases against slinit-logind built from `SLINIT_TAG`, with `SLPAM_E2E_LIMITS=1`; `tests/integration/container.sh`; `tests/integration/pam-elogind.sh` |
+| `elogind` | the e2e cases against Alpine 3.22's elogind |
+| `libelogind-differential` | `tests/lib/differential.sh` against Void's libelogind 252.39, pinned by checksum |
+| `audit-differential` | `tests/audit-differential/run.sh` on Ubuntu 24.04, sshd included |
+| `fuzz` | `make fuzz FUZZ_SECONDS=120` |
+| `musl` | on Alpine 3.22: the `-Werror` build, `check`, `test`, `test-audit`, `check-lib`, the library's unit tests without sanitizers, `e2e` (minus the heap check, which needs glibc's `mallinfo2`) |
+
+`tests/lib/differential -p` is not run: it needs a live system.
+
+`.github/workflows/tarball-verify.yml` runs on a pushed `v*` tag (or by
+hand): it builds and tests the archive GitHub generates for the tag, the
+one the xbps template fetches, rather than the git checkout.
