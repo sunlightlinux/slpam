@@ -1,5 +1,5 @@
 .\" SPDX-License-Identifier: Apache-2.0
-.Dd December 1, 2026
+.Dd December 2, 2026
 .Dt PAM_SLINIT 8
 .Os Sunlight Linux
 .Sh NAME
@@ -140,12 +140,14 @@ alone.
 .Pp
 A session also ends when its leader process exits.
 .Ss Return values
+At session open:
 .Bl -tag -width Ds
 .It Er PAM_SUCCESS
 The session was registered, or there was nothing to register:
 class
 .Ql none ,
-or the daemon answered that the caller is already in a session
+a session already open on this handle (logged as a warning), or the
+daemon answered that the caller is already in a session
 .Pq Sy SessionBusy , Sy AlreadySessionMember ,
 as for
 .Xr su 1
@@ -153,10 +155,22 @@ and
 .Xr sudo 8
 inside a login.
 .It Er PAM_SESSION_ERR
-The system bus or the daemon could not be reached, the daemon refused the
-session or did not answer in time, or setting up its environment failed.
+PAM gave no user name, the system bus or the daemon could not be
+reached, the daemon refused the session or did not answer in time, or
+setting up its environment failed.
 .It Er PAM_USER_UNKNOWN
 The user is not in the password database.
+.It Er PAM_BUF_ERR
+Out of memory.
+.El
+.Pp
+At session close:
+.Bl -tag -width Ds
+.It Er PAM_SUCCESS
+The session was released, or this handle created none to release.
+.It Er PAM_SESSION_ERR
+The release did not reach the daemon, or the daemon refused it; the
+session still ends when its leader exits.
 .It Er PAM_BUF_ERR
 Out of memory.
 .El
@@ -535,6 +549,9 @@ tagged with the service name.
 With
 .Cm debug ,
 every call and its answer is logged.
+.Pa docs/TROUBLESHOOTING.md ,
+in the source distribution, lists every message, what it means and what
+to do about it.
 .Sh SEE ALSO
 .Xr pam_set_data 3 ,
 .Xr pam.conf 5 ,
