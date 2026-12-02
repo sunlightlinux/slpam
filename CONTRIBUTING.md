@@ -30,14 +30,26 @@ So:
 ## Building
 
 ```sh
-make          # builds src/pam_slinit.so
+make          # builds src/pam_slinit.so, tools/slpam-audit, lib/libslinit-login.so.0
 make check    # asserts what the built object is: symbols, link flags, libraries
 make test     # the rules that need neither PAM nor a bus
 make e2e      # the module in a PAM application, against a mock slinit-logind
 ```
 
 Needs `libpam` and `libdbus-1` headers — `pam-devel` and `dbus-devel` on
-Sunlight and Void.
+Sunlight and Void. `make e2e` also needs `dbus-daemon` and python3 with
+`dbus` and `gi`.
+
+Depending on what the change touches, run as well:
+
+| Change in | Also run |
+|---|---|
+| `tools/` (`slpam-audit`) | `make test-audit`, and `tests/audit-differential/run.sh` (as root, in a container) for how it reads pam.d or `sshd_config` |
+| `lib/`, `include/` (libslinit-login) | `make check-lib test-lib`, and `tests/lib/differential.sh` against a libelogind |
+| a parser | `make test-san`, and `make fuzz` (clang) |
+| `man/` | `make lint-man` (mandoc) |
+
+[docs/TESTING.md](docs/TESTING.md) says what each one covers.
 
 `make check` is not decoration. `-fvisibility=hidden` with `PAM_EXTERN`,
 which carries no visibility of its own, produces an object that links
