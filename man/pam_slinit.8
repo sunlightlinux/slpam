@@ -211,7 +211,7 @@ for root,
 for a system user's session that is not graphical and for a regular
 user's in an area,
 .Ql background-light
-for such users' background sessions, else
+for the background sessions of all of these, root's included, else
 .Ql user
 or
 .Ql background .
@@ -375,8 +375,16 @@ the system bus address is fixed when the module is built.
 .Ev XDG_AREA ,
 .Ev HOME ,
 and the three shell variables above.
-A variable the module has no value
-for is removed rather than left as an earlier module set it.
+.Ev XDG_SESSION_DESKTOP ,
+.Ev XDG_SEAT
+and
+.Ev XDG_AREA
+are removed when the module has no value for them, rather than left as
+an earlier module set them.
+The others are only ever set: a value already in the PAM environment
+stays when the session has none, except that an area login with no
+runtime directory removes
+.Ev XDG_RUNTIME_DIR .
 .Sh RESOURCE LIMITS
 A module earlier in the stack can give the session resource limits by
 storing strings with

@@ -118,12 +118,13 @@ looks the same to slinit-logind whichever module registered it
   from the uid: 0 and 65534 intrinsic, up to 999 system, 60578-60705 and
   61184-65519 dynamic): for root, `user-early`; for another intrinsic,
   system or dynamic user, `user-light` unless the session is graphical
-  (`x11`, `wayland`, `mir`), and `background-light` for `background`; for
-  a regular user logging into an area, `user-light` or
-  `background-light`. A light class gets no user service manager from
-  slinit-logind (since 4.8.0 it starts one, as systemd starts
-  `user@UID.service`), and an early one may log in before the system is
-  up. cron and ssh set their class themselves, so it stays. A daemon
+  (`x11`, `wayland`, `mir`); for any of them, root included,
+  `background-light` for `background`; for a regular user logging into
+  an area, `user-light` or `background-light`. A light class gets no
+  user service manager from slinit-logind (since 4.8.0 it starts one, as
+  systemd starts `user@UID.service`), and an early one may log in before
+  the system is up. cron and ssh set their class themselves, so it
+  stays. A daemon
   that does not know these classes (elogind 252, systemd-logind before
   v256) refuses them; the module then registers the session as `user`
   or `background`, with a warning, as it did before it picked them;
@@ -143,8 +144,13 @@ It then exports `XDG_SESSION_ID`, `XDG_SESSION_TYPE`, `XDG_SESSION_CLASS`,
 `XDG_SESSION_DESKTOP`, `XDG_SEAT`, `XDG_VTNR`, and, when the session
 belongs to the user being logged in and its runtime directory exists and
 is theirs, `XDG_RUNTIME_DIR` — plus `DBUS_SESSION_BUS_ADDRESS` if a user
-bus is listening at `$XDG_RUNTIME_DIR/bus`. A variable with no value is
-removed rather than left as an earlier module set it.
+bus is listening at `$XDG_RUNTIME_DIR/bus`. `XDG_SESSION_DESKTOP` and
+`XDG_SEAT` with no value, and `XDG_AREA` when there is no area, are
+removed rather than left as an earlier module set them. `XDG_VTNR`,
+`XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS` are only ever set: when
+the session has no VT, no runtime directory of this user's, or no user
+bus, a value already in the PAM environment stays (an area login with no
+runtime directory is the exception: its `XDG_RUNTIME_DIR` is removed).
 
 A `SessionBusy` answer is success with no session variables exported:
 there is nothing to open. systemd-logind sends it for a caller already in
@@ -191,11 +197,12 @@ happens when no session was registered.
   to get it is logged and the login goes on.
 - **Areas.** `area=work` (or `XDG_AREA`) logs the user into
   `~/Areas/work`: `HOME` points there, `XDG_AREA` is set, and
-  `XDG_RUNTIME_DIR` becomes `<runtime>/Areas/work`, created if missing.
-  The area must be a directory the user owns; if not, they are told and
-  get their ordinary home. `src/area.c`: the runtime directory belongs to
-  the user, so each level is opened without following symlinks and a new
-  directory is renamed into place only once its ownership is right.
+  `XDG_RUNTIME_DIR` becomes `<runtime>/Areas/work`, created if missing
+  (if it cannot be, the login fails). The area must be a directory the
+  user owns; if not, they are told and get their ordinary home.
+  `src/area.c`: the runtime directory belongs to the user, so each level
+  is opened without following symlinks and a new directory is renamed
+  into place only once its ownership is right.
 - **Session markers.** For a `tty` session with a terminal on stdout and
   `TERM` not `dumb`, the OSC 3008 `start` sequence is written at open and
   its `end` at close (`src/osc.c`).
@@ -316,8 +323,9 @@ When Varlink is used, and what each answer means:
   `pam_systemd`'s `can_use_varlink()` decides. Its extra devices are then
   exported and not sent.
 - **No socket, nothing listening, not a socket** (`ENOENT`,
-  `ECONNREFUSED`, `ENOTSOCK`): D-Bus, with a line only under `debug`.
-  That is slinit-logind 4.10.0 and before, and elogind.
+  `ECONNREFUSED`, `ENOTSOCK`, `ENOTDIR`): D-Bus, with a line only under
+  `debug`. That is slinit-logind 4.10.0 and before, and elogind. Any
+  other error from the connect is D-Bus too, with a warning.
 - **A full listen queue** (`EAGAIN` from a connect that does not block):
   D-Bus, with a warning. Nothing was sent, so nothing can have been
   created, and the D-Bus path has bounds of its own.
