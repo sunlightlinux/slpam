@@ -23,7 +23,6 @@ make through libelogind, from slinit-logind's records, so that
 | **Requires** | `libpam` and `libdbus-1` (`pam-devel`, `dbus-devel` to build); the built module needs exactly libc, libdbus-1 and libpam |
 | **License** | [Apache 2.0](LICENSE), except the functions `slpam-audit` ported from Linux-PAM (`tools/pamconf.c`) and OpenSSH (`tools/sshconf.c`), under their own licences ([NOTICE](NOTICE)) |
 
-Part of [Sunlight Linux](https://github.com/sunlightlinux).
 [slinit-logind](https://github.com/sunlightlinux/slinit) already owns
 `org.freedesktop.login1` — sessions, seats, users, inhibitors, sleep;
 this module is the login hook that was missing, and it follows the
@@ -55,6 +54,11 @@ make check           # the built object: two symbols, NODELETE, three libraries
 make check-lib       # the library: its 99 symbols and versions (libelogind's 80, 19 newer), libc only
 sudo make install    # module, slpam-audit, libslinit-login, the manual pages, NOTICE
 ```
+
+`make install-elogind-compat` also links `libelogind.so.0` to
+`libslinit-login.so.0`, for programs already built against libelogind.
+It is separate from `install` because that link replaces a file the
+libelogind package owns ([docs/LIBSLINIT-LOGIN.md](docs/LIBSLINIT-LOGIN.md)).
 
 | Installed | Default path (`PREFIX=/usr`) |
 |---|---|
@@ -90,6 +94,10 @@ well; `--migrate` changes them too, and
 [docs/MIGRATING.md](docs/MIGRATING.md) lists them. On Sunlight,
 pam-base 0.4_5 already has this line.
 
+No `XDG_SESSION_ID`? Add `debug` to the module's line, log in again and
+read the log: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) explains
+every message the module writes.
+
 ## What it does
 
 | Area | Behaviour |
@@ -121,8 +129,9 @@ The module opens and releases sessions, and is in use on Sunlight:
 [pam-base 0.4_5](https://github.com/sunlightlinux/slpkgs/blob/21a8fc38ba87061cb9328e69643749ba6e5f66a6/srcpkgs/pam-base/files/system-login) names it in `system-login` (and no longer loads
 `pam_dumb_runtime_dir.so` after it), so console and ssh logins go
 through it, and [sddm 0.21.0_3](https://github.com/sunlightlinux/slpkgs/blob/21a8fc38ba87061cb9328e69643749ba6e5f66a6/srcpkgs/sddm/template) names it in `sddm-greeter`. Since
-slpkgs' `next` at [b7a77e0](https://github.com/sunlightlinux/slpkgs/commit/b7a77e033a24afb6455d2c3f60da264ec8f8a05c)
-(2026-11-29) gdm, lightdm and xdm name it too, the desktop metapackages
+slpkgs' `next` of 2026-11-29 (snapshot tag
+[next-2026-11-29-b7a77e033a24](https://github.com/sunlightlinux/slpkgs/tree/next-2026-11-29-b7a77e033a24))
+gdm, lightdm and xdm name it too, the desktop metapackages
 depend on `slpam` instead of `elogind`, and the elogind package is no
 longer needed; a demo VM ran SDDM, GDM and LightDM sessions without it.
 `libelogind` can go as well: since 2026-11-29 slpkgs' `next` has `libslinit-login-elogind`, which provides
@@ -171,6 +180,7 @@ make test-san        # the same under ASan and UBSan
 make test-audit      # slpam-audit against the fixture trees in tests/audit
 make e2e             # the module in a real PAM application, against a mock daemon
 make integration LOGIND=...      # login(1) and sshd against slinit-logind, in Docker
+tests/integration/pam-elogind.sh LOGIND  # elogind's own pam_elogind.so against slinit-logind, in Docker
 tests/audit-differential/run.sh  # slpam-audit against libpam and sshd -T (root, in a container)
 make fuzz            # libFuzzer over the parsers, FUZZ_SECONDS (60) long; needs clang
 make lint-man        # the manual pages through mandoc -Tlint, warnings fatal
@@ -182,8 +192,9 @@ tests/lib/differential.sh LIBELOGIND  # libslinit-login against libelogind, answ
 with `SLPAM_E2E_LOGIND` or `SLPAM_E2E_ELOGIND` naming a daemon, and as
 root in a privileged container, it runs the same cases against the real
 slinit-logind or elogind. Nothing touches the machine's own `/etc/pam.d`
-or bus. CI runs all of it on every push, with gcc and clang, two static
-analysers and on musl. None of it shows a display manager or a console
+or bus. CI runs all of it, except `tests/lib/differential -p` (a live
+system), on every pull request and every push to `main`, with gcc and
+clang, two static analysers and on musl. None of it shows a display manager or a console
 login on a real VT. [docs/TESTING.md](docs/TESTING.md) has what each
 suite covers.
 
