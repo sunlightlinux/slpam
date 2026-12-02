@@ -15,6 +15,16 @@
   below is left as it was cut. The module itself is unaffected: against
   4.10.0 it registers over D-Bus, as against 4.9.0.
 
+### Documentation
+
+- `man slpam-audit` lists the one-letter options (`-r`, `-s`, `-q`,
+  `-j`, `-m`, `-h`), the `root` key of `--json`, and every case that
+  exits 2. `man pam_slinit` gives what closing a session returns.
+- MIGRATING's example diff for Void's `system-login` kept the leading
+  `-` of the line only in the text; the diff dropped it. It now shows
+  what `slpam-audit --migrate` prints.
+- TESTING says what each make target and each CI job runs.
+
 ## 1.14.0 — 2026-12-01
 
 A minor release. Sessions are registered over systemd's Varlink
