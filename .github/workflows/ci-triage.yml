@@ -1,0 +1,50 @@
+# When one of the workflows listed below fails, ask Claude what broke and
+# put the answer in this run's summary and log.
+#
+# Why this exists: a red run means opening each failed job and scrolling
+# to the line that matters. This reads the tail of every failed job and
+# writes a short triage: which job and step, the probable cause, the log
+# lines that show it, and what to look at next.
+#
+# The work is done by slinit's reusable workflow, so there is one copy of
+# the prompt, the log collection and the API request for all the
+# sunlightlinux repositories; what is here is the trigger and a paragraph
+# telling the model what this project and its CI are. It is advice, not
+# a gate: nothing depends on it, and a missing key or a failed request
+# ends in a warning. See the comments in
+# sunlightlinux/slinit/.github/workflows/ci-triage.yml for the security
+# reasoning (no checkout, no tools, read-only token).
+#
+# Setup: repository secret ANTHROPIC_API_KEY.
+name: CI triage
+
+on:
+  workflow_run:
+    workflows:
+      - "slpam tests"
+      - "Tarball verification"
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  triage:
+    if: github.event.workflow_run.conclusion == 'failure'
+    uses: sunlightlinux/slinit/.github/workflows/ci-triage.yml@main
+    with:
+      about: >-
+        slpam, a PAM module written in C (pam_slinit.so) that registers login
+        sessions with slinit-logind over the org.freedesktop.login1 D-Bus API,
+        plus libslinit-login, a library offering the sd-login API to programs
+        built against libelogind. "slpam tests" has these jobs: build (gcc and
+        clang, warnings as errors, the unit tests); static-analysis; e2e (the
+        module loaded into a real PAM application, talking to a mock login1
+        daemon written in Python); real-daemon (the same against the real
+        slinit-logind); elogind and libelogind-differential (behaviour compared
+        with elogind and libelogind); audit-differential; fuzz; musl (build and
+        tests against musl libc). "Tarball verification" runs when a release is
+        created: it builds the published tarball, not the git checkout, and
+        runs its tests.
+    secrets: inherit
