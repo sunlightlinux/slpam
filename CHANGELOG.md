@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+## 1.15.0 — 2026-12-05
+
+A minor release, for one change a session can see: `XDG_VTNR` is removed
+when the daemon gives the session no VT, as `XDG_SEAT` already was. The
+rest corrects documents: which slinit-logind release serves what 1.14.0
+described (4.11.0, not 4.10.0), and the manuals, `slpam-audit --help`
+and the guides where they disagreed with the code.
+
+What an upgrade changes: a session the daemon registers without a seat
+and a VT no longer carries the `XDG_VTNR` its display manager asked
+for. Nothing else in the module, the library or `slpam-audit`'s checks
+behaves differently.
+
+Tested at the cut: `make check`, `make test`, `make test-san`,
+`make test-audit` and `make e2e` (the mock daemon; the cases that need
+root or a real daemon skip). No login against a running slinit-logind
+or elogind was repeated for this release.
+
 ### Fixed
 
 - **1.14.0 named the wrong slinit-logind release.** Its notes, README,
@@ -25,7 +43,8 @@
 
 - `man slpam-audit` lists the one-letter options (`-r`, `-s`, `-q`,
   `-j`, `-m`, `-h`), the `root` key of `--json`, and every case that
-  exits 2. `man pam_slinit` gives what closing a session returns.
+  exits 2; `slpam-audit --help` prints the same. `man pam_slinit` gives
+  what closing a session returns.
 - MIGRATING's example diff for Void's `system-login` kept the leading
   `-` of the line only in the text; the diff dropped it. It now shows
   what `slpam-audit --migrate` prints.
