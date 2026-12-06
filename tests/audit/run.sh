@@ -13,6 +13,12 @@ here=$(cd "$(dirname "$0")" && pwd)
 fail=0
 n=0
 
+# Some findings are about a file's mode, and Git keeps none but the
+# executable bit: a tree checked out under umask 002 has every fixture
+# writable by its group, and each user record is then reported for that
+# instead of for what the case is about.
+chmod -R go-w "$here"/*/root
+
 for dir in "$here"/*/; do
 	name=$(basename "$dir")
 	[ -d "$dir/root" ] || [ -f "$dir/rc" ] || continue
