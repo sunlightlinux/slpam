@@ -5,7 +5,7 @@
 [![Language: C](https://img.shields.io/badge/language-C-555)](src)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-<sub>Part of **[Sunlight Linux](https://github.com/sunlightlinux)** · [slinit](https://github.com/sunlightlinux/slinit) · **slpam** · [slinstaller](https://github.com/sunlightlinux/slinstaller) · [slkernel](https://github.com/sunlightlinux/slkernel) · [slpkgs](https://github.com/sunlightlinux/slpkgs) · [sldocs](https://github.com/sunlightlinux/sldocs) · [slmanifests](https://github.com/sunlightlinux/slmanifests)</sub>
+<sub>Part of **[Sunlight Linux](https://github.com/sunlightlinux)** · [slinit](https://github.com/sunlightlinux/slinit) · **slpam** · [slinstaller](https://github.com/sunlightlinux/slinstaller) · [slkernel](https://github.com/sunlightlinux/slkernel) · [slpkgs](https://github.com/sunlightlinux/slpkgs) · [slxbps](https://github.com/sunlightlinux/slxbps) · [sldocs](https://github.com/sunlightlinux/sldocs) · [slmanifests](https://github.com/sunlightlinux/slmanifests)</sub>
 
 **The PAM module that registers logins with slinit-logind, so a system
 can log users in without `pam_elogind.so`.** `pam_slinit.so` is loaded
