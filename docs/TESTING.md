@@ -200,6 +200,14 @@ to `main` (and by hand, `workflow_dispatch`). Its jobs:
 
 `tests/lib/differential -p` is not run: it needs a live system.
 
+Every job there runs on Ubuntu or Alpine. The [`Jenkinsfile`](../Jenkinsfile)
+at the root runs the gcc leg of `build` on a Sunlight build machine,
+against the distribution's own PAM, libdbus and C library, on every
+branch and pull request: the `-Werror` build, `check`, `test`,
+`test-audit`, `test-san`, `check-lib` and `test-lib`. A failed run is
+posted to ntfy. clang, the static analysers and the end-to-end jobs stay
+in `tests.yml`.
+
 `.github/workflows/tarball-verify.yml` runs on a pushed `v*` tag (or by
 hand): it builds and tests the archive GitHub generates for the tag, the
 one the xbps template fetches, rather than the git checkout.
