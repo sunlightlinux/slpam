@@ -10,8 +10,9 @@
 **The PAM module that registers logins with slinit-logind, so a system
 can log users in without `pam_elogind.so`.** `pam_slinit.so` is loaded
 into `login`, `sshd`, `su` and display managers; at session open it calls
-`CreateSession` on `org.freedesktop.login1`, and at close
-`ReleaseSession`. `slpam-audit` checks a system's PAM stacks before and
+`CreateSession` over Varlink `io.systemd.Login`, as pam_systemd does, or
+on `org.freedesktop.login1` when there is no Varlink service or there
+are resource limits to send, and at close `ReleaseSession`. `slpam-audit` checks a system's PAM stacks before and
 after the change, and prints the change itself as a diff (`--migrate`). `libslinit-login` answers the sd-login calls programs
 make through libelogind, from slinit-logind's records, so that
 `libelogind.so.0` can go too ([docs/LIBSLINIT-LOGIN.md](docs/LIBSLINIT-LOGIN.md)).
