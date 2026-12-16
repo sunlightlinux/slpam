@@ -1639,4 +1639,7 @@ class Credentials(Case):
 
 
 if __name__ == "__main__":
+    # A user record others may write is refused, and umask 002 would write
+    # the tests' own that way.
+    os.umask(0o022)
     unittest.main(verbosity=2)
