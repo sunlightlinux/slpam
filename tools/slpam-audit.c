@@ -40,6 +40,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 
+#include "../src/area.h"
 #include "../src/context.h"
 #include "../src/options.h"
 #include "../src/userrecord.h"
@@ -643,7 +644,8 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
 {
         struct stack session = { 0 }, auth = { 0 };
         const struct pamline *slinit = NULL;
-        bool has_area = false;
+        const char *area;
+        bool has_area;
         size_t at = 0;
 
         load(service, "session", service, 0, &session, NULL, 0);
@@ -697,7 +699,8 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
         }
         (*checked)++;
         check_user_env(&auth, &session, at, service, ERROR, "pam_slinit.so");
-        has_area = arg_value(slinit, "area") != NULL;
+        area = arg_value(slinit, "area");
+        has_area = slpam_area_name_ok(area);
 
         for (size_t i = 0; i < session.n; i++) {
                 const struct pamline *l = &session.lines[i];
@@ -761,6 +764,16 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
                                "pam_slinit.so: desktop= has a quote, a backslash or a control "
                                "character, which systemd-logind and slinit-logind refuse; the module "
                                "leaves it out and the session has no desktop");
+                /* Empty is no area, on purpose: it turns off a user record's defaultArea. */
+                if (area != NULL && *area != '\0' && !has_area)
+                        report(slinit->file, slinit->lineno, service, WARNING,
+                               "pam_slinit.so: area=%s is not the name of a directory in ~/Areas; "
+                               "the module ignores it and logs into the home directory", area);
+                if (o.inhibit != NULL && *o.inhibit != '\0' && !slpam_inhibit_known(o.inhibit))
+                        report(slinit->file, slinit->lineno, service, WARNING,
+                               "pam_slinit.so: inhibit=%s is not a ':'-separated list of what can be "
+                               "inhibited (shutdown, sleep, idle, handle-power-key, ...): the lock is "
+                               "refused, and logins go on without it", o.inhibit);
         }
         if (strcmp(slinit->control, "required") == 0 || strcmp(slinit->control, "requisite") == 0)
                 report(slinit->file, slinit->lineno, service, NOTE,

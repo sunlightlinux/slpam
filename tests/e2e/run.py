@@ -833,6 +833,9 @@ class NotTrusted(Case):
         self.assertEqual(r.status, 0, "the process was ended by signal %d" % -r.status)
         self.assertEqual(r.called("Inhibit")[0]["why"], "Active PAM session")
 
+        # Empty asks for no lock, as an empty area= asks for no area.
+        self.assertEqual(self.login(options="inhibit=").called("Inhibit"), [])
+
         r = self.login(pamenv=[b"XDG_SESSION_INHIBIT=\xff"])
         self.assertEqual(r.status, 0, "the process was ended by signal %d" % -r.status)
         self.assertEqual(r.called("Inhibit"), [])

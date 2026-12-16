@@ -30,7 +30,8 @@ Where the configuration comes from:
 - `json.sh` runs `--json` on every fixture above: valid JSON, the text
   run's counts and exit status, and a file name that is not UTF-8.
 - `bad-session-args`: a `class=`, `type=` and `desktop=` the daemon
-  refuses, on a `required` line and an `optional` one.
+  refuses, on a `required` line and an `optional` one, and an `area=` and
+  an `inhibit=` that do nothing (empty ones ask for nothing, and are fine).
 - Everything else is written for the one thing it checks; the case's name
   says what.
 

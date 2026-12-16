@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- `slpam-audit` warns about an `area=` the module ignores (a path, `..`)
+  and an `inhibit=` with a word the login daemon refuses, after which no
+  login through the line ever holds the lock.
+
 ### Changed
 
 - **A login whose session fails keeps its limits.** When the module
@@ -34,7 +40,8 @@
   number could have been another file's. No program is known to do that;
   `pam_systemd` took the same precaution.
 - `area=` with nothing after it, which turns off a user record's
-  `defaultArea`, was logged at every login as an invalid file name.
+  `defaultArea`, was logged at every login as an invalid file name, and an
+  empty `inhibit=` asked the daemon for a lock on nothing, which it refuses.
 
 ## 1.15.0 — 2026-12-05
 

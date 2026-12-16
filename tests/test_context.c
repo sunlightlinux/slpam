@@ -515,6 +515,18 @@ static void test_daemon_accepts(void)
         static const char *const desktops_ok[] = { NULL, "", "GNOME", "KDE:*?[", "Plasma 6", "\xc3\xa9t\xc3\xa9" };
         static const char *const desktops_bad[] = { "a\"b", "a'b", "a\\b", "a\nUID=0", "a\tb", "a\x7f" };
 
+        static const char *const inhibits_ok[] = { "sleep", "shutdown:sleep", "idle:handle-lid-switch",
+                                                    "handle-power-key:handle-suspend-key:handle-hibernate-key:"
+                                                    "handle-reboot-key" };
+        static const char *const inhibits_bad[] = { NULL, "", "suspend", "sleep:", ":sleep", "sleep::idle",
+                                                     "shutdown,sleep", "handle", "Sleep", "sleep " };
+
+        for (size_t i = 0; i < SLPAM_TEST_N(inhibits_ok); i++)
+                if (!slpam_inhibit_known(inhibits_ok[i]))
+                        printf("FAIL inhibit %s refused\n", show(inhibits_ok[i])), failures++;
+        for (size_t i = 0; i < SLPAM_TEST_N(inhibits_bad); i++)
+                if (slpam_inhibit_known(inhibits_bad[i]))
+                        printf("FAIL inhibit %s accepted\n", show(inhibits_bad[i])), failures++;
         for (size_t i = 0; i < SLPAM_TEST_N(types_ok); i++)
                 if (!slpam_session_type_known(types_ok[i]))
                         printf("FAIL type %s refused\n", show(types_ok[i])), failures++;

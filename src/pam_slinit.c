@@ -794,7 +794,7 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
         if (r != PAM_SUCCESS)
                 goto out;
 
-        if (inhibit != NULL)
+        if (!slpam_empty(inhibit))
                 acquire_inhibit_lock(handle, &o, inhibit, inhibit_why, c.service);
 
         /* The variable is what reaches a compositor, whichever way the session was registered. */

@@ -49,6 +49,29 @@ bool slpam_desktop_safe(const char *desktop)
         return true;
 }
 
+bool slpam_inhibit_known(const char *what)
+{
+        static const char *const known[] = {
+                "shutdown", "sleep", "idle", "handle-power-key", "handle-suspend-key",
+                "handle-hibernate-key", "handle-lid-switch", "handle-reboot-key",
+        };
+
+        if (what == NULL)
+                return false;
+        for (;;) {
+                size_t len = strcspn(what, ":"), i;
+
+                for (i = 0; i < sizeof(known) / sizeof(known[0]); i++)
+                        if (strlen(known[i]) == len && strncmp(what, known[i], len) == 0)
+                                break;
+                if (i == sizeof(known) / sizeof(known[0]))
+                        return false;
+                if (what[len] == '\0')
+                        return true;
+                what += len + 1;
+        }
+}
+
 bool slpam_bus_unix_socket(const char *address, char *out, size_t n, bool *abstract)
 {
         const char *v, *end;

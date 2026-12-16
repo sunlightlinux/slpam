@@ -242,6 +242,8 @@ otherwise the user is told and gets the home directory.
 becomes
 .Pa <runtime>/Areas/ Ns Ar area ,
 created if needed.
+Empty, it asks for no area, also when the user record has a
+.Sy defaultArea .
 .It Cm inhibit= Ns Ar what
 A colon-separated list of
 .Ql shutdown ,
@@ -251,7 +253,9 @@ A colon-separated list of
 and the like:
 take a block-mode inhibitor lock on these for as long as the
 session is open.
-Failing to get the lock is logged and the login goes on.
+Failing to get the lock, for a word the daemon does not know among other
+reasons, is logged and the login goes on.
+Empty, it asks for no lock.
 .It Cm inhibit-why= Ns Ar why
 The reason shown for that lock;
 by default

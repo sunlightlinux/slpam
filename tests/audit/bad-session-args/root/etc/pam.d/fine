@@ -1,1 +1,1 @@
-session optional pam_slinit.so class=greeter type=wayland desktop=GNOME:*
+session optional pam_slinit.so class=greeter inhibit=shutdown:handle-lid-switch type=wayland desktop=GNOME:*

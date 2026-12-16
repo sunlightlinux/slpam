@@ -122,6 +122,13 @@ bool slpam_session_class_known(const char *session_class);
 bool slpam_desktop_safe(const char *desktop);
 
 /*
+ * Whether Inhibit takes what: a ':'-separated list of systemd's
+ * operations (shutdown, sleep, idle, handle-*), none of them empty, as
+ * inhibit_what_from_string() there and slinit-logind read it.
+ */
+bool slpam_inhibit_known(const char *what);
+
+/*
  * The socket a D-Bus address names, when it is one plain unix:path= or
  * unix:abstract= address: the name into out (n bytes), *abstract set, and
  * true. False for anything else (another transport, several addresses,
