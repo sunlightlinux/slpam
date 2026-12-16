@@ -141,7 +141,10 @@ int slpam_area_runtime(const char *runtime, const char *area, uid_t uid, gid_t g
         if (one < 0)
                 return one;
         close(one);
-        if (asprintf(path, "%s/Areas/%s", runtime, area) < 0)
+        if (asprintf(path, "%s/Areas/%s", runtime, area) < 0) {
+                /* What it leaves there is undefined, and the caller frees it. */
+                *path = NULL;
                 r = -ENOMEM;
+        }
         return r;
 }
