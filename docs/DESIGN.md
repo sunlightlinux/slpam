@@ -171,6 +171,17 @@ naming a session that no longer exists. Type, class and desktop stay,
 since they describe what was asked for and a display manager sets them
 before the module runs.
 
+A login that fails, at registration or later, still gets the capability
+sets of the module's arguments and what the user record says (below).
+With `optional` on the line it goes on, and what the administrator took
+away must not depend on slinit-logind being there, nor on the user, who
+owns the directory an area's runtime directory is made in. `pam_systemd`
+skips them when it fails; it does not fail, though, when there is no
+logind at all. Root is no exception: an ssh login to repair a machine whose
+slinit-logind is down has the bounding set of `sshd`'s line. The nice level
+is the one setting that adds up, so it is applied once for a handle
+(`slinit.nice`).
+
 Class `none`, from `class=none` or `XDG_SESSION_CLASS=none`, registers
 nothing and succeeds.
 
@@ -190,7 +201,9 @@ read. `pam_systemd` needs no such retry: it ships with its logind.
 ## What else it does, as `pam_systemd` does
 
 Checked against systemd v262 (`src/login/pam_systemd.c`). All of it also
-happens when no session was registered.
+happens when there was no session to register (class `none`,
+`SessionBusy`). When registering one fails, only the user record and the
+capabilities are applied.
 
 - **`HOME`** is set from the user's passwd entry.
 - **Inhibitor lock.** `inhibit=shutdown:sleep` (or `XDG_SESSION_INHIBIT`),

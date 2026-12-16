@@ -206,26 +206,19 @@ static int put_and_log(pam_handle_t *handle, const struct slpam_options *o, cons
 }
 
 /*
- * pam_systemd's apply_user_record_settings(), in its order: umask, the
- * record's environment, $EMAIL, $TZ (an installed zone only), $LANG and
- * $LANGUAGE (an installed locale only), the nice level, the resource
- * limits, then the capability sets, the record's over the module's
- * arguments. Only a variable that cannot be set fails the login, as there.
+ * What pam_systemd's apply_user_record_settings() does is in two halves
+ * here. This one is the variables, in its order: the record's
+ * environment, $EMAIL, $TZ (an installed zone only), $LANG and $LANGUAGE
+ * (an installed locale only). One that cannot be set fails the login, as
+ * there.
  */
-static int apply_user_record(pam_handle_t *handle, const struct slpam_options *o,
-                             const struct slpam_user_record *rec)
+static int apply_record_environment(pam_handle_t *handle, const struct slpam_options *o,
+                                    const struct slpam_user_record *rec)
 {
-        uint64_t ambient = o->capability_ambient_set, bounding = o->capability_bounding_set;
         char *s;
         int r;
 
         if (rec != NULL) {
-                if (rec->have_umask) {
-                        umask(rec->umask & 07777);
-                        if (o->debug)
-                                pam_syslog(handle, LOG_DEBUG, "umask %04o from the user record",
-                                           (unsigned) rec->umask);
-                }
                 for (char **e = rec->environment; e != NULL && *e != NULL; e++)
                         if ((r = put_and_log(handle, o, *e)) != PAM_SUCCESS)
                                 return r;
@@ -287,7 +280,39 @@ static int apply_user_record(pam_handle_t *handle, const struct slpam_options *o
                                 }
                         }
                 }
-                if (rec->have_nice) {
+        }
+        return PAM_SUCCESS;
+}
+
+/*
+ * The other half, the process itself: umask, the nice level, the resource
+ * limits, then the capability sets, the record's over the module's
+ * arguments. Nothing here fails the login, and nothing that fails the
+ * login may skip it: with `optional` on the module's line, the usual
+ * control, such a login goes on, and what the administrator took from the
+ * user must not come back with it.
+ */
+static void apply_process_settings(pam_handle_t *handle, const struct slpam_options *o,
+                                   const struct slpam_user_record *rec)
+{
+        uint64_t ambient = o->capability_ambient_set, bounding = o->capability_bounding_set;
+        const void *niced = NULL;
+
+        if (rec != NULL) {
+                if (rec->have_umask) {
+                        umask(rec->umask & 07777);
+                        if (o->debug)
+                                pam_syslog(handle, LOG_DEBUG, "umask %04o from the user record",
+                                           (unsigned) rec->umask);
+                }
+                /*
+                 * Once for a handle: nice() adds, so a second line of this
+                 * module in the stack, or a second open, would add it again.
+                 * The rest may be set twice, and a second line's bounding
+                 * set has to be.
+                 */
+                if (rec->have_nice && pam_get_data(handle, SLPAM_DATA_NICE, &niced) != PAM_SUCCESS) {
+                        (void) pam_set_data(handle, SLPAM_DATA_NICE, (void *) "nice", NULL);
                         errno = 0;
                         if (nice(rec->nice_level) == -1 && errno != 0)
                                 pam_syslog(handle, LOG_WARNING, "cannot set the nice level to %d, ignoring: %s",
@@ -314,7 +339,6 @@ static int apply_user_record(pam_handle_t *handle, const struct slpam_options *o
                         bounding = rec->capability_bounding_set;
         }
         apply_capabilities(handle, o, ambient, bounding);
-        return PAM_SUCCESS;
 }
 
 /*
@@ -618,7 +642,7 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
         bool class_asked;
         const struct passwd *pw;
         char *area = NULL, *runtime = NULL, *session_id = NULL, *extra = NULL;
-        bool on_tty, environment_set = false, have_record = false;
+        bool on_tty, environment_set = false, have_record = false, record_tried = false;
         struct slpam_user_record record = { 0 };
         int r;
 
@@ -737,11 +761,12 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
          * below rewrite under them.
          */
         on_tty = strcmp(c.type, "tty") == 0;
-        if (area_name != NULL) {
+        /* Empty, as in `area=`, asks for no area, over the record's default one. */
+        if (!slpam_empty(area_name)) {
                 area = strdup(area_name);
                 if (area == NULL) {
-                        slpam_user_record_free(&record);
-                        return PAM_BUF_ERR;
+                        r = PAM_BUF_ERR;
+                        goto out;
                 }
                 if (!slpam_area_name_ok(area)) {
                         pam_syslog(handle, LOG_WARNING, "area '%s' is not a valid file name, ignoring", area);
@@ -759,9 +784,8 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
         if (extra_env != NULL) {
                 extra = strdup(extra_env);
                 if (extra == NULL) {
-                        free(area);
-                        slpam_user_record_free(&record);
-                        return PAM_BUF_ERR;
+                        r = PAM_BUF_ERR;
+                        goto out;
                 }
         }
 
@@ -782,10 +806,15 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
                 environment_set = true;
                 r = slpam_setup_environment(handle, flags, &o, pw, runtime, area);
         }
-        if (r == PAM_SUCCESS)
-                r = apply_user_record(handle, &o, have_record ? &record : NULL);
-        if (r == PAM_SUCCESS && on_tty)
-                slpam_marker_open(handle, &o, pw, session_id);
+        if (r == PAM_SUCCESS) {
+                record_tried = true;
+                r = apply_record_environment(handle, &o, have_record ? &record : NULL);
+        }
+        if (r == PAM_SUCCESS) {
+                apply_process_settings(handle, &o, have_record ? &record : NULL);
+                if (on_tty)
+                        slpam_marker_open(handle, &o, pw, session_id);
+        }
 out:
         if (r != PAM_SUCCESS) {
                 static const char *const of_the_session[] = {
@@ -814,6 +843,15 @@ out:
                 (void) release_created(handle, &o);
                 close_session_fifo(handle);
                 (void) pam_set_data(handle, SLPAM_DATA_INHIBIT_FD, NULL, NULL);
+                /*
+                 * Last, so that no limit stands in the way of the release.
+                 * The login may well go on (`optional`), and the user can
+                 * bring the failure about: the directory an area's runtime
+                 * directory is made in is theirs.
+                 */
+                if (!record_tried)
+                        (void) apply_record_environment(handle, &o, have_record ? &record : NULL);
+                apply_process_settings(handle, &o, have_record ? &record : NULL);
         }
         free(area);
         free(extra);

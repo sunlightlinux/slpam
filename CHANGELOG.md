@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### Changed
+
+- **A login whose session fails keeps its limits.** When the module
+  returned an error (slinit-logind or the bus down, a refused session, an
+  area's runtime directory that could not be made), it had not yet applied
+  `default-capability-bounding-set=`, `default-capability-ambient-set=` or
+  the user record. With `optional`, the usual control, that login goes on:
+  a user could start with capabilities, limits and a umask the
+  administrator had taken away. With an area, the user could bring it about
+  themselves, with a file named `Areas` in their runtime directory. The
+  settings are now applied on that path too, and a login without a session
+  gets what one with a session gets.
+  Compatibility: the module still returns `PAM_SESSION_ERR`, and what that
+  means is unchanged: `optional` lets the login go on, `required` refuses
+  it in `login`, `su` and `sshd`, and `sudo` runs its command either way. What
+  changes is a login with the daemon down, root's over ssh among them,
+  which had every capability and now has the line's bounding set. Keep
+  `default-capability-bounding-set=` off a line whose logins are to repair
+  a machine with more than it allows.
+- The user record's nice level is applied once for a PAM handle. Two
+  `pam_slinit.so` lines in a stack added it twice when no session was
+  registered (`sudo` inside a session, a refused registration).
+
 ### Fixed
 
 - At `pam_end` with `PAM_DATA_SILENT`, which `login` and `su` pass in the
@@ -10,6 +33,8 @@
   In an application that closes unknown fds before that call, the stored
   number could have been another file's. No program is known to do that;
   `pam_systemd` took the same precaution.
+- `area=` with nothing after it, which turns off a user record's
+  `defaultArea`, was logged at every login as an invalid file name.
 
 ## 1.15.0 — 2026-12-05
 

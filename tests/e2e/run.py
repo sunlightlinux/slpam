@@ -545,6 +545,22 @@ class UserRecord(Case):
         # The session itself is registered as before.
         self.assertEqual(r.env["XDG_SESSION_ID"], "c7")
 
+    def test_the_record_applies_to_a_login_without_a_session(self):
+        # With `optional` such a login goes on: its umask, limits and
+        # environment must not depend on the login daemon being there.
+        base = self.login(mode="denied")
+        self.record({"umask": 0o027, "niceLevel": 3, "environment": ["PROJECT=blue"],
+                     "resourceLimits": {"RLIMIT_CORE": {"cur": 0, "max": 0}}})
+        r = self.login(mode="denied")
+        self.assertNotEqual(r.opened, PAM_SUCCESS)
+        self.assertEqual((r.umask, r.nice, r.rlimits["CORE"]), (0o027, base.nice + 3, (0, 0)))
+        self.assertEqual(r.env.get("PROJECT"), "blue")
+        self.assertNotIn("XDG_SESSION_ID", r.env)
+        # The nice level adds up, and two lines of the module do not.
+        for mode in ("denied", "busy", "ok"):
+            r = self.login(mode=mode, repeat=2)
+            self.assertEqual(r.nice, base.nice + 3, "two lines, with the daemon's answer %s" % mode)
+
     def test_a_time_zone_that_is_installed(self):
         if not os.path.exists("/usr/share/zoneinfo/UTC"):
             self.skipTest("no /usr/share/zoneinfo/UTC here")
@@ -1017,6 +1033,23 @@ class Capabilities(Case):
         r = self.login(options="default-capability-bounding-set=%s,%d"
                                % (CAP_NAMES[have[0]], have[1]))
         self.assertEqual(r.caps["CapBnd"], (1 << have[0]) | (1 << have[1]))
+
+    def test_the_bounding_set_holds_without_a_session(self):
+        # With `optional`, the usual control, a login whose registration
+        # fails goes on. It must not go on with more than the line allows.
+        bnd, have = self.bounded(1)
+        limited = bnd & ~(1 << have[0])
+        option = "default-capability-bounding-set=~%s" % CAP_NAMES[have[0]]
+        r = self.login(mode="denied", options=option)
+        self.assertNotEqual(r.opened, PAM_SUCCESS)
+        self.assertEqual(r.caps["CapBnd"], limited, "a refused session lifted the bounding set")
+        # Nor may the user lift it: the runtime directory is theirs, and
+        # an area's directory cannot be made through what they planted.
+        os.makedirs(os.path.join(self.home, "Areas", "work"))
+        os.symlink("/nonexistent", os.path.join(self.runtime, "Areas"))
+        r = self.login(options=option + " area=work", fake_home=True)
+        self.assertNotEqual(r.opened, PAM_SUCCESS)
+        self.assertEqual(r.caps["CapBnd"], limited, "the user lifted the bounding set")
 
     def test_a_failure_does_not_fail_the_login(self):
         # Without root the kernel refuses both; the login goes on.

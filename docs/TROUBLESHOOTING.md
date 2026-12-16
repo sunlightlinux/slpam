@@ -25,7 +25,8 @@ or `logread`, depending on the syslog daemon).
 
 Most errors make `pam_open_session` fail (the table says where one does
 not). With `optional` on the module's line
-the login goes on without a session; with `required` it is refused.
+the login goes on without a session; with `required` it is refused,
+except by `sudo`, which does not stop for a session that failed to open.
 
 | Message | Level | Means | Do |
 |---|---|---|---|

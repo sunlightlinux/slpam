@@ -56,6 +56,9 @@ is not the uid in `/etc/passwd`, the record is not used.
 | `disposition` | `regular`, `system`, `intrinsic`, ...: with the uid, decides the session class picked (`user-light` for a system user's text session, and so on). |
 | `defaultArea` | The area to log into when the login names none (`~/Areas/<area>`). |
 
+They apply also when the session could not be registered and the login goes
+on without one (`optional`).
+
 `login`, `sshd` and the display managers keep what the module sets for the
 shell they start; slpam's integration suite checks it through `login -f`
 and `ssh`.

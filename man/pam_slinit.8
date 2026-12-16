@@ -270,6 +270,11 @@ Nothing in the
 session can ever hold a capability outside this set, setuid programs
 included.
 Given more than once, each works on the result of the last.
+Applied, as the ambient set and the user record are, also to a login the
+module returns an error for, which goes on when its control is
+.Cm optional :
+with slinit-logind down, root too logs in with no more than
+.Ar caps .
 .It Cm default-capability-ambient-set= Ns Ar caps
 Raise
 .Ar caps
@@ -529,10 +534,14 @@ keeps a login possible when slinit-logind is down, which is what the
 console and
 .Xr sshd 8
 are for in that case;
-the session is then simply not registered.
+the session is then simply not registered;
+the capability sets and the user record still apply.
 A stack
 that must not run without a session uses
-.Cm required .
+.Cm required ;
+.Xr sudo 8
+runs its command even then, because it does not take a session that failed
+to open as fatal.
 .Pp
 A display manager's greeter stack:
 .Bd -literal -offset indent
