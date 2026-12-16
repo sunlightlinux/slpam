@@ -94,6 +94,11 @@ that start `slinit.` so that a stack loading both this module and
 | `slinit.osc-context-id` | The 128-bit id that marker carried | `slpam_marker_close()`, or PAM at `pam_end` |
 | `slinit.session-fd` | An old logind's session FIFO (elogind, logind before v258), kept because closing it ends the session | `close_session_fifo()`, after the release at close or on a failed open; never at `pam_end` |
 
+PAM closes an fd at `pam_end` only without `PAM_DATA_SILENT`, which
+`login` and `su` pass in the child about to exec the shell: what is not
+memory is left to the parent and to close-on-exec
+(`slpam_cleanup_close()`).
+
 Nothing is kept in a static variable: the module may serve several
 handles in one process (a display manager does), and is linked `-z
 nodelete`, so a static would outlive every one of them.

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Fixed
+
+- At `pam_end` with `PAM_DATA_SILENT`, which `login` and `su` pass in the
+  child that becomes the shell, the module no longer closes the fds it
+  keeps in the handle; they are close-on-exec, and the parent drops them.
+  In an application that closes unknown fds before that call, the stored
+  number could have been another file's. No program is known to do that;
+  `pam_systemd` took the same precaution.
+
 ## 1.15.0 — 2026-12-05
 
 A minor release, for one change a session can see: `XDG_VTNR` is removed

@@ -91,7 +91,18 @@ void slpam_cleanup_free(pam_handle_t *handle, void *data, int status)
 void slpam_cleanup_close(pam_handle_t *handle, void *data, int status)
 {
         (void) handle;
-        (void) status;
+        /*
+         * PAM_DATA_SILENT: free memory, and leave alone what another
+         * process may still be using. login and su pass it in the child
+         * that is about to exec the shell; the fd is close-on-exec there,
+         * and the lock is the parent's to drop. Nothing known closes its
+         * fds before that call, but for one that did, the number stored
+         * here could be another file's by now. sudo passes it in the
+         * process that stays, after pam_close_session(), which has
+         * dropped these fds itself. systemd's pam_cleanup_close() too.
+         */
+        if (status & PAM_DATA_SILENT)
+                return;
         if (SLPAM_PTR_TO_FD(data) >= 0)
                 close(SLPAM_PTR_TO_FD(data));
 }

@@ -94,7 +94,11 @@ const char *slpam_utf8(pam_handle_t *handle, const char *what, const char *s);
  */
 int slpam_put(pam_handle_t *handle, const char *key, const char *value);
 
-/* pam_set_data cleanups: free(3) the data, or close the fd stored in it. */
+/*
+ * pam_set_data cleanups: free(3) the data, or close the fd stored in it.
+ * The fd is left alone at a pam_end() with PAM_DATA_SILENT, which asks to
+ * free memory only: see there.
+ */
 void slpam_cleanup_free(pam_handle_t *handle, void *data, int status);
 void slpam_cleanup_close(pam_handle_t *handle, void *data, int status);
 

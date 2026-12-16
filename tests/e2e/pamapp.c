@@ -8,6 +8,8 @@
  *
  *   pamapp USER CONFDIR REPORT [--tty T] [--rhost H] [--ruser U]
  *          [--display D] [--env K=V]... [--cycles N] [--flags F] [--opens N]
+ *          [--leave 1] [--child R] [--linger 1] [--pause 1] [--setcred 1]
+ *          [--endchild 1]
  *
  * --flags is passed to pam_open_session (PAM_SILENT is 0x8000); --opens
  * calls it that many times on the one handle, as a buggy application
@@ -20,6 +22,10 @@
  * anything else, so a test can look at the session while it is open.
  * --setcred 1 calls pam_setcred() first, as login does after
  * authenticating: that is where the auth stack's pam_env runs.
+ * --endchild 1 forks, after the open, the child that would become the
+ * user's shell, which ends the handle with PAM_DATA_SILENT as login's and
+ * su's do. This one has first closed every fd above stdio and opened others
+ * of its own, which those do not do, but an application may; "endchild N" is how many of its own it lost by that.
  *
  * Arguments are passed through byte for byte, so a test can hand the
  * module a string that is not UTF-8.
@@ -29,6 +35,8 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -88,6 +96,47 @@ static void report_process(void)
                         (unsigned long long) rl.rlim_max);
 }
 
+/*
+ * Whether writing to a broken pipe would still end this process, as it
+ * must end the programs the session starts: an ignored signal stays
+ * ignored across exec.
+ */
+static void report_sigpipe(void)
+{
+        struct sigaction sa;
+
+        if (sigaction(SIGPIPE, NULL, &sa) == 0)
+                fprintf(report, "sigpipe %s\n", sa.sa_handler == SIG_DFL ? "default" :
+                        sa.sa_handler == SIG_IGN ? "ignored" : "handled");
+}
+
+/* The process that execs the user's shell, up to its pam_end(). How many of its own fds that closed. */
+static int end_in_child(pam_handle_t *h)
+{
+        enum { FIRST = 3, LAST = 63 };
+        int status;
+        pid_t pid;
+
+        fflush(report);
+        pid = fork();
+        if (pid == 0) {
+                int lost = 0;
+
+                for (int fd = FIRST; fd <= LAST; fd++)
+                        close(fd);
+                for (int fd = FIRST; fd <= LAST; fd++)
+                        if (open("/dev/null", O_RDONLY) != fd)
+                                _exit(200);
+                pam_end(h, PAM_SUCCESS | PAM_DATA_SILENT);
+                for (int fd = FIRST; fd <= LAST; fd++)
+                        lost += fcntl(fd, F_GETFD) < 0;
+                _exit(lost);
+        }
+        if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status))
+                return -1;
+        return WEXITSTATUS(status);
+}
+
 static int open_fds(void)
 {
         DIR *d = opendir("/proc/self/fd");
@@ -103,7 +152,7 @@ static int open_fds(void)
 
 struct args {
         const char *user, *confdir, *tty, *rhost, *ruser, *display, *child;
-        int leave, linger, pause, setcred;
+        int leave, linger, pause, setcred, endchild;
         const char *env[32];
         int n_env, cycles, flags, opens;
 };
@@ -143,6 +192,7 @@ static int one_login(const struct args *a, int verbose)
                 fprintf(report, "open %d\n", r);
                 report_caps();
                 report_process();
+                report_sigpipe();
                 for (char **p = env; p != NULL && *p != NULL; p++) {
                         fprintf(report, "env %s\n", *p);
                         free(*p);
@@ -175,6 +225,8 @@ static int one_login(const struct args *a, int verbose)
                 if (pid > 0)
                         waitpid(pid, NULL, 0);
         }
+        if (r == PAM_SUCCESS && a->endchild)
+                fprintf(report, "endchild %d\n", end_in_child(h));
         if (a->leave) {
                 fflush(report);
                 _exit(0);
@@ -183,8 +235,10 @@ static int one_login(const struct args *a, int verbose)
         if (r == PAM_SUCCESS) {
                 int rc = pam_close_session(h, 0);
 
-                if (verbose)
+                if (verbose) {
                         fprintf(report, "close %d\n", rc);
+                        report_sigpipe();
+                }
                 if (rc != PAM_SUCCESS)
                         r = rc;
         }
@@ -231,6 +285,8 @@ int main(int argc, char **argv)
                         a.child = argv[i + 1];
                 else if (strcmp(argv[i], "--setcred") == 0)
                         a.setcred = atoi(argv[i + 1]);
+                else if (strcmp(argv[i], "--endchild") == 0)
+                        a.endchild = atoi(argv[i + 1]);
                 else if (strcmp(argv[i], "--pause") == 0)
                         a.pause = atoi(argv[i + 1]);
                 else if (strcmp(argv[i], "--linger") == 0)

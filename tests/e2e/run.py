@@ -117,7 +117,8 @@ class Login:
         self.seconds = seconds
         self.opened = self.closed = None
         self.env, self.conv, self.fds, self.heap, self.caps = {}, [], None, {}, {}
-        self.umask = self.nice = None
+        self.umask = self.nice = self.endchild = None
+        self.sigpipe = []             # after the open, then after the close
         self.rlimits = {}
         for line in report.splitlines():
             word, _, rest = line.partition(" ")
@@ -131,6 +132,10 @@ class Login:
             elif word == "cap":
                 key, _, value = rest.partition(":")
                 self.caps[key] = int(value.strip(), 16)
+            elif word == "sigpipe":
+                self.sigpipe.append(rest)
+            elif word == "endchild":
+                self.endchild = int(rest)
             elif word == "umask":
                 self.umask = int(rest, 8)
             elif word == "nice":
@@ -168,7 +173,8 @@ class Case(unittest.TestCase):
         os.makedirs(os.path.join(self.dir, "pam.d"))
 
     def login(self, mode="ok", options="", tty="tty3", pamenv=(), environ=None, args=(),
-              fake_home=False, on_pty=False, data=(), stop_bus=False, repeat=1, varlink=None):
+              fake_home=False, on_pty=False, data=(), stop_bus=False, repeat=1, varlink=None,
+              ignore_sigpipe=False):
         with open(os.path.join(self.dir, "pam.d", "svc"), "w") as f:
             if data:
                 # What a module earlier in the stack leaves for this one.
@@ -233,7 +239,7 @@ class Case(unittest.TestCase):
         else:
             # stderr is libdbus's, when it is about to abort: worth seeing.
             proc = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.PIPE, timeout=120)
+                                  stderr=subprocess.PIPE, timeout=120, restore_signals=not ignore_sigpipe)
             if proc.returncode != 0:
                 sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
         seconds = time.monotonic() - started
@@ -429,6 +435,30 @@ class Registration(Case):
         r = self.login()
         before, opened, closed = r.fds
         self.assertEqual((opened, closed), (before, before))
+
+    def test_sigpipe_is_left_as_it_was(self):
+        # An ignored signal survives exec, so a SIGPIPE ignored in here
+        # would be ignored by every program of the session. libdbus has a
+        # switch that does just that, off only where MSG_NOSIGNAL exists.
+        r = self.login(options="inhibit=sleep")
+        self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+        self.assertEqual(r.sigpipe, ["default", "default"])
+        # And an application that ignores it still does.
+        old = signal.getsignal(signal.SIGPIPE)
+        self.addCleanup(signal.signal, signal.SIGPIPE, old)
+        signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+        r = self.login(ignore_sigpipe=True)
+        self.assertEqual(r.sigpipe, ["ignored", "ignored"])
+
+    def test_the_process_that_becomes_the_shell_keeps_its_fds(self):
+        # It ends the handle with PAM_DATA_SILENT: in-memory state goes,
+        # the rest belongs to the process that stays. pamapp's child has
+        # closed the module's fds by then and reused their numbers.
+        r = self.login(options="inhibit=sleep", args=["--endchild", "1"])
+        self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+        self.assertEqual(r.endchild, 0, "pam_end(PAM_DATA_SILENT) closed fds that were not the module's")
+        r = self.login(on_pty=True, args=["--endchild", "1"])
+        self.assertEqual(r.endchild, 0, "the terminal's fd was closed twice")
 
     def test_three_hundred_logins_do_not_grow_the_heap(self):
         # -z nodelete is what this guards. Without it every pam_end()
