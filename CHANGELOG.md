@@ -55,6 +55,12 @@
   answered, as when the daemon is told to stop and takes the call on its
   way out. At logout a lost call goes to D-Bus once; if nobody is there the
   session ends with its leader.
+- A second `pam_slinit.so` line in a stack, or in a file the stack
+  includes, was passed over whole once the first had opened the session, its
+  `default-capability-bounding-set=` with the rest: the session kept the
+  capabilities that line takes away. Its capability sets now apply, as they
+  did when no session was opened and as `pam_systemd` applies them. The
+  rest of the line still does nothing: the session is the first line's.
 - `area=` with nothing after it, which turns off a user record's
   `defaultArea`, was logged at every login as an invalid file name, and an
   empty `inhibit=` asked the daemon for a lock on nothing, which it refuses.

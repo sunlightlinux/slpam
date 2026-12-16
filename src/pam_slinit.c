@@ -292,15 +292,19 @@ static int apply_record_environment(pam_handle_t *handle, const struct slpam_opt
  * login may skip it: with `optional` on the module's line, the usual
  * control, such a login goes on, and what the administrator took from the
  * user must not come back with it.
+ *
+ * caps_only: the capability sets alone, for a line that finds the session
+ * opened by one before it. The record was applied then, and what pam_umask
+ * or pam_limits restricted since must stay so.
  */
 static void apply_process_settings(pam_handle_t *handle, const struct slpam_options *o,
-                                   const struct slpam_user_record *rec)
+                                   const struct slpam_user_record *rec, bool caps_only)
 {
         uint64_t ambient = o->capability_ambient_set, bounding = o->capability_bounding_set;
         const void *niced = NULL;
 
         if (rec != NULL) {
-                if (rec->have_umask) {
+                if (rec->have_umask && !caps_only) {
                         umask(rec->umask & 07777);
                         if (o->debug)
                                 pam_syslog(handle, LOG_DEBUG, "umask %04o from the user record",
@@ -308,11 +312,10 @@ static void apply_process_settings(pam_handle_t *handle, const struct slpam_opti
                 }
                 /*
                  * Once for a handle: nice() adds, so a second line of this
-                 * module in the stack, or a second open, would add it again.
-                 * The rest may be set twice, and a second line's bounding
-                 * set has to be.
+                 * module would add it again when no session was opened. The
+                 * rest may be set twice.
                  */
-                if (rec->have_nice && pam_get_data(handle, SLPAM_DATA_NICE, &niced) != PAM_SUCCESS) {
+                if (rec->have_nice && !caps_only && pam_get_data(handle, SLPAM_DATA_NICE, &niced) != PAM_SUCCESS) {
                         (void) pam_set_data(handle, SLPAM_DATA_NICE, (void *) "nice", NULL);
                         errno = 0;
                         if (nice(rec->nice_level) == -1 && errno != 0)
@@ -322,7 +325,7 @@ static void apply_process_settings(pam_handle_t *handle, const struct slpam_opti
                                 pam_syslog(handle, LOG_DEBUG, "nice level %d from the user record",
                                            rec->nice_level);
                 }
-                for (int i = 0; i < SLPAM_RLIMIT_COUNT; i++) {
+                for (int i = 0; i < SLPAM_RLIMIT_COUNT && !caps_only; i++) {
                         int e;
 
                         if (!rec->have_rlimit[i])
@@ -746,6 +749,36 @@ static void acquire_inhibit_lock(pam_handle_t *handle, const struct slpam_option
         slpam_bus_close(conn);
 }
 
+/*
+ * A second open on a handle that already has a session: an application
+ * bug, or a second line of this module in the stack, but one whose cost
+ * lands here. Registering again would overwrite the id this handle
+ * remembers, and the first session would then never be released. The
+ * session that is open is the answer to both calls, whatever goes wrong
+ * here. What this line takes from the user is not: its capability sets
+ * apply, or the record's where it has them, whether or not a line before
+ * it opened the session. False when no session is open.
+ */
+static bool open_again(pam_handle_t *handle, const struct slpam_options *o)
+{
+        struct slpam_user_record record = { 0 };
+        const struct passwd *pw = NULL;
+        const char *user = NULL;
+        const void *id = NULL;
+        bool have_record;
+
+        if (pam_get_data(handle, SLPAM_DATA_SESSION_ID, &id) != PAM_SUCCESS || id == NULL)
+                return false;
+        pam_syslog(handle, LOG_WARNING, "session %s is already open on this handle, not opening another",
+                   (const char *) id);
+        if (pam_get_user(handle, &user, NULL) == PAM_SUCCESS && !slpam_empty(user))
+                pw = pam_modutil_getpwnam(handle, user);
+        have_record = pw != NULL && load_user_record(handle, o, user, pw, &record);
+        apply_process_settings(handle, o, have_record ? &record : NULL, true);
+        slpam_user_record_free(&record);
+        return true;
+}
+
 SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
                                                  int argc, const char **argv)
 {
@@ -761,23 +794,8 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
 
         parse_args(handle, argc, argv, &o);
 
-        /*
-         * A second open on a handle that already has a session: an
-         * application bug, but one whose cost lands here. Registering
-         * again would overwrite the id this handle remembers, and the
-         * first session would then never be released. The session that
-         * is open is the answer to both calls.
-         */
-        {
-                const void *open = NULL;
-
-                if (pam_get_data(handle, SLPAM_DATA_SESSION_ID, &open) == PAM_SUCCESS && open != NULL) {
-                        pam_syslog(handle, LOG_WARNING,
-                                   "session %s is already open on this handle, not opening another",
-                                   (const char *) open);
-                        return PAM_SUCCESS;
-                }
-        }
+        if (open_again(handle, &o))
+                return PAM_SUCCESS;
 
         if (pam_get_user(handle, &user, NULL) != PAM_SUCCESS || slpam_empty(user)) {
                 pam_syslog(handle, LOG_ERR, "no user name");
@@ -924,7 +942,7 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
                 r = apply_record_environment(handle, &o, have_record ? &record : NULL);
         }
         if (r == PAM_SUCCESS) {
-                apply_process_settings(handle, &o, have_record ? &record : NULL);
+                apply_process_settings(handle, &o, have_record ? &record : NULL, false);
                 if (on_tty)
                         slpam_marker_open(handle, &o, pw, session_id);
         }
@@ -964,7 +982,7 @@ out:
                  */
                 if (!record_tried)
                         (void) apply_record_environment(handle, &o, have_record ? &record : NULL);
-                apply_process_settings(handle, &o, have_record ? &record : NULL);
+                apply_process_settings(handle, &o, have_record ? &record : NULL, false);
         }
         free(area);
         free(extra);

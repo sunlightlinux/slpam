@@ -200,13 +200,18 @@ class Case(unittest.TestCase):
 
     def login(self, mode="ok", options="", tty="tty3", pamenv=(), environ=None, args=(),
               fake_home=False, on_pty=False, data=(), stop_bus=False, repeat=1, varlink=None,
-              ignore_sigpipe=False, then=None, stale_varlink=False, capture_log=False):
+              ignore_sigpipe=False, then=None, stale_varlink=False, capture_log=False, second=None, between=()):
         with open(os.path.join(self.dir, "pam.d", "svc"), "w") as f:
             if data:
                 # What a module earlier in the stack leaves for this one.
                 f.write("session required %s %s\n" % (os.path.join(BUILD, "setdata.so"), " ".join(data)))
             for _ in range(repeat):
                 f.write("session required %s %s\n" % (BUS.module, options))
+            if between:
+                f.write("session required %s %s\n" % (os.path.join(BUILD, "setdata.so"), " ".join(between)))
+            if second is not None:
+                # The module on another line, with arguments of its own.
+                f.write("session required %s %s\n" % (BUS.module, second))
         log = os.path.join(self.dir, "calls")
         report = os.path.join(self.dir, "report")
         for path in (log, report):
@@ -620,6 +625,26 @@ class UserRecord(Case):
         for mode in ("denied", "busy", "ok"):
             r = self.login(mode=mode, repeat=2)
             self.assertEqual(r.nice, base.nice + 3, "two lines, with the daemon's answer %s" % mode)
+
+    def test_a_second_line_gives_nothing_back(self):
+        # pam_umask and pam_limits between two lines of the module: the
+        # second must not apply the record's umask and limits over them.
+        hard = self.login().rlimits["NOFILE"][1]
+        self.record({"umask": 0o022, "resourceLimits": {"RLIMIT_NOFILE": {"cur": 200, "max": hard}}})
+        between = ["umask=077", "nofile=100"]
+        self.assertEqual(self.login(between=between).umask, 0o077)
+        r = self.login(between=between, second="")
+        self.assertEqual(r.opened, PAM_SUCCESS)
+        self.assertEqual((r.umask, r.rlimits["NOFILE"]), (0o077, (100, hard)))
+
+    def test_the_record_decides_the_second_lines_capabilities_too(self):
+        if os.geteuid() != 0:
+            self.skipTest("changing capability sets needs root")
+        have = [b for b in range(64) if self.login().caps["CapBnd"] >> b & 1]
+        self.record({"capabilityBoundingSet": [str(b) for b in have[1:]]})
+        r = self.login(second="default-capability-bounding-set=~%d" % have[1])
+        self.assertEqual(r.opened, PAM_SUCCESS)
+        self.assertEqual(r.caps["CapBnd"], sum(1 << b for b in have[1:]))
 
     def test_a_time_zone_that_is_installed(self):
         if not os.path.exists("/usr/share/zoneinfo/UTC"):
@@ -1113,6 +1138,31 @@ class Capabilities(Case):
         r = self.login(options=option + " area=work", fake_home=True)
         self.assertNotEqual(r.opened, PAM_SUCCESS)
         self.assertEqual(r.caps["CapBnd"], limited, "the user lifted the bounding set")
+
+    def test_a_second_line_takes_its_capabilities_away_too(self):
+        # A service's own line after the shared one. The first opened the
+        # session, and the second must not be a line that does nothing.
+        bnd, have = self.bounded(1)
+        option = "default-capability-bounding-set=~%s" % CAP_NAMES[have[0]]
+        for mode in ("busy", "ok"):
+            r = self.login(mode=mode, second=option)
+            self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+            self.assertLessEqual(len(r.called("ReleaseSession")), 1)
+            self.assertEqual(r.caps["CapBnd"], bnd & ~(1 << have[0]),
+                             "the second line was ignored, with the daemon's answer %s" % mode)
+
+    def test_a_second_line_that_finds_no_user_leaves_the_session_open(self):
+        # The session and its lock are there: an error now would fail the
+        # login with both of them held.
+        bnd, have = self.bounded(1)
+        r = self.login(second="default-capability-bounding-set=~%s" % CAP_NAMES[have[0]],
+                       fake_home=True, environ={"GETPW_TIMES": "1"})
+        self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+        self.assertEqual(r.caps["CapBnd"], bnd & ~(1 << have[0]))
+        self.assertEqual([c["id"] for c in r.called("ReleaseSession")], ["c7"])
+        # With no session open it is still an unknown user.
+        r = self.login(fake_home=True, environ={"GETPW_TIMES": "0"})
+        self.assertNotEqual(r.opened, PAM_SUCCESS)
 
     def test_a_failure_does_not_fail_the_login(self):
         # Without root the kernel refuses both; the login goes on.

@@ -60,7 +60,7 @@ except by `sudo`, which does not stop for a session that failed to open.
 | `no user name` / `no such user: …` | err | PAM has no user, or the password database has no such user. | The application's or NSS's problem, not the module's. |
 | `cannot set …: …` | err | libpam refused an environment variable. | Out of memory, in practice. |
 | `not setting XDG_RUNTIME_DIR: … is not a directory owned by uid …` | warning | The runtime directory slinit-logind named is missing or someone else's. The session is registered; the variable is not exported. | Is `/run/user` a tmpfs slinit-logind can write? |
-| `session … is already open on this handle, not opening another` | warning | The application called `pam_open_session` twice. | An application bug; the first session stays open and is released at close. |
+| `session … is already open on this handle, not opening another` | warning | The module is in the stack twice, or the application called `pam_open_session` twice. | The first session stays open and is released at close. Of a second line only the capability sets apply; `slpam-audit` reports it. |
 | `cannot acquire inhibit lock for '…': …` | warning | `inhibit=` was asked for and the daemon said no. The login goes on. | The daemon's reason follows; often a `what` it does not know. |
 | `cannot keep the inhibit lock` / `cannot parse the Inhibit reply: …` | warning | The lock was granted but could not be held. | Report it. |
 | `the system bus is not accepting connections (its listen queue is full); not waiting for it` | err | dbus-daemon has stopped accepting connections and its queue is full. The login goes on (with `optional`) at once instead of hanging. | As for the authentication timeout above: look at dbus-daemon. |

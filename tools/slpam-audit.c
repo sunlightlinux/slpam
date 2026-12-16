@@ -710,7 +710,7 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
                     (l->lineno != slinit->lineno || strcmp(l->file, slinit->file) != 0))
                         report(l->file, l->lineno, service, WARNING,
                                "pam_slinit.so a second time in one stack: the second finds a "
-                               "session open and registers nothing");
+                               "session open and adds only its capability sets");
                 else if (is_module(l, "pam_elogind.so") || is_module(l, "pam_systemd.so"))
                         report(l->file, l->lineno, service, WARNING,
                                "%s and pam_slinit.so both register sessions; keep one", l->module);

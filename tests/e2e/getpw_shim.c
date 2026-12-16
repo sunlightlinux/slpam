@@ -3,7 +3,8 @@
 /*
  * Test only, loaded with LD_PRELOAD: the user's home directory is wherever
  * FAKE_HOME says. The area tests need a home they can put ~/Areas in, and
- * must not touch the real one of whoever runs them. And what the module
+ * must not touch the real one of whoever runs them. With GETPW_TIMES=N the
+ * user is found N times and then no more. And what the module
  * logs goes to the file SLPAM_SYSLOG names, if it names one.
  */
 
@@ -19,7 +20,8 @@
 int getpwnam_r(const char *name, struct passwd *pw, char *buf, size_t len, struct passwd **res)
 {
         static int (*real)(const char *, struct passwd *, char *, size_t, struct passwd **);
-        const char *home = getenv("FAKE_HOME");
+        const char *home = getenv("FAKE_HOME"), *times = getenv("GETPW_TIMES");
+        static int found;
         int r;
 
         if (real == NULL)
@@ -27,6 +29,8 @@ int getpwnam_r(const char *name, struct passwd *pw, char *buf, size_t len, struc
         r = real(name, pw, buf, len, res);
         if (r == 0 && *res != NULL && home != NULL)
                 pw->pw_dir = (char *) home;
+        if (r == 0 && *res != NULL && times != NULL && found++ >= atoi(times))
+                *res = NULL;
         return r;
 }
 
