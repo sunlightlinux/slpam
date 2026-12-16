@@ -362,10 +362,11 @@ When Varlink is used, and what each answer means:
   waits for it for at most `SLPAM_RESTART_TIMEOUT_MS` (eight seconds), and
   tries the Varlink socket every 50 ms. Each second, at a moment that
   differs from one login to the next, it also looks at who owns
-  `org.freedesktop.login1`, for a daemon without that socket, and closes
-  the connection again: dbus-daemon takes 256 connections of root's, the
-  new daemon needs one before it opens its socket, and the logins waiting
-  for it must not have them all. A look takes a second at most, so a bus
+  `org.freedesktop.login1`, for a daemon without that socket, with one last
+  look just before it gives up, and closes the connection again:
+  dbus-daemon takes 256 connections of root's, the new daemon needs one
+  before it opens its socket, and the logins waiting for it must not have
+  them all. A look takes a second at most, so a bus
   that hangs does not make the wait longer. An owner with another pid than
   the process that was listening (`SO_PEERCRED`) is the next daemon. The
   same pid may be a daemon on its way out, and a call sent to it would be

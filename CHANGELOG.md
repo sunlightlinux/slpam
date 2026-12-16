@@ -47,11 +47,14 @@
   apart: a connection closed with the call unread answers `ECONNRESET`.
   That call cannot have created a session, so the module makes it again, to
   the daemon that replaces the dead one, over Varlink or D-Bus; it waits for
-  that one up to eight seconds. Only a login whose call was lost this way
-  waits. One that comes when no daemon is there still fails at once, and so
-  does one whose call was read and not answered, as when the daemon is told
-  to stop and takes the call on its way out. At logout a lost call goes to
-  D-Bus once; if nobody is there the session ends with its leader.
+  that one up to eight seconds. A call the daemon held for about 20 seconds
+  before it died is not repeated: less than five of the 25 seconds a login
+  has are left, and the login fails, with a message that says so. Only a
+  login whose call was lost this way waits. One that comes when no daemon
+  is there still fails at once, and so does one whose call was read and not
+  answered, as when the daemon is told to stop and takes the call on its
+  way out. At logout a lost call goes to D-Bus once; if nobody is there the
+  session ends with its leader.
 - `area=` with nothing after it, which turns off a user record's
   `defaultArea`, was logged at every login as an invalid file name, and an
   empty `inhibit=` asked the daemon for a lock on nothing, which it refuses.

@@ -143,6 +143,7 @@ class Login:
         self.opened = self.closed = None
         self.env, self.conv, self.fds, self.heap, self.caps = {}, [], None, {}, {}
         self.umask = self.nice = self.endchild = None
+        self.log = ""                 # what the module logged, with capture_log
         self.sigpipe = []             # after the open, then after the close
         self.rlimits = {}
         for line in report.splitlines():
@@ -199,7 +200,7 @@ class Case(unittest.TestCase):
 
     def login(self, mode="ok", options="", tty="tty3", pamenv=(), environ=None, args=(),
               fake_home=False, on_pty=False, data=(), stop_bus=False, repeat=1, varlink=None,
-              ignore_sigpipe=False, then=None, stale_varlink=False):
+              ignore_sigpipe=False, then=None, stale_varlink=False, capture_log=False):
         with open(os.path.join(self.dir, "pam.d", "svc"), "w") as f:
             if data:
                 # What a module earlier in the stack leaves for this one.
@@ -221,10 +222,11 @@ class Case(unittest.TestCase):
         mock = restarter = None
         mocks = []
 
-        def start_mock(vlmode):
+        def start_mock(vlmode, at=0):
             p = subprocess.Popen(
                 [sys.executable, os.path.join(HERE, "mock_login1.py"), BUS.address, log, self.runtime,
-                 mode] + ([BUS.varlink, vlmode] if vlmode else []), stdout=subprocess.PIPE)
+                 mode] + ([BUS.varlink, vlmode] if vlmode else []), stdout=subprocess.PIPE,
+                env=dict(os.environ, MOCK_AT=str(at)))
             mocks.append(p)
             self.addCleanup(p.stdout.close)
             self.addCleanup(p.wait)
@@ -233,8 +235,7 @@ class Case(unittest.TestCase):
 
         def restart():
             mock.wait()
-            time.sleep(then[0])
-            start_mock(then[1])
+            start_mock(then[1], time.monotonic() + then[0])
 
         if stale_varlink:
             with socket.socket(socket.AF_UNIX) as s:
@@ -252,6 +253,11 @@ class Case(unittest.TestCase):
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "TERM": "xterm"}
         if fake_home:
             env["FAKE_HOME"] = self.home
+        syslog = os.path.join(self.dir, "syslog")
+        open(syslog, "w").close()
+        if capture_log:
+            env["SLPAM_SYSLOG"] = syslog
+        if fake_home or capture_log:
             env["LD_PRELOAD"] = os.path.join(BUILD, "getpw_shim.so")
         env.update(environ or {})
 
@@ -304,7 +310,10 @@ class Case(unittest.TestCase):
             calls = [json.loads(line) for line in f]
         with open(report, "rb") as f:
             text = f.read().decode("utf-8", "surrogateescape")
-        return Login(proc.returncode, text, calls, terminal, seconds)
+        login = Login(proc.returncode, text, calls, terminal, seconds)
+        with open(syslog, errors="surrogateescape") as f:
+            login.log = f.read()
+        return login
 
 
 class Registration(Case):
@@ -1747,6 +1756,15 @@ class Varlink(Case):
                 self.assertLess(r.seconds, 7, "waited for a Varlink socket with the daemon there")
                 self.assertEqual(len(set(r.fds)), 1, "fds leaked: %s" % r.fds)
 
+    def test_a_daemon_that_comes_back_at_the_last_moment_is_found(self):
+        # Without Varlink only a look at the bus finds it, and the looks
+        # are a second apart, at a moment each process has for itself.
+        # Three logins: one may have looked late enough by chance.
+        for _ in range(3):
+            r = self.login(varlink="dies", then=(7.45, None))
+            self.assertEqual(r.opened, PAM_SUCCESS, "gave up with a daemon on the bus")
+            self.assertEqual(r.env["XDG_SESSION_ID"], "c7")
+
     def test_a_call_the_next_daemon_read_is_not_made_a_third_time(self):
         r = self.login(varlink="dies", then=(0, "eof"))
         self.assertNotEqual(r.opened, PAM_SUCCESS)
@@ -1756,10 +1774,12 @@ class Varlink(Case):
         # Four of the first call's 25 seconds are left. A daemon that took
         # longer than that would register a session the module no longer
         # waits for, and nobody would release it.
-        r = self.login(varlink="dieslate", then=(0, "ok"))
+        r = self.login(varlink="dieslate", then=(0, "ok"), capture_log=True)
         self.assertNotEqual(r.opened, PAM_SUCCESS)
         self.assertEqual(r.calls, [])
         self.assertLess(r.seconds, 24)
+        self.assertIn("too late to wait long enough for another one", r.log)
+        self.assertNotIn("no login daemon took the call again", r.log)
 
     def test_a_daemon_that_only_closes_its_socket_is_asked_over_dbus(self):
         # The bus name's owner is the process that left the call unread,

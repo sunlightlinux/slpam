@@ -37,8 +37,8 @@
  * request has gone out, the daemon may have created the session, so
  * anything that goes wrong after that (no answer in time, a connection
  * closed, a reply that is not JSON, too large or missing what it must
- * carry) fails the call, logged, as a D-Bus call that times out does: retrying over D-Bus could register a
- * second session for one login.
+ * carry) fails the call, logged, as a D-Bus call that times out does:
+ * retrying over D-Bus could register a second session for one login.
  */
 
 /* CreateSession's outcomes, besides login1.h's SLPAM_CREATE_*: use D-Bus. */

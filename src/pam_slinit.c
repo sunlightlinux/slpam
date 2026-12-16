@@ -507,8 +507,13 @@ static int create_after_restart(pam_handle_t *handle, const struct slpam_options
         const long long last = lost->deadline - SLPAM_REPEAT_MIN_MS;
         const long long until = started + SLPAM_RESTART_TIMEOUT_MS < last ? started + SLPAM_RESTART_TIMEOUT_MS : last;
         /* 617 and 1000 have no common factor: neighbouring pids look at different times. */
-        long long look = started + SLPAM_BUS_LOOK_MS + getpid() * 617LL % SLPAM_BUS_LOOK_MS;
+        const long long apart = getpid() * 617LL % SLPAM_BUS_LOOK_MS;
+        /* One just before the end too, or a daemon that came in the last second is missed. */
+        const long long last_look = until - SLPAM_LAST_LOOK_MS - apart * SLPAM_LAST_LOOK_MS / SLPAM_BUS_LOOK_MS;
+        long long look = started + SLPAM_BUS_LOOK_MS + apart;
 
+        if (look > last_look)
+                look = last_look;
         for (;;) {
                 const pid_t gone = lost->server;
                 long long now;
@@ -534,9 +539,16 @@ static int create_after_restart(pam_handle_t *handle, const struct slpam_options
                         return SLPAM_CREATE_NO_VARLINK;
                 }
                 look = now_ms() + SLPAM_BUS_LOOK_MS;
+                if (now < last_look && look > last_look)
+                        look = last_look;
         }
-        pam_syslog(handle, LOG_ERR, "CreateSession failed: no login daemon took the call again within %lld ms",
-                   now_ms() - started);
+        if (last < started + SLPAM_RESTART_TIMEOUT_MS)
+                pam_syslog(handle, LOG_ERR, "CreateSession failed: the login daemon went away only after %lld ms, "
+                                            "too late to wait long enough for another one",
+                           started - (lost->deadline - SLPAM_CALL_TIMEOUT_MS));
+        else
+                pam_syslog(handle, LOG_ERR, "CreateSession failed: no login daemon took the call again within %lld ms",
+                           now_ms() - started);
         return SLPAM_CREATE_FAILED;
 }
 

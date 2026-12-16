@@ -370,6 +370,9 @@ def vl_listen():
     threading.Thread(target=loop, daemon=True).start()
 
 
+# The time.monotonic() to come up at: what python needs to start is not in it.
+time.sleep(max(0, float(os.environ.get("MOCK_AT", 0)) - time.monotonic()))
+
 if VARLINK and VLMODE:
     vl_listen()
 
