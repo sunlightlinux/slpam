@@ -41,6 +41,17 @@
   In an application that closes unknown fds before that call, the stored
   number could have been another file's. No program is known to do that;
   `pam_systemd` took the same precaution.
+- **A login daemon that died took the logins in its queue with it.** When
+  it was killed or crashed before it read a login's Varlink call, the login
+  failed as if the call might have been acted on. The kernel tells the two
+  apart: a connection closed with the call unread answers `ECONNRESET`.
+  That call cannot have created a session, so the module makes it again, to
+  the daemon that replaces the dead one, over Varlink or D-Bus; it waits for
+  that one up to eight seconds. Only a login whose call was lost this way
+  waits. One that comes when no daemon is there still fails at once, and so
+  does one whose call was read and not answered, as when the daemon is told
+  to stop and takes the call on its way out. At logout a lost call goes to
+  D-Bus once; if nobody is there the session ends with its leader.
 - `area=` with nothing after it, which turns off a user record's
   `defaultArea`, was logged at every login as an invalid file name, and an
   empty `inhibit=` asked the daemon for a lock on nothing, which it refuses.

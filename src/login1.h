@@ -40,14 +40,40 @@
 #define SLPAM_CONNECT_TIMEOUT_MS 10000
 
 /*
+ * A login whose call the login daemon left unread waits for the daemon
+ * that replaces it (pam_slinit.c, create_after_restart()).
+ *
+ * RESTART: for how long. slinit-logind can take three seconds from its
+ * start to its bus name, and the service manager has to start it first.
+ * BUS_LOOK: how often it looks for the daemon on D-Bus, and how long one
+ * look may take. Every login in the queue does this, and dbus-daemon has
+ * room for 256 connections of root's, the new login daemon's included.
+ * SAME_OWNER: after how long the old process still owning the bus name
+ * means that it is staying, and not on its way out.
+ * REPEAT_MIN: what must be left of the first call's time to repeat it. A
+ * call given up on too early could leave a session nobody knows of.
+ */
+#define SLPAM_RESTART_TIMEOUT_MS 8000
+#define SLPAM_BUS_LOOK_MS 1000
+#define SLPAM_SAME_OWNER_MS 3000
+#define SLPAM_REPEAT_MIN_MS 5000
+
+/*
  * A private connection to the system bus at the compiled-in address, or
- * NULL (logged). The address is never read from the environment: see
+ * NULL (logged, unless quiet), authenticated and registered within
+ * timeout_ms: SLPAM_CONNECT_TIMEOUT_MS for a login that needs the bus. The address is never read from the environment: see
  * login1.c. Private, not shared: the login process may use the bus for
  * something else, and closing a shared connection here would close it
  * under them.
  */
-DBusConnection *slpam_bus_open(pam_handle_t *handle);
+DBusConnection *slpam_bus_open(pam_handle_t *handle, int timeout_ms, bool quiet);
 void slpam_bus_close(DBusConnection *conn);
+
+/*
+ * The pid of the process that owns org.freedesktop.login1, 0 when nobody
+ * does or the bus does not say within timeout_ms. Nothing is logged.
+ */
+pid_t slpam_login1_pid(DBusConnection *conn, int timeout_ms);
 
 /* What CreateSession answered. Every string is malloc'd. */
 struct slpam_session {

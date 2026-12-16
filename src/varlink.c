@@ -35,6 +35,7 @@
 enum {
         CALL_OK,        /* a reply, which may be an error */
         CALL_ABSENT,    /* the daemon cannot have acted on it: use D-Bus */
+        CALL_UNREAD,    /* as CALL_ABSENT, and there was a daemon, which has gone */
         CALL_FAILED,    /* logged; the daemon may have acted on it */
 };
 
@@ -72,9 +73,10 @@ static int wait_for(int fd, short events, long long deadline)
  * debug when that is simply because no Varlink service is there, as a
  * warning when something is there and will not take a connection).
  * Without blocking: a daemon whose listen queue is full gets EAGAIN at
- * once, as bus_accepting() in login1.c gets it from dbus-daemon.
+ * once, as bus_accepting() in login1.c gets it from dbus-daemon. quiet
+ * logs nothing: for a caller that asks again and again.
  */
-static int open_socket(pam_handle_t *handle, bool debug)
+static int open_socket(pam_handle_t *handle, bool debug, bool quiet)
 {
         struct sockaddr_un sa = { .sun_family = AF_UNIX };
         int fd, r;
@@ -96,6 +98,10 @@ static int open_socket(pam_handle_t *handle, bool debug)
         while (r < 0 && errno == EINTR);
         if (r == 0)
                 return fd;
+        if (quiet) {
+                close(fd);
+                return -1;
+        }
         switch (errno) {
         case ENOENT:
         case ECONNREFUSED:
@@ -123,22 +129,50 @@ static int open_socket(pam_handle_t *handle, bool debug)
  * Sends msg (len bytes, its NUL included) and reads one reply into *rep.
  * The daemon acts on a call only once it has its NUL, so until the last
  * byte has gone out a failure is CALL_ABSENT; after that it is
- * CALL_FAILED.
+ * CALL_FAILED, unless the kernel says the call was never read.
+ *
+ * lost, or NULL, remembers such a call: which process it was sent to, and
+ * until when its reply would have been waited for. With a deadline in it
+ * already this call is that one made again, quietly, and has no more time
+ * than the first had; with less than SLPAM_REPEAT_MIN_MS of it left, it is
+ * not made.
  */
 static int call(pam_handle_t *handle, bool debug, const char *method, const char *msg, size_t len,
-                bool session, struct slpam_varlink_reply *rep)
+                bool session, struct slpam_varlink_lost *lost, struct slpam_varlink_reply *rep)
 {
+        const bool again = lost != NULL && lost->deadline > 0;
+        struct ucred peer = { .pid = 0 };
+        socklen_t peer_len = sizeof(peer);
         long long deadline;
         char *buf = NULL;
         size_t off = 0, got = 0, end = 0;
         char err[128];
         int fd, r = CALL_FAILED, e;
 
-        fd = open_socket(handle, debug);
+        if (again && lost->deadline - now_ms() < SLPAM_REPEAT_MIN_MS)
+                return CALL_ABSENT;
+        fd = open_socket(handle, debug, again);
         if (fd < 0)
                 return CALL_ABSENT;
+        /* Who was listening when this connected; 0 if it cannot be told. */
+        if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &peer_len) < 0)
+                peer.pid = 0;
+
+        /*
+         * One byte over the limit, to tell a reply that fits from one that
+         * does not. Before the call goes out: without it the answer, and
+         * the session's id with it, could not be read.
+         */
+        buf = malloc(SLPAM_VARLINK_MAX_REPLY + 1);
+        if (buf == NULL) {
+                pam_syslog(handle, LOG_WARNING, "out of memory for the %s reply, using D-Bus", method);
+                close(fd);
+                return CALL_ABSENT;
+        }
 
         deadline = now_ms() + SLPAM_CONNECT_TIMEOUT_MS;
+        if (again && lost->deadline < deadline)
+                deadline = lost->deadline;
         while (off < len) {
                 ssize_t n = send(fd, msg + off, len - off, MSG_NOSIGNAL);
 
@@ -161,19 +195,20 @@ static int call(pam_handle_t *handle, bool debug, const char *method, const char
                                 goto out;
                         }
                 }
+                /* Closed between the connect and here: no more read than below. */
+                if (n < 0 && (errno == EPIPE || errno == ECONNRESET)) {
+                        deadline = now_ms() + SLPAM_CALL_TIMEOUT_MS;
+                        goto unread;
+                }
                 pam_syslog(handle, LOG_WARNING, "cannot send %s over Varlink, using D-Bus: %s", method,
                            n < 0 ? strerror(errno) : "nothing written");
                 r = CALL_ABSENT;
                 goto out;
         }
 
-        /* One byte over the limit, to tell a reply that fits from one that does not. */
-        buf = malloc(SLPAM_VARLINK_MAX_REPLY + 1);
-        if (buf == NULL) {
-                pam_syslog(handle, LOG_ERR, "out of memory reading the %s reply", method);
-                goto out;
-        }
         deadline = now_ms() + SLPAM_CALL_TIMEOUT_MS;
+        if (again && lost->deadline < deadline)
+                deadline = lost->deadline;
         for (;;) {
                 char *nul;
                 ssize_t n;
@@ -201,6 +236,17 @@ static int call(pam_handle_t *handle, bool debug, const char *method, const char
                 }
                 if (errno == EINTR)
                         continue;
+                /*
+                 * What a unix socket answers when the other end closed it
+                 * with data still unread, or closed its listening socket
+                 * before accepting it: a login daemon restarted while this
+                 * login waited in its queue. One call goes out on a
+                 * connection, so what was left unread ends with its NUL,
+                 * and the daemon cannot have acted on it. An end of file
+                 * above says the opposite: it read it all.
+                 */
+                if (errno == ECONNRESET && got == 0)
+                        goto unread;
                 if (errno != EAGAIN && errno != EWOULDBLOCK) {
                         pam_syslog(handle, LOG_ERR, "cannot read the %s reply: %s", method, strerror(errno));
                         goto out;
@@ -229,6 +275,18 @@ static int call(pam_handle_t *handle, bool debug, const char *method, const char
                         pam_syslog(handle, LOG_DEBUG, "%s answered over Varlink%s%s", method,
                                    rep->error != NULL ? " with " : "", rep->error != NULL ? rep->error : "");
                 r = CALL_OK;
+        }
+        goto out;
+
+unread:
+        if (!again)
+                pam_syslog(handle, LOG_WARNING, "the login daemon closed the Varlink connection "
+                                                "without reading %s", method);
+        r = CALL_UNREAD;
+        if (lost != NULL) {
+                lost->server = peer.pid;
+                if (!again)
+                        lost->deadline = deadline;
         }
 out:
         free(buf);
@@ -309,7 +367,8 @@ static bool no_such_method(const struct slpam_varlink_reply *rep)
 }
 
 int slpam_varlink_create_session(pam_handle_t *handle, bool debug, struct slpam_context *c, uid_t uid,
-                                 const char *extra, struct slpam_session *out)
+                                 const char *extra, struct slpam_varlink_lost *lost,
+                                 struct slpam_session *out)
 {
         struct slpam_varlink_pid pid;
         const char *devices = extra;
@@ -333,13 +392,15 @@ int slpam_varlink_create_session(pam_handle_t *handle, bool debug, struct slpam_
                         pam_syslog(handle, LOG_ERR, "out of memory building CreateSession");
                         return SLPAM_CREATE_FAILED;
                 }
-                if (debug)
+                if (debug && lost->deadline == 0)
                         pam_syslog(handle, LOG_DEBUG, "CreateSession over Varlink at %s%s",
                                    SLPAM_VARLINK_LOGIN_ADDRESS, pid.pidfd_id > 0 ? "" : ", leader by pid only");
-                r = call(handle, debug, "CreateSession", msg, len, true, &rep);
+                r = call(handle, debug, "CreateSession", msg, len, true, lost, &rep);
                 free(msg);
                 if (r == CALL_ABSENT)
                         return SLPAM_CREATE_NO_VARLINK;
+                if (r == CALL_UNREAD)
+                        return SLPAM_CREATE_UNREAD;
                 if (r == CALL_FAILED)
                         return SLPAM_CREATE_FAILED;
 
@@ -418,9 +479,9 @@ int slpam_varlink_release_session(pam_handle_t *handle, bool debug, const char *
 
         if (msg == NULL)
                 return PAM_BUF_ERR;
-        r = call(handle, debug, "ReleaseSession", msg, len, false, &rep);
+        r = call(handle, debug, "ReleaseSession", msg, len, false, NULL, &rep);
         free(msg);
-        if (r == CALL_ABSENT)
+        if (r == CALL_ABSENT || r == CALL_UNREAD)
                 return SLPAM_RELEASE_NO_VARLINK;
         if (r == CALL_FAILED)
                 return PAM_SESSION_ERR;

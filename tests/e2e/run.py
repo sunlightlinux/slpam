@@ -34,6 +34,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -49,6 +50,24 @@ OSC = re.compile(rb"\x1b\]3008;(start|end)=([0-9a-f]{32})([^\x1b]*)\x1b\\")
 
 def run(*cmd, **kw):
     return subprocess.run(cmd, check=True, **kw)
+
+
+BUS_CONFIG = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>%s</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+  <limit name="max_incomplete_connections">64</limit>
+  <limit name="max_completed_connections">2048</limit>
+  <limit name="max_connections_per_user">256</limit>
+</busconfig>
+"""
 
 
 class Bus:
@@ -82,8 +101,14 @@ class Bus:
             "-o", os.path.join(BUILD, "setdata.so"))
         run(cc, "-shared", "-fPIC", "-O1", "-Wall", "-Wextra", os.path.join(HERE, "getpw_shim.c"),
             "-o", os.path.join(BUILD, "getpw_shim.so"), "-ldl")
+        # A session bus in what it allows, and a system bus in how many
+        # connections it takes: the limits are dbus-daemon's defaults for
+        # one, and root's logins and the login daemon share the 256.
+        config = os.path.join(self.varlink_dir, "bus.conf")
+        with open(config, "w") as f:
+            f.write(BUS_CONFIG % self.address)
         self.daemon = subprocess.Popen(
-            ["dbus-daemon", "--session", "--nofork", "--address=" + self.address, "--print-address"],
+            ["dbus-daemon", "--config-file=" + config, "--nofork", "--print-address"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         if not self.daemon.stdout.readline():
             raise RuntimeError("dbus-daemon did not start")
@@ -174,7 +199,7 @@ class Case(unittest.TestCase):
 
     def login(self, mode="ok", options="", tty="tty3", pamenv=(), environ=None, args=(),
               fake_home=False, on_pty=False, data=(), stop_bus=False, repeat=1, varlink=None,
-              ignore_sigpipe=False):
+              ignore_sigpipe=False, then=None, stale_varlink=False):
         with open(os.path.join(self.dir, "pam.d", "svc"), "w") as f:
             if data:
                 # What a module earlier in the stack leaves for this one.
@@ -190,15 +215,37 @@ class Case(unittest.TestCase):
         # varlink: how the mock answers over io.systemd.Login; None, no socket.
         if os.path.lexists(BUS.varlink):
             os.unlink(BUS.varlink)
-        mock = None
-        if mode != "real":
-            mock = subprocess.Popen(
+        # mode "none": no daemon at all.
+        # then: (seconds, varlink mode), the daemon that starts that long
+        # after the first one has left (varlink="dies" or "stops").
+        mock = restarter = None
+        mocks = []
+
+        def start_mock(vlmode):
+            p = subprocess.Popen(
                 [sys.executable, os.path.join(HERE, "mock_login1.py"), BUS.address, log, self.runtime,
-                 mode] + ([BUS.varlink, varlink] if varlink else []), stdout=subprocess.PIPE)
-            self.addCleanup(mock.stdout.close)
-            self.addCleanup(mock.wait)
-            self.addCleanup(mock.terminate)
+                 mode] + ([BUS.varlink, vlmode] if vlmode else []), stdout=subprocess.PIPE)
+            mocks.append(p)
+            self.addCleanup(p.stdout.close)
+            self.addCleanup(p.wait)
+            self.addCleanup(p.terminate)
+            return p
+
+        def restart():
+            mock.wait()
+            time.sleep(then[0])
+            start_mock(then[1])
+
+        if stale_varlink:
+            with socket.socket(socket.AF_UNIX) as s:
+                s.bind(BUS.varlink)
+                s.listen(1)
+        if mode not in ("real", "none"):
+            mock = start_mock(varlink)
             self.assertEqual(mock.stdout.readline().strip(), b"ready", "the mock daemon did not start")
+            if then is not None:
+                restarter = threading.Thread(target=restart)
+                restarter.start()
 
         # A clean environment: the module reads XDG_* from the process's
         # own, and whoever runs the tests is usually inside a session.
@@ -246,9 +293,13 @@ class Case(unittest.TestCase):
         if stop_bus:
             os.kill(BUS.daemon.pid, signal.SIGCONT)
 
-        if mock is not None:
-            mock.terminate()
-            mock.wait()
+        if restarter is not None:
+            if mock.poll() is None:
+                mock.terminate()
+            restarter.join()
+        for p in mocks:
+            p.terminate()
+            p.wait()
         with open(log) as f:
             calls = [json.loads(line) for line in f]
         with open(report, "rb") as f:
@@ -1104,13 +1155,22 @@ class RealDaemon:
 
     @classmethod
     def setUpClass(cls):
+        name = os.path.basename(cls.COMMAND[0])
+        cls.log = tempfile.NamedTemporaryFile(prefix=name + "-", suffix=".log", delete=False)
+        cls.start_daemon()
+        cls.connect_daemon()
+
+    @classmethod
+    def start_daemon(cls):
+        env = dict(os.environ, DBUS_SYSTEM_BUS_ADDRESS=BUS.address)
+        cls.daemon = subprocess.Popen(cls.COMMAND, env=env, stdout=cls.log, stderr=subprocess.STDOUT)
+
+    @classmethod
+    def connect_daemon(cls):
         import dbus
         import dbus.bus
 
-        env = dict(os.environ, DBUS_SYSTEM_BUS_ADDRESS=BUS.address)
         name = os.path.basename(cls.COMMAND[0])
-        cls.log = tempfile.NamedTemporaryFile(prefix=name + "-", suffix=".log", delete=False)
-        cls.daemon = subprocess.Popen(cls.COMMAND, env=env, stdout=cls.log, stderr=subprocess.STDOUT)
         bus = dbus.bus.BusConnection(BUS.address)
         for _ in range(200):
             if bus.name_has_owner("org.freedesktop.login1"):
@@ -1285,6 +1345,81 @@ class SlinitLogind(RealDaemon, Case):
         while os.path.exists(scope) and time.monotonic() < deadline:
             time.sleep(0.1)
         self.assertFalse(os.path.exists(scope), "%s outlived the session" % scope)
+
+    VARLINK = "/run/systemd/io.systemd.Login"
+
+    def killed_with_a_queue(self, logins, gap):
+        """`logins` logins at once, all of them in the daemon's queue when
+        it is killed, and the next daemon started `gap` seconds later. It
+        is stopped (SIGSTOP) while they queue, so that it cannot have read
+        a call. Returns the logins, how long after the kill the last one
+        was over, and how often the daemon had to be started: one that
+        exits is started again, as its service manager would."""
+        if not os.path.exists(self.VARLINK):
+            self.skipTest("this slinit-logind has no Varlink socket")
+        if os.path.lexists(BUS.varlink):
+            os.unlink(BUS.varlink)
+        os.symlink(self.VARLINK, BUS.varlink)
+        with open(os.path.join(self.dir, "pam.d", "svc"), "w") as f:
+            f.write("session required %s\n" % BUS.module)
+
+        def queued():
+            # A connection nobody accepted is listed under the socket's path.
+            with open("/proc/net/unix") as f:
+                return sum(line.split()[-1] == self.VARLINK for line in f) - 1
+
+        reports = [os.path.join(self.dir, "report-%d" % n) for n in range(logins)]
+        os.kill(self.daemon.pid, signal.SIGSTOP)
+        try:
+            procs = [subprocess.Popen([os.path.join(BUILD, "pamapp"), USER, os.path.join(self.dir, "pam.d"),
+                                       report, "--tty", "ssh", "--rhost", "198.51.100.7"],
+                                      env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL) for report in reports]
+            deadline = time.monotonic() + 20
+            while queued() < logins:
+                self.assertLess(time.monotonic(), deadline, "the logins never reached the queue")
+                time.sleep(0.01)
+        finally:
+            self.daemon.kill()
+            self.daemon.wait()
+            killed = time.monotonic()
+            time.sleep(gap)
+            # setUpClass started the one before; tearDownClass ends this one.
+            self.start_daemon()
+        starts = 1
+        while any(p.poll() is None for p in procs):
+            if self.daemon.poll() is not None:
+                starts += 1
+                self.start_daemon()
+            time.sleep(0.02)
+        seconds = time.monotonic() - killed
+        self.connect_daemon()
+        results = []
+        for p, report in zip(procs, reports):
+            with open(report) as f:
+                results.append(Login(p.returncode, f.read(), [], b"", seconds))
+        return results, seconds, starts
+
+    def test_a_login_in_the_queue_when_the_daemon_is_killed(self):
+        # At once, a little later, and as late as slinit-logind may be.
+        for gap in (0, 0.3, 3):
+            with self.subTest(gap=gap):
+                (r,), _, _ = self.killed_with_a_queue(1, gap)
+                self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+                self.assertIn("XDG_SESSION_ID", r.env)
+                self.assertTrue(self.wait_gone(r.env["XDG_SESSION_ID"]))
+
+    def test_more_logins_in_the_queue_than_the_bus_has_connections(self):
+        # dbus-daemon takes 256 connections of root's. Were each login to
+        # keep one while it waits, the daemon they wait for would get none,
+        # and it needs one before it opens its Varlink socket.
+        for gap in (0.3, 2.5):
+            with self.subTest(gap=gap):
+                logins, _, starts = self.killed_with_a_queue(300, gap)
+                opened = [r for r in logins if r.opened == PAM_SUCCESS and "XDG_SESSION_ID" in r.env]
+                self.assertEqual((len(opened), starts), (300, 1), "sessions, and starts of the daemon")
+                self.assertEqual(len({r.env["XDG_SESSION_ID"] for r in opened}), 300)
 
     def paused_login(self, data, tty, options="", pamenv=(), name="held", args=()):
         """A login held open (pamapp --pause) with `data` left for the
@@ -1575,6 +1710,102 @@ class Varlink(Case):
         self.assertNotEqual(r.opened, PAM_SUCCESS)
         self.assertEqual(r.called("CreateSessionWithPIDFD"), [])
 
+    def test_a_call_the_daemon_never_read_is_dbus(self):
+        # A login daemon that is killed while a login waits in its
+        # queue: the kernel says the call went unread (ECONNRESET), so it
+        # cannot have created a session, and D-Bus cannot create a second.
+        # This one stays, as slinit-logind does when it is at its limit of
+        # connections: D-Bus at once, not after a wait for its successor.
+        r = self.login(varlink="unread")
+        self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+        self.assertEqual(r.called("varlink.CreateSession"), [])
+        self.assertEqual(len(r.called("CreateSessionWithPIDFD")), 1)
+        self.assertEqual(r.env["XDG_SESSION_ID"], "c7")
+        self.assertLess(r.seconds, 5)
+
+    def test_a_login_in_the_queue_of_a_daemon_that_restarts_gets_its_session(self):
+        # The process that had the socket has the bus name too, so there is
+        # nobody on D-Bus either until the next one is up. "stops" keeps
+        # the name a little longer than the socket: a call to it is lost.
+        for mode in ("dies", "stops"):
+            for delay in (0, 1):
+                with self.subTest(mode, delay=delay):
+                    r = self.login(varlink=mode, then=(delay, "ok"))
+                    self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+                    creates = [c["call"] for c in r.calls if "CreateSession" in c["call"]]
+                    self.assertEqual(creates, ["varlink.CreateSession"], "not registered exactly once")
+                    self.assertEqual(r.env["XDG_SESSION_ID"], "c9")
+                    self.assertEqual([c["id"] for c in r.called("varlink.ReleaseSession")], ["c9"])
+                    self.assertEqual(len(set(r.fds)), 1, "fds leaked: %s" % r.fds)
+
+    def test_the_daemon_that_comes_back_may_have_no_varlink(self):
+        for mode in ("dies", "stops"):
+            with self.subTest(mode):
+                r = self.login(varlink=mode, then=(0, None))
+                self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+                self.assertEqual([c["call"] for c in r.calls], ["CreateSessionWithPIDFD", "ReleaseSession"])
+                self.assertLess(r.seconds, 7, "waited for a Varlink socket with the daemon there")
+                self.assertEqual(len(set(r.fds)), 1, "fds leaked: %s" % r.fds)
+
+    def test_a_call_the_next_daemon_read_is_not_made_a_third_time(self):
+        r = self.login(varlink="dies", then=(0, "eof"))
+        self.assertNotEqual(r.opened, PAM_SUCCESS)
+        self.assertEqual([c["call"] for c in r.calls], ["varlink.CreateSession"])
+
+    def test_a_call_lost_late_is_not_made_again(self):
+        # Four of the first call's 25 seconds are left. A daemon that took
+        # longer than that would register a session the module no longer
+        # waits for, and nobody would release it.
+        r = self.login(varlink="dieslate", then=(0, "ok"))
+        self.assertNotEqual(r.opened, PAM_SUCCESS)
+        self.assertEqual(r.calls, [])
+        self.assertLess(r.seconds, 24)
+
+    def test_a_daemon_that_only_closes_its_socket_is_asked_over_dbus(self):
+        # The bus name's owner is the process that left the call unread,
+        # which a daemon on its way out is too, for a moment.
+        r = self.login(varlink="closes")
+        self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+        self.assertEqual(r.env["XDG_SESSION_ID"], "c7")
+        self.assertGreater(r.seconds, 2)
+        self.assertLess(r.seconds, 7)
+
+    def test_a_daemon_that_does_not_come_back_holds_the_login_eight_seconds(self):
+        # Nor does a bus that hangs meanwhile make it longer.
+        for stop_bus in (False, True):
+            with self.subTest(stop_bus=stop_bus):
+                r = self.login(varlink="dies", stop_bus=stop_bus)
+                self.assertEqual(r.status, 0)
+                self.assertNotEqual(r.opened, PAM_SUCCESS)
+                self.assertGreater(r.seconds, 7)
+                self.assertLess(r.seconds, 9.5)
+        # The next login finds a socket nobody listens on, or none, and
+        # waits for nothing.
+        for left in (True, False):
+            with self.subTest("stale socket" if left else "no socket"):
+                r = self.login(mode="none", stale_varlink=left)
+                self.assertNotEqual(r.opened, PAM_SUCCESS)
+                self.assertLess(r.seconds, 4, "a login waited for a daemon that is not there")
+
+    def test_a_release_the_daemon_never_read_is_dbus(self):
+        r = self.login(varlink="unreadrelease")
+        self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+        self.assertEqual([c["id"] for c in r.called("ReleaseSession")], ["c9"])
+
+    def test_a_reply_in_pieces_is_one_reply(self):
+        r = self.login(varlink="drip")
+        self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+        self.assertEqual(r.env["XDG_SESSION_ID"], "c9")
+
+    def test_a_daemon_that_never_finishes_its_answer_is_held_to_the_deadline(self):
+        # A byte now and then must not start the 25 seconds again.
+        r = self.login(varlink="trickle")
+        self.assertEqual(r.status, 0)
+        self.assertNotEqual(r.opened, PAM_SUCCESS)
+        self.assertEqual(r.called("CreateSessionWithPIDFD"), [])
+        self.assertGreater(r.seconds, 24, "gave up before the deadline")
+        self.assertLess(r.seconds, 35, "each byte bought the daemon more time: %.1f s" % r.seconds)
+
     def test_a_reply_that_is_not_json_fails_the_login(self):
         r = self.login(varlink="garbage")
         self.assertEqual(r.status, 0)
@@ -1600,7 +1831,7 @@ class Varlink(Case):
         self.assertLess(r.seconds, 10)
 
     def test_no_file_descriptor_is_left_open(self):
-        for mode in ("ok", "busy", "nomethod", "garbage", "eof", "huge"):
+        for mode in ("ok", "busy", "nomethod", "garbage", "eof", "huge", "unread", "fds"):
             r = self.login(varlink=mode)
             before, opened, closed = r.fds
             self.assertEqual((opened, closed), (before, before), "fds leaked with %s" % mode)

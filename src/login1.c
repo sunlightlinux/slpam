@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 
 #include <errno.h>
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <time.h>
@@ -38,8 +39,21 @@ static long long now_ms(void)
         return (long long) ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
+/* An error from the bus, unless quiet: the caller is only looking whether it is there. */
+static void __attribute__((format(printf, 3, 4))) bus_error(pam_handle_t *handle, bool quiet,
+                                                            const char *format, ...)
+{
+        va_list ap;
+
+        if (quiet)
+                return;
+        va_start(ap, format);
+        pam_vsyslog(handle, LOG_ERR, format, ap);
+        va_end(ap);
+}
+
 /*
- * Authentication and Hello, within SLPAM_CONNECT_TIMEOUT_MS, by hand.
+ * Authentication and Hello, within timeout_ms, by hand.
  *
  * dbus_bus_register() would do both, but libdbus arms the timeout of a
  * call only once the message has gone out, and nothing goes out before
@@ -51,9 +65,9 @@ static long long now_ms(void)
  * dbus_connection_read_write() at a time, and Hello is an ordinary call
  * with what is left of the deadline.
  */
-static bool bus_register(pam_handle_t *handle, DBusConnection *conn)
+static bool bus_register(pam_handle_t *handle, DBusConnection *conn, int timeout_ms, bool quiet)
 {
-        const long long deadline = now_ms() + SLPAM_CONNECT_TIMEOUT_MS;
+        const long long deadline = now_ms() + timeout_ms;
         DBusMessage *m, *reply;
         DBusError err;
         const char *name;
@@ -62,13 +76,13 @@ static bool bus_register(pam_handle_t *handle, DBusConnection *conn)
         while (!dbus_connection_get_is_authenticated(conn)) {
                 left = deadline - now_ms();
                 if (!dbus_connection_get_is_connected(conn)) {
-                        pam_syslog(handle, LOG_ERR, "the system bus closed the connection before "
-                                                    "authenticating it");
+                        bus_error(handle, quiet, "the system bus closed the connection before "
+                                                 "authenticating it");
                         return false;
                 }
                 if (left <= 0) {
-                        pam_syslog(handle, LOG_ERR, "the system bus did not complete authentication "
-                                                    "within %d ms", SLPAM_CONNECT_TIMEOUT_MS);
+                        bus_error(handle, quiet, "the system bus did not complete authentication "
+                                                 "within %d ms", timeout_ms);
                         return false;
                 }
                 (void) dbus_connection_read_write(conn, (int) left);
@@ -79,15 +93,15 @@ static bool bus_register(pam_handle_t *handle, DBusConnection *conn)
                 left = 1;
         m = dbus_message_new_method_call(DBUS_SERVICE_DBUS, DBUS_PATH_DBUS, DBUS_INTERFACE_DBUS, "Hello");
         if (m == NULL) {
-                pam_syslog(handle, LOG_ERR, "out of memory registering on the system bus");
+                bus_error(handle, quiet, "out of memory registering on the system bus");
                 return false;
         }
         dbus_error_init(&err);
         reply = dbus_connection_send_with_reply_and_block(conn, m, (int) left, &err);
         dbus_message_unref(m);
         if (reply == NULL || !dbus_message_get_args(reply, &err, DBUS_TYPE_STRING, &name, DBUS_TYPE_INVALID)) {
-                pam_syslog(handle, LOG_ERR, "cannot register on the system bus: %s",
-                           dbus_error_is_set(&err) ? err.message : "out of memory");
+                bus_error(handle, quiet, "cannot register on the system bus: %s",
+                          dbus_error_is_set(&err) ? err.message : "out of memory");
                 dbus_error_free(&err);
                 if (reply != NULL)
                         dbus_message_unref(reply);
@@ -95,7 +109,7 @@ static bool bus_register(pam_handle_t *handle, DBusConnection *conn)
         }
         /* libdbus copies it; the connection now knows who it is, as after dbus_bus_register(). */
         if (!dbus_bus_set_unique_name(conn, name)) {
-                pam_syslog(handle, LOG_ERR, "out of memory registering on the system bus");
+                bus_error(handle, quiet, "out of memory registering on the system bus");
                 dbus_message_unref(reply);
                 return false;
         }
@@ -126,7 +140,7 @@ static bool bus_register(pam_handle_t *handle, DBusConnection *conn)
  * remains, but a queue that is already full is reported, not waited on.
  * false only for that case; anything else is left for libdbus to report.
  */
-static bool bus_accepting(pam_handle_t *handle)
+static bool bus_accepting(pam_handle_t *handle, bool quiet)
 {
         struct sockaddr_un sa = { .sun_family = AF_UNIX };
         bool abstract = false;
@@ -147,9 +161,8 @@ static bool bus_accepting(pam_handle_t *handle)
                 r = connect(fd, (struct sockaddr *) &sa, len);
         while (r < 0 && errno == EINTR);
         if (r < 0 && errno == EAGAIN) {
-                pam_syslog(handle, LOG_ERR,
-                           "the system bus is not accepting connections (its listen queue is full); "
-                           "not waiting for it");
+                bus_error(handle, quiet, "the system bus is not accepting connections (its listen "
+                                         "queue is full); not waiting for it");
                 close(fd);
                 return false;
         }
@@ -157,23 +170,23 @@ static bool bus_accepting(pam_handle_t *handle)
         return true;
 }
 
-DBusConnection *slpam_bus_open(pam_handle_t *handle)
+DBusConnection *slpam_bus_open(pam_handle_t *handle, int timeout_ms, bool quiet)
 {
         DBusError err;
         DBusConnection *conn;
 
-        if (!bus_accepting(handle))
+        if (!bus_accepting(handle, quiet))
                 return NULL;
         dbus_error_init(&err);
         conn = dbus_connection_open_private(SLPAM_SYSTEM_BUS_ADDRESS, &err);
         if (conn == NULL) {
-                pam_syslog(handle, LOG_ERR, "cannot connect to the system bus: %s", err.message);
+                bus_error(handle, quiet, "cannot connect to the system bus: %s", err.message);
                 dbus_error_free(&err);
                 return NULL;
         }
         /* libdbus's default is to _exit() the process on disconnect. */
         dbus_connection_set_exit_on_disconnect(conn, FALSE);
-        if (!bus_register(handle, conn)) {
+        if (!bus_register(handle, conn, timeout_ms, quiet)) {
                 dbus_connection_close(conn);
                 dbus_connection_unref(conn);
                 return NULL;
@@ -185,6 +198,26 @@ void slpam_bus_close(DBusConnection *conn)
 {
         dbus_connection_close(conn);
         dbus_connection_unref(conn);
+}
+
+pid_t slpam_login1_pid(DBusConnection *conn, int timeout_ms)
+{
+        const char *name = SLPAM_LOGIN1_DEST;
+        DBusMessage *m, *reply = NULL;
+        dbus_uint32_t pid = 0;
+
+        m = dbus_message_new_method_call(DBUS_SERVICE_DBUS, DBUS_PATH_DBUS, DBUS_INTERFACE_DBUS,
+                                         "GetConnectionUnixProcessID");
+        if (m != NULL && dbus_message_append_args(m, DBUS_TYPE_STRING, &name, DBUS_TYPE_INVALID))
+                reply = dbus_connection_send_with_reply_and_block(conn, m, timeout_ms, NULL);
+        if (m != NULL)
+                dbus_message_unref(m);
+        if (reply != NULL) {
+                if (!dbus_message_get_args(reply, NULL, DBUS_TYPE_UINT32, &pid, DBUS_TYPE_INVALID))
+                        pid = 0;
+                dbus_message_unref(reply);
+        }
+        return (pid_t) pid;
 }
 
 void slpam_session_clear(struct slpam_session *s)

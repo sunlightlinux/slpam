@@ -92,6 +92,9 @@ Resource limits left by an earlier module (see
 travel with that call.
 Once a Varlink call has gone out, a failure is not retried over D-Bus:
 the daemon may have created the session already.
+Only a call the kernel says was never read is made again: the daemon was
+killed or crashed with the login in its queue, and the login waits for the
+next one, up to eight seconds.
 .It
 .Ev XDG_SESSION_ID ,
 .Ev XDG_SESSION_TYPE ,

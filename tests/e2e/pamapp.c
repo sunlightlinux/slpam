@@ -25,7 +25,8 @@
  * --endchild 1 forks, after the open, the child that would become the
  * user's shell, which ends the handle with PAM_DATA_SILENT as login's and
  * su's do. This one has first closed every fd above stdio and opened others
- * of its own, which those do not do, but an application may; "endchild N" is how many of its own it lost by that.
+ * of its own, which those do not do, but an application may; "endchild N"
+ * is how many of its own it lost by that.
  *
  * Arguments are passed through byte for byte, so a test can hand the
  * module a string that is not UTF-8.

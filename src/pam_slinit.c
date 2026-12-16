@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <syslog.h>
+#include <time.h>
 #include <unistd.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -381,7 +382,7 @@ static int release_session(pam_handle_t *handle, const struct slpam_options *o, 
                 if (o->debug)
                         pam_syslog(handle, LOG_DEBUG, "releasing session %s over D-Bus", id);
         }
-        conn = slpam_bus_open(handle);
+        conn = slpam_bus_open(handle, SLPAM_CONNECT_TIMEOUT_MS, false);
         if (conn == NULL)
                 return PAM_SESSION_ERR;
         r = slpam_login1_release_session(handle, conn, id);
@@ -444,6 +445,101 @@ static size_t session_properties(pam_handle_t *handle, const struct slpam_option
         return n;
 }
 
+static long long now_ms(void)
+{
+        struct timespec ts;
+
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        return (long long) ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/*
+ * Whether a login daemon is on D-Bus to take a call that the one at
+ * lost->server left unread `waited` ms ago; the connection to use if so.
+ * Otherwise the connection is closed again: see SLPAM_BUS_LOOK_MS.
+ *
+ * The old process may hold the bus name for a moment after its socket, and
+ * a call sent to it then is lost with it. So it does not count as an owner
+ * of the name until it has had the time to go.
+ */
+static DBusConnection *look_on_bus(pam_handle_t *handle, const struct slpam_varlink_lost *lost,
+                                   long long waited, int timeout_ms)
+{
+        const long long until = now_ms() + timeout_ms;
+        DBusConnection *conn = slpam_bus_open(handle, timeout_ms, true);
+        long long left = until - now_ms();
+        pid_t owner;
+
+        if (conn == NULL)
+                return NULL;
+        owner = left > 0 ? slpam_login1_pid(conn, (int) left) : 0;
+        if (owner > 0 && ((lost->server > 0 && owner != lost->server) || waited >= SLPAM_SAME_OWNER_MS))
+                return conn;
+        slpam_bus_close(conn);
+        return NULL;
+}
+
+/*
+ * CreateSession again, after the login daemon went away without reading
+ * it: killed, as a rule, with this login in its queue. The same process
+ * owned the bus name, so D-Bus has nobody to ask either until the next
+ * daemon is up. It is waited for, SLPAM_RESTART_TIMEOUT_MS at most and
+ * within the time the first call had; the call is made again only because
+ * it was not read, and a call that may have been read ends the wait
+ * whatever came of it.
+ *
+ * The Varlink socket is tried all the time, which costs the daemon
+ * nothing while it is not there. D-Bus is looked at now and then, for a
+ * daemon with no such socket, at a moment that differs from one login to
+ * the next.
+ *
+ * A process that leaves the call unread twice has not gone: it is refusing
+ * connections (it is at its limit of them), and D-Bus is asked at once.
+ *
+ * SLPAM_CREATE_NO_VARLINK: use D-Bus, over *conn if it is not NULL.
+ */
+static int create_after_restart(pam_handle_t *handle, const struct slpam_options *o, struct slpam_context *c,
+                                uid_t uid, const char *extra, struct slpam_varlink_lost *lost,
+                                DBusConnection **conn, struct slpam_session *s)
+{
+        const struct timespec nap = { .tv_nsec = 50 * 1000000L };
+        const long long started = now_ms();
+        const long long last = lost->deadline - SLPAM_REPEAT_MIN_MS;
+        const long long until = started + SLPAM_RESTART_TIMEOUT_MS < last ? started + SLPAM_RESTART_TIMEOUT_MS : last;
+        /* 617 and 1000 have no common factor: neighbouring pids look at different times. */
+        long long look = started + SLPAM_BUS_LOOK_MS + getpid() * 617LL % SLPAM_BUS_LOOK_MS;
+
+        for (;;) {
+                const pid_t gone = lost->server;
+                long long now;
+                int r;
+
+                (void) nanosleep(&nap, NULL);
+                if (now_ms() >= until)
+                        break;
+                r = slpam_varlink_create_session(handle, o->debug, c, uid, extra, lost, s);
+                if (r != SLPAM_CREATE_NO_VARLINK && r != SLPAM_CREATE_UNREAD)
+                        return r;
+                if (r == SLPAM_CREATE_UNREAD && lost->server == gone)
+                        return SLPAM_CREATE_NO_VARLINK;
+                now = now_ms();
+                if (now < look || now >= until)
+                        continue;
+                *conn = look_on_bus(handle, lost, now - started,
+                                    (int) (until - now < SLPAM_BUS_LOOK_MS ? until - now : SLPAM_BUS_LOOK_MS));
+                if (*conn != NULL) {
+                        if (o->debug)
+                                pam_syslog(handle, LOG_DEBUG, "a login daemon is on D-Bus, %lld ms after the "
+                                                              "call was left unread", now_ms() - started);
+                        return SLPAM_CREATE_NO_VARLINK;
+                }
+                look = now_ms() + SLPAM_BUS_LOOK_MS;
+        }
+        pam_syslog(handle, LOG_ERR, "CreateSession failed: no login daemon took the call again within %lld ms",
+                   now_ms() - started);
+        return SLPAM_CREATE_FAILED;
+}
+
 /*
  * Registers the session and exports what describes it. *runtime comes back
  * malloc'd when the session has a runtime directory this user may be
@@ -462,7 +558,8 @@ static int register_session(pam_handle_t *handle, const struct slpam_options *o,
 {
         struct slpam_property props[SLPAM_LIMITS_MAX];
         struct slpam_session s;
-        DBusConnection *conn;
+        struct slpam_varlink_lost lost = { 0 };
+        DBusConnection *conn = NULL;
         bool via_varlink = false;
         size_t n_props;
         char vtbuf[16];
@@ -491,17 +588,21 @@ static int register_session(pam_handle_t *handle, const struct slpam_options *o,
         n_props = session_properties(handle, o, props);
         r = SLPAM_CREATE_NO_VARLINK;
         if (n_props == 0)
-                r = slpam_varlink_create_session(handle, o->debug, c, pw->pw_uid, extra, &s);
+                r = slpam_varlink_create_session(handle, o->debug, c, pw->pw_uid, extra, &lost, &s);
         else if (o->debug)
                 pam_syslog(handle, LOG_DEBUG, "registering over D-Bus, which alone carries resource limits");
+        if (r == SLPAM_CREATE_UNREAD)
+                r = create_after_restart(handle, o, c, pw->pw_uid, extra, &lost, &conn, &s);
         if (r == SLPAM_CREATE_NO_VARLINK) {
-                conn = slpam_bus_open(handle);
+                if (conn == NULL)
+                        conn = slpam_bus_open(handle, SLPAM_CONNECT_TIMEOUT_MS, false);
                 if (conn == NULL)
                         return PAM_SESSION_ERR;
                 r = slpam_login1_create_session(handle, conn, c, pw->pw_uid, props, n_props, &s);
-                slpam_bus_close(conn);
         } else
                 via_varlink = true;
+        if (conn != NULL)
+                slpam_bus_close(conn);
         switch (r) {
         case SLPAM_CREATE_OK:
                 break;
@@ -620,7 +721,7 @@ static void acquire_inhibit_lock(pam_handle_t *handle, const struct slpam_option
 
         if (slpam_empty(why))
                 why = "Active PAM session";
-        conn = slpam_bus_open(handle);
+        conn = slpam_bus_open(handle, SLPAM_CONNECT_TIMEOUT_MS, false);
         if (conn == NULL)
                 return;
         if (slpam_login1_inhibit(handle, conn, what, who, why, "block", &fd) == 0) {

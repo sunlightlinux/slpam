@@ -35,6 +35,18 @@ as "varlink.<Method>". VARLINK_MODE is how CreateSession answers:
     denied      org.varlink.service.PermissionDenied
     silent      reads the call and never answers
     eof         reads the call and closes the connection
+    unread      closes the connection with the call still unread in it
+    dies        exits, its bus name with it, with the connection still in
+                the queue; run.py starts the next one
+    stops       the same, but keeps the bus name for half a second after
+                it stopped listening, as a daemon on its way out does
+    dieslate    exits after 21 of the 25 seconds the module waits
+    closes      stops listening, with the connection still in the queue,
+                and goes on on D-Bus
+    unreadrelease  as ok, but closes on ReleaseSession as unread does
+    drip        as ok, a byte at a time
+    trickle     one byte of whitespace every half second, for ever
+    fds         as ok, with three file descriptors attached to the reply
     garbage     answers with something that is not JSON
     huge        answers with 100 KiB and no end
     queuefull   accepts nothing, its listen queue full
@@ -47,9 +59,11 @@ as "varlink.<Method>". VARLINK_MODE is how CreateSession answers:
 import json
 import os
 import re
+import select
 import socket
 import sys
 import threading
+import time
 
 import dbus
 import dbus.bus
@@ -239,6 +253,13 @@ def vl_create(conn, p):
     if VLMODE == "silent":
         HELD.append(conn)
         return
+    if VLMODE == "trickle":
+        try:
+            while True:
+                conn.sendall(b" ")
+                time.sleep(0.5)
+        except OSError:
+            return
     if VLMODE == "eof":
         return
     if VLMODE == "garbage":
@@ -254,6 +275,13 @@ def vl_create(conn, p):
              "Class": p.get("Class"), "Type": p.get("Type")}
     if on_seat:
         reply.update(Seat="seat0", VTNr=3)
+    if VLMODE == "drip":
+        for b in json.dumps({"parameters": reply}).encode() + b"\0":
+            conn.sendall(bytes([b]))
+            time.sleep(0.001)
+        return
+    if VLMODE == "fds":
+        return socket.send_fds(conn, [json.dumps({"parameters": reply}).encode() + b"\0"], [0, 1, 2])
     vl_send(conn, {"parameters": reply})
 
 
@@ -265,7 +293,20 @@ def vl_release(conn, p):
     vl_send(conn, {})
 
 
+def vl_unread(conn, method=b""):
+    """Whether the call is method's; waits for all of it and leaves it unread."""
+    while True:
+        data = conn.recv(65536, socket.MSG_PEEK)
+        if not data or b"\0" in data:
+            return method in data
+        time.sleep(0.01)
+
+
 def vl_serve(conn):
+    if VLMODE == "unread" or (VLMODE == "unreadrelease" and vl_unread(conn, b".ReleaseSession")):
+        vl_unread(conn)
+        conn.close()
+        return
     data = b""
     while b"\0" not in data:
         chunk = conn.recv(65536)
@@ -304,6 +345,22 @@ def vl_listen():
         HELD.append(server)
         return
     server.listen(16)
+    if VLMODE in ("dies", "dieslate", "stops", "closes"):
+        def leave():
+            select.select([server], [], [])
+            if VLMODE == "dieslate":
+                time.sleep(21)
+            if VLMODE in ("stops", "closes"):
+                server.close()
+                os.unlink(VARLINK)
+                if VLMODE == "closes":
+                    return
+                time.sleep(0.5)
+            # Killed: the socket's file stays behind and refuses connections.
+            os._exit(0)
+
+        threading.Thread(target=leave, daemon=True).start()
+        return
 
     def loop():
         while True:

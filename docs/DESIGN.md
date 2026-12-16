@@ -347,6 +347,40 @@ When Varlink is used, and what each answer means:
 - **The request not written whole** within `SLPAM_CONNECT_TIMEOUT_MS`
   (ten seconds), or the write failing: D-Bus. A Varlink server acts on a
   message only once it has its NUL.
+- **The connection reset before a reply** (`ECONNRESET`, or `EPIPE` while
+  writing): the call again, with a warning. A unix socket answers that when
+  the other end closed it, or its listening socket, with something left
+  unread; one call goes out on a connection, so what was left ends with the
+  call's NUL. A login daemon that is killed or crashes with a login in its
+  queue leaves it so. One that is told to stop (SIGTERM) and still takes
+  the call, then exits without answering, gives an end of file instead:
+  that is under "anything else" below, and the login fails.
+
+  The process that had the socket had the bus name too, so D-Bus has nobody
+  to ask either until the next daemon is up (slinit-logind has no
+  activation file, and may need three seconds to its bus name). The module
+  waits for it for at most `SLPAM_RESTART_TIMEOUT_MS` (eight seconds), and
+  tries the Varlink socket every 50 ms. Each second, at a moment that
+  differs from one login to the next, it also looks at who owns
+  `org.freedesktop.login1`, for a daemon without that socket, and closes
+  the connection again: dbus-daemon takes 256 connections of root's, the
+  new daemon needs one before it opens its socket, and the logins waiting
+  for it must not have them all. A look takes a second at most, so a bus
+  that hangs does not make the wait longer. An owner with another pid than
+  the process that was listening (`SO_PEERCRED`) is the next daemon. The
+  same pid may be a daemon on its way out, and a call sent to it would be
+  lost, this time with no way to know whether it was read; it counts after
+  three seconds. A process that leaves the call unread twice is refusing
+  connections (slinit-logind at its limit), and D-Bus is used at once.
+
+  The first repeated call that may have been read ends all this, whatever
+  its answer. All of it is within the 25 seconds the first call had, and a
+  call is not repeated with less than five of them left
+  (`SLPAM_REPEAT_MIN_MS`): the daemon could register a session after the
+  module gave up on it. Logout does not wait: the session ends with its
+  leader anyway, so a release that was not read goes to D-Bus, once. A
+  login that finds no socket, or nobody listening, has lost no call and
+  does not wait either.
 - **`org.varlink.service.MethodNotFound` or `InterfaceNotFound`**: D-Bus.
   The daemon has a Varlink socket and no `io.systemd.Login` on it.
 - **`io.systemd.Login.AlreadySessionMember`**: success with no session,
@@ -461,7 +495,8 @@ with its leader.
   the daemon answers; this module also takes D-Bus when the daemon
   answers `MethodNotFound` or `InterfaceNotFound` (a socket without
   `io.systemd.Login` on it) or when the request could not be written
-  whole, and retries a class the daemon refuses as the class it falls
+  whole, waits for the next daemon when this one died without reading the
+  request, and retries a class the daemon refuses as the class it falls
   back to, as it does over D-Bus. Release follows the same rule:
   `pam_systemd` releases over Varlink whenever it can connect; this
   module releases over Varlink only a session it created over Varlink,
@@ -470,6 +505,8 @@ with its leader.
   inode taken only on pidfs, as systemd takes it; `pam_systemd` also
   passes fds over the connection, which `io.systemd.Login` does not use
   for `CreateSession` and this module does not.
+- **An empty `inhibit=`** asks for no lock. `pam_systemd` sends it to
+  `Inhibit`, which refuses it, and logs that.
 - **No default ambient set.** `pam_systemd` gives a regular user on a
   seat `CAP_WAKE_ALARM` when `default-capability-ambient-set=` is not
   given. An ambient capability survives the switch from root to the user

@@ -70,7 +70,9 @@ trust" in [DESIGN.md](DESIGN.md#what-the-module-does-not-trust), and
 (`login(varlink=MODE)`), and the `Varlink` cases cover registration and
 release over it, every rule for falling back to D-Bus, and the replies
 that must fail a login instead: none in time, a closed connection, not
-JSON, too large, a bad session id.
+JSON, too large, a bad session id. A daemon that dies with a login in
+its queue is a mock that exits and another that starts
+(`login(varlink="dies", then=(SECONDS, MODE))`).
 
 The module it tests is built for the run, with the private bus's address
 and the Varlink socket's path compiled in, since neither is read from the
@@ -87,9 +89,12 @@ daemon on the private bus: a console login on seat0, the session alive
 while the login is open, release at logout while the leader still
 lives, a session ending with its leader, SessionBusy for a login from
 inside a session, the properties array, an inhibitor, a greeter and a
-remote login. CI runs them against slinit-logind built from a pinned
-release (`SLINIT_TAG` in `.github/workflows/tests.yml`) and against
-the elogind package of Alpine 3.22.
+remote login; and, with a slinit-logind that has the Varlink socket, a
+login in its queue while it is killed and started again, then 300, more
+than dbus-daemon has connections for. CI runs them against slinit-logind
+built from a pinned release (`SLINIT_TAG` in
+`.github/workflows/tests.yml`) and against the elogind package of Alpine
+3.22.
 
 With `SLPAM_E2E_LIMITS=1` and a slinit-logind newer than 4.8.0, three more
 cases run. Two check that the limits hold: `memory.max`, `pids.max`,
