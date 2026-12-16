@@ -47,7 +47,12 @@ parser that takes a string from outside — module arguments, capability
 lists, resource limits, the session description, OSC escaping, pam.d
 lines, `sshd_config` words, the `--migrate` rewrite, JSON, user records
 and Varlink replies — under ASan and UBSan, for `FUZZ_SECONDS` (60 by
-default), starting from `tests/fuzz/seeds`; it needs clang.
+default), starting from `tests/fuzz/seeds`; it needs clang. `make
+fuzz-gcc` runs the same checks with gcc alone: `FUZZ_RUNS` inputs
+(300000 by default), changed at random from the seeds and from the words
+the parsers look for, always the same ones for a given `FUZZ_SEED`
+(`tests/fuzz/standalone.c`). It has no coverage to steer by, so it finds
+less than `make fuzz` in the same time.
 
 ## End to end, against a mock daemon
 

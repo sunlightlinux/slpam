@@ -7,6 +7,8 @@
 - `slpam-audit` warns about an `area=` the module ignores (a path, `..`)
   and an `inhibit=` with a word the login daemon refuses, after which no
   login through the line ever holds the lock.
+- `make fuzz-gcc` fuzzes the parsers without clang, with the same inputs
+  for the same `FUZZ_SEED`.
 
 ### Changed
 

@@ -10,6 +10,8 @@ tests/e2e/_build/
 __pycache__/
 tests/fuzz/corpus/
 tests/fuzz/fuzz_parsers
+tests/fuzz/fuzz_standalone
+fuzz-crash-*
 tools/slpam-audit
 tools/slpam-audit-san
 # slpam-audit fixtures: empty stand-ins for installed modules

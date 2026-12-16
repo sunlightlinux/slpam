@@ -251,6 +251,19 @@ fuzz: $(FUZZ)
 	mkdir -p tests/fuzz/corpus
 	./$(FUZZ) -max_total_time=$(FUZZ_SECONDS) -max_len=4096 tests/fuzz/corpus tests/fuzz/seeds
 
+# The same parsers and checks without libFuzzer: gcc, and inputs that depend
+# on FUZZ_SEED alone (tests/fuzz/standalone.c).
+FUZZ_GCC   = tests/fuzz/fuzz_standalone
+FUZZ_RUNS ?= 300000
+FUZZ_SEED ?= 1
+
+$(FUZZ_GCC): tests/fuzz/standalone.c $(FUZZ_SRCS) $(HDRS) tools/migrate.h tools/pamconf.h tools/sshconf.h
+	$(CC) -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
+		-Isrc tests/fuzz/standalone.c $(FUZZ_SRCS) -o $@
+
+fuzz-gcc: $(FUZZ_GCC)
+	./$(FUZZ_GCC) tests/fuzz/seeds $(FUZZ_RUNS) $(FUZZ_SEED)
+
 # The module inside a real PAM application, against a mock slinit-logind on
 # a private bus. Needs dbus-daemon and python3 with dbus and gi; see
 # tests/e2e/run.py for what it does and does not show.
@@ -321,10 +334,10 @@ lint-man:
 	mandoc -Tlint -W warning $(MAN8)
 
 clean:
-	rm -f $(MODULE) $(AUDIT) $(AUDIT_SAN) $(TEST) $(TEST_SAN) $(TEST_JSON) $(TEST_JSON_SAN) $(FUZZ)
+	rm -f $(MODULE) $(AUDIT) $(AUDIT_SAN) $(TEST) $(TEST_SAN) $(TEST_JSON) $(TEST_JSON_SAN) $(FUZZ) $(FUZZ_GCC)
 	rm -f $(TEST_VARLINK) $(TEST_VARLINK_SAN)
 	rm -f $(LIB) $(TEST_LIB) $(TEST_LIB_SAN)
 	rm -rf tests/fuzz/corpus
 	rm -rf tests/e2e/_build
 
-.PHONY: all audit check check-lib lib test-lib install-elogind-compat fuzz integration test test-san test-audit e2e install lint-man clean
+.PHONY: all audit check check-lib lib test-lib install-elogind-compat fuzz fuzz-gcc integration test test-san test-audit e2e install lint-man clean
