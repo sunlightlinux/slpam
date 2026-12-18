@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+## 1.16.0 — 2026-12-18
+
+A minor release, about logins that go wrong. One whose session cannot be
+registered keeps the limits its PAM line and user record set; one that was
+waiting when the login daemon died is made again to the daemon that
+replaces it; and a second `pam_slinit.so` line's capability sets apply.
+`slpam-audit` reports two arguments that do nothing.
+
+What an upgrade changes: with the login daemon or the bus down, a login
+that `optional` lets through, root's among them, now has the line's
+`default-capability-bounding-set=` and no longer every capability. A
+second `pam_slinit.so` line with capability sets now takes those
+capabilities away. A login whose daemon dies before reading its call can
+wait up to eight seconds for the next one, where it failed at once.
+`slpam-audit` can warn about a stack it passed before.
+
+Tested at the cut: `make check`, `make test`, `make test-san`,
+`make test-audit`, `make fuzz-gcc`, `make check-lib`, `make test-lib` and
+`make e2e` (the mock daemon; the cases that need a real daemon skip). The
+cases against a running slinit-logind and elogind passed in CI on the
+commit before the cut. No login on an installed system was made for this
+release.
+
 ### Added
 
 - `slpam-audit` warns about an `area=` the module ignores (a path, `..`)
