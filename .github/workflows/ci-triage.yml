@@ -1,5 +1,11 @@
-# When one of the workflows listed below fails, ask Claude what broke and
-# put the answer in this run's summary and log.
+# When a run of the workflows named here fails, ask Claude what broke and
+# put the answer in that run's summary and log.
+#
+# "slpam tests" and "Tarball verification" call this as
+# their last job, only when a job before it failed. It used to start by
+# workflow_run after every run, which left a skipped run in the Actions
+# list each time. A pull request from a fork gets no secrets, so a
+# failure there ends in a warning instead of a triage.
 #
 # Why this exists: a red run means opening each failed job and scrolling
 # to the line that matters. This reads the tail of every failed job and
@@ -8,7 +14,7 @@
 #
 # The work is done by slinit's reusable workflow, so there is one copy of
 # the prompt, the log collection and the API request for all the
-# sunlightlinux repositories; what is here is the trigger and a paragraph
+# sunlightlinux repositories; what is here is a paragraph
 # telling the model what this project and its CI are. It is advice, not
 # a gate: nothing depends on it, and a missing key or a failed request
 # ends in a warning. See the comments in
@@ -19,11 +25,7 @@
 name: CI triage
 
 on:
-  workflow_run:
-    workflows:
-      - "slpam tests"
-      - "Tarball verification"
-    types: [completed]
+  workflow_call:
 
 permissions:
   actions: read
@@ -31,9 +33,10 @@ permissions:
 
 jobs:
   triage:
-    if: github.event.workflow_run.conclusion == 'failure'
     uses: sunlightlinux/slinit/.github/workflows/ci-triage.yml@main
     with:
+      # The caller's own run: github.run_id is the same in a called workflow.
+      run_id: ${{ github.run_id }}
       about: >-
         slpam, a PAM module written in C (pam_slinit.so) that registers login
         sessions with slinit-logind over the org.freedesktop.login1 D-Bus API,

@@ -106,3 +106,13 @@ jobs:
           else
             echo "this tag predates tests/e2e — skipped"
           fi
+
+  triage:
+    name: triage the failure
+    needs: [verify]
+    if: failure()
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/ci-triage.yml
+    secrets: inherit
