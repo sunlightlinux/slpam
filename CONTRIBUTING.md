@@ -46,7 +46,7 @@ Depending on what the change touches, run as well:
 |---|---|
 | `tools/` (`slpam-audit`) | `make test-audit`, and `tests/audit-differential/run.sh` (as root, in a container) for how it reads pam.d or `sshd_config` |
 | `lib/`, `include/` (libslinit-login) | `make check-lib test-lib`, and `tests/lib/differential.sh` against a libelogind |
-| a parser | `make test-san`, and `make fuzz` (clang) |
+| a parser | `make test-san`, and `make fuzz` (clang) or `make fuzz-gcc` (gcc alone) |
 | `man/` | `make lint-man` (mandoc) |
 
 [docs/TESTING.md](docs/TESTING.md) says what each one covers.

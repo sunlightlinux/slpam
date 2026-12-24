@@ -207,17 +207,20 @@ to `main` (and by hand, `workflow_dispatch`). Its jobs:
 | `audit-differential` | `tests/audit-differential/run.sh` on Ubuntu 24.04, sshd included |
 | `fuzz` | `make fuzz FUZZ_SECONDS=120` |
 | `musl` | on Alpine 3.22: the `-Werror` build, `check`, `test`, `test-audit`, `check-lib`, the library's unit tests without sanitizers, `e2e` (minus the heap check, which needs glibc's `mallinfo2`) |
+| `triage` | only when a job above failed: calls `.github/workflows/ci-triage.yml`, which writes a short reading of the failed jobs' logs into the run's summary; advice, not a gate |
 
-`tests/lib/differential -p` is not run: it needs a live system.
+`tests/lib/differential -p` is not run: it needs a live system. Nor is
+`make fuzz-gcc`: the `fuzz` job has clang.
 
 Every job there runs on Ubuntu or Alpine. The [`Jenkinsfile`](../Jenkinsfile)
 at the root runs the gcc leg of `build` on a Sunlight build machine,
 against the distribution's own PAM, libdbus and C library, on every
 branch and pull request: the `-Werror` build, `check`, `test`,
-`test-audit`, `test-san`, `check-lib` and `test-lib`. A failed run is
-posted to ntfy. clang, the static analysers and the end-to-end jobs stay
-in `tests.yml`.
+`test-audit`, `test-san`, `check-lib` and `test-lib`. A failed run, and
+the first good one after it, is posted to ntfy. clang, the static
+analysers and the end-to-end jobs stay in `tests.yml`.
 
 `.github/workflows/tarball-verify.yml` runs on a pushed `v*` tag (or by
 hand): it builds and tests the archive GitHub generates for the tag, the
-one the xbps template fetches, rather than the git checkout.
+one the xbps template fetches, rather than the git checkout: the build,
+`make check`, `make test` and `make e2e`.

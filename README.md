@@ -107,9 +107,9 @@ every message the module writes.
 | **Release** | `ReleaseSession` at close, only for a session this handle created; a session also ends with its leader process |
 | **Exported** | `XDG_SESSION_ID`, `XDG_SESSION_TYPE`, `XDG_SESSION_CLASS`, `XDG_SESSION_DESKTOP`, `XDG_SEAT`, `XDG_VTNR`, `XDG_RUNTIME_DIR` (when it exists and is the user's), `DBUS_SESSION_BUS_ADDRESS` (when a user bus listens), `HOME` |
 | **As `pam_systemd`** | inhibitor lock (`inhibit=`), areas (`area=`), OSC 3008 session markers, shell credentials, capability sets (`default-capability-bounding-set=`, `default-capability-ambient-set=`), session resource limits from `pam_set_data()` sent as `CreateSession` properties |
-| **Failure** | a login that fails after the session was created releases it and removes what it exported; `SessionBusy` (`su`, `sudo`) is success with no session; class `none` registers nothing |
+| **Failure** | a login that fails after the session was created releases it and removes what it exported; one whose session cannot be registered still gets the line's capability sets and the user record's settings (since 1.16.0); a Varlink call the daemon died without reading is made again to the daemon that replaces it, for up to eight seconds; `SessionBusy` (`su`, `sudo`) is success with no session; class `none` registers nothing |
 | **Untrusted input** | no `DBUS_SYSTEM_BUS_ADDRESS`; non-UTF-8 strings left out instead of letting libdbus abort; the bus handshake bounded to ten seconds |
-| **`slpam-audit`** | follows each service's stack through its includes the way libpam does, and reports `pam_env.so user_readenv=1` ahead of the module, `AcceptEnv`/`PermitUserEnvironment` reaching `XDG_*`, a second session module, ignored arguments; `--root` audits an installer's target |
+| **`slpam-audit`** | follows each service's stack through its includes the way libpam does, and reports `pam_env.so user_readenv=1` ahead of the module, `AcceptEnv`/`PermitUserEnvironment` reaching `XDG_*`, a second session module, ignored arguments, an `area=` or `inhibit=` that does nothing; `--root` audits an installer's target |
 
 Where it still differs from `pam_systemd` and `pam_elogind`, and why, is
 in [docs/DESIGN.md](docs/DESIGN.md#where-it-still-differs-from-pam_systemd).
@@ -184,6 +184,7 @@ make integration LOGIND=...      # login(1) and sshd against slinit-logind, in D
 tests/integration/pam-elogind.sh LOGIND  # elogind's own pam_elogind.so against slinit-logind, in Docker
 tests/audit-differential/run.sh  # slpam-audit against libpam and sshd -T (root, in a container)
 make fuzz            # libFuzzer over the parsers, FUZZ_SECONDS (60) long; needs clang
+make fuzz-gcc        # the same checks with gcc alone: FUZZ_RUNS (300000) inputs from FUZZ_SEED (1)
 make lint-man        # the manual pages through mandoc -Tlint, warnings fatal
 make test-lib        # libslinit-login against fixture trees, plain and under ASan/UBSan
 tests/lib/differential.sh LIBELOGIND  # libslinit-login against libelogind, answer by answer
@@ -193,7 +194,8 @@ tests/lib/differential.sh LIBELOGIND  # libslinit-login against libelogind, answ
 with `SLPAM_E2E_LOGIND` or `SLPAM_E2E_ELOGIND` naming a daemon, and as
 root in a privileged container, it runs the same cases against the real
 slinit-logind or elogind. Nothing touches the machine's own `/etc/pam.d`
-or bus. CI runs all of it, except `tests/lib/differential -p` (a live
+or bus. CI runs all of it, except `make fuzz-gcc` (its `fuzz` job has
+clang) and `tests/lib/differential -p` (a live
 system), on every pull request and every push to `main`, with gcc and
 clang, two static analysers and on musl. None of it shows a display manager or a console
 login on a real VT. [docs/TESTING.md](docs/TESTING.md) has what each
