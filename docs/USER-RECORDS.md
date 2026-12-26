@@ -50,7 +50,7 @@ string), the record is not used.
 | `environment` | `NAME=value` strings, exported into the session. |
 | `emailAddress` | `EMAIL`. |
 | `timeZone` | `TZ=:<zone>`, if `/usr/share/zoneinfo/<zone>` is installed. |
-| `preferredLanguage`, `additionalLanguages` | `LANG`, and `LANGUAGE` when there are more, if the first is an installed locale. |
+| `preferredLanguage`, `additionalLanguages` | `LANG`, and `LANGUAGE` when there are more, if the first is an installed locale. A name has letters, digits and `_.-@` only, fewer than 128. |
 | `niceLevel` | The nice level, -20 to 19. |
 | `resourceLimits` | `RLIMIT_*` limits, each `{"cur": n, "max": n}`, `null` for infinity. |
 | `capabilityBoundingSet`, `capabilityAmbientSet` | An array of capability names (one name alone may be a string), in place of the module's `default-capability-*` arguments. An empty array is no capability at all. |

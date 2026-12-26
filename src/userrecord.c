@@ -92,10 +92,16 @@ static bool filename_ok(const char *s, size_t max)
         return n > 0 && n <= max && strchr(s, '/') == NULL && strcmp(s, ".") != 0 && strcmp(s, "..") != 0;
 }
 
-/* systemd's locale_is_valid(): a file name that is safe as a string. */
+/*
+ * systemd's locale_is_valid(): a file name of fewer than 128 characters,
+ * ll_CC.ENC@variant's own. Only the first language is looked for on the
+ * system; the rest go into $LANGUAGE, a list with ':' between them, as they
+ * are.
+ */
 static bool locale_ok(const char *s)
 {
-        return filename_ok(s, 255) && string_safe(s);
+        return filename_ok(s, 127) &&
+               s[strspn(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-@")] == '\0';
 }
 
 /*

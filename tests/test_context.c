@@ -791,6 +791,29 @@ static void test_user_record(void)
                                                   strcmp(r.languages[1], "fr_FR") == 0 && r.languages[2] == NULL);
         slpam_user_record_free(&r);
 
+        /* Only what a locale's name is made of: the rest would go into $LANGUAGE unlooked at. */
+        {
+                char json[512], name[129];
+
+                EXPECT("languages that are not", parse_record(
+                        "{\"userName\":\"alice\",\"preferredLanguage\":\"C UTF-8\",\"additionalLanguages\":["
+                        "\"sr_RS.UTF-8@latin\",\"fr_FR:de_DE\",\"$(id)\",\"it_IT;x\",\"caf\\u00e9\",\"zh-Hans\"]}",
+                        NULL, NULL, &r) == 0);
+                EXPECT("languages that are not: left out, each with a warning",
+                       record_warnings == 5 && r.languages != NULL &&
+                       strcmp(r.languages[0], "sr_RS.UTF-8@latin") == 0 && r.languages[1] != NULL &&
+                       strcmp(r.languages[1], "zh-Hans") == 0 && r.languages[2] == NULL);
+                slpam_user_record_free(&r);
+                for (size_t n = 127; n <= 128; n++) {
+                        memset(name, 'a', n);
+                        name[n] = '\0';
+                        snprintf(json, sizeof(json), "{\"userName\":\"alice\",\"preferredLanguage\":\"%s\"}", name);
+                        EXPECT("a long language", parse_record(json, NULL, NULL, &r) == 0);
+                        EXPECT("a long language: under 128 characters", (r.languages != NULL) == (n == 127));
+                        slpam_user_record_free(&r);
+                }
+        }
+
         /* null clears a field, so a section can take back what the top level set. */
         EXPECT("null clears", parse_record(
                 "{\"userName\":\"alice\",\"umask\":18,\"environment\":[\"A=1\"],\"timeZone\":\"UTC\","
