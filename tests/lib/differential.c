@@ -389,6 +389,16 @@ static void journal_and_daemon(const char *dir)
         J(notify(0, "READY=1"));
         setenv("NOTIFY_SOCKET", "/nonexistent-dir/x", 1);
         J(notify(0, "READY=1"));
+        char longname[109];
+
+        memset(longname, 'x', sizeof(longname) - 1);
+        longname[sizeof(longname) - 1] = '\0';
+        longname[0] = '/';
+        setenv("NOTIFY_SOCKET", longname, 1);
+        J(notify(0, "READY=1"));
+        longname[0] = '@';
+        setenv("NOTIFY_SOCKET", longname, 1);
+        J(notify(0, "READY=1"));
         unsetenv("NOTIFY_SOCKET");
 
         snprintf(pid, sizeof(pid), "%d", (int)getpid());

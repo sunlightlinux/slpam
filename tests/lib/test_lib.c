@@ -1168,6 +1168,17 @@ static void test_notify(void)
         CHECK_EQ(sd_notify(0, "READY=1"), -EINVAL);
         setenv("NOTIFY_SOCKET", "/nonexistent-sllogin/notify", 1);
         CHECK_EQ(sd_notify(0, "READY=1"), -ENOENT);
+        /* One byte too long for a socket address, NUL included. */
+        char longname[sizeof(sa.sun_path) + 1];
+
+        memset(longname, 'x', sizeof(longname) - 1);
+        longname[sizeof(longname) - 1] = '\0';
+        longname[0] = '/';
+        setenv("NOTIFY_SOCKET", longname, 1);
+        CHECK_EQ(sd_notify(0, "READY=1"), -ENAMETOOLONG);
+        longname[0] = '@';
+        setenv("NOTIFY_SOCKET", longname, 1);
+        CHECK_EQ(sd_notify(0, "READY=1"), -EINVAL);
         unsetenv("NOTIFY_SOCKET");
         close(fd);
         unlink(path);

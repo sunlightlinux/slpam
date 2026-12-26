@@ -403,7 +403,7 @@ static int notify_address(struct sockaddr_un *sa, socklen_t *len)
         if ((e[0] != '/' && e[0] != '@') || l < 2)
                 return -EINVAL;
         if (l >= sizeof(sa->sun_path))
-                return -E2BIG;
+                return e[0] == '@' ? -EINVAL : -ENAMETOOLONG;
         memset(sa, 0, sizeof(*sa));
         sa->sun_family = AF_UNIX;
         memcpy(sa->sun_path, e, l);
