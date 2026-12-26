@@ -26,7 +26,9 @@
 #include <unistd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
+#include <sys/vfs.h>
 
 #include <systemd/sd-daemon.h>
 
@@ -35,6 +37,7 @@
 static void unset_listen_env(void)
 {
         unsetenv("LISTEN_PID");
+        unsetenv("LISTEN_PIDFDID");
         unsetenv("LISTEN_FDS");
         unsetenv("LISTEN_FDNAMES");
 }
@@ -54,6 +57,34 @@ static int env_pid(const char *s, pid_t *ret)
         return 0;
 }
 
+#ifndef PID_FS_MAGIC
+#define PID_FS_MAGIC 0x50494446
+#endif
+
+/*
+ * This process's number on pidfs (Linux 6.9), which unlike its pid no
+ * other process gets until the next boot. -EOPNOTSUPP where there is
+ * none, or ino_t is too small for it.
+ */
+static int own_pidfd_id(uint64_t *ret)
+{
+        struct statfs sfs;
+        struct stat st;
+        int fd, r = -EOPNOTSUPP;
+
+        if (sizeof(long) < 8 || sizeof(ino_t) < 8)
+                return r;
+        fd = (int)syscall(SYS_pidfd_open, getpid(), 0);
+        if (fd < 0)
+                return -errno;
+        if (fstatfs(fd, &sfs) == 0 && sfs.f_type == PID_FS_MAGIC && fstat(fd, &st) == 0) {
+                *ret = st.st_ino;
+                r = 0;
+        }
+        close(fd);
+        return r;
+}
+
 /* LISTEN_PID must name this process, or the descriptors were meant for
  * another one (a parent that forgot to unset them). */
 static int listen_count(void)
@@ -71,6 +102,19 @@ static int listen_count(void)
                 return r;
         if (pid != getpid())
                 return 0;
+        /* The same, for a pid that was reused or repeats in another
+         * namespace; slinit and systemd 259 set it where the kernel has
+         * pidfs, and it says nothing where this kernel does not. */
+        e = secure_getenv("LISTEN_PIDFDID");
+        if (e) {
+                uint64_t own;
+
+                r = sl_atou64_sd(e, &v);
+                if (r < 0)
+                        return r;
+                if (own_pidfd_id(&own) >= 0 && own != v)
+                        return 0;
+        }
         e = secure_getenv("LISTEN_FDS");
         if (!e)
                 return 0;

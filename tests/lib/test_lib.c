@@ -27,6 +27,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/un.h>
+#include <sys/vfs.h>
 #include <sys/wait.h>
 #include <syslog.h>
 
@@ -1336,7 +1337,36 @@ static void test_listen(void)
         setenv("LISTEN_PID", "x", 1);
         CHECK_EQ(sd_listen_fds(0), -EINVAL);
 
+        /* LISTEN_PIDFDID: this process beyond its pid, where the kernel
+         * numbers processes (pidfs). */
+        char id[32];
+        struct stat st;
+        struct statfs sfs;
+        int pidfd = (int)syscall(SYS_pidfd_open, getpid(), 0);
+
         setenv("LISTEN_PID", pid, 1);
+        if (pidfd >= 0 && fstatfs(pidfd, &sfs) == 0 && (unsigned long)sfs.f_type == 0x50494446UL &&
+            fstat(pidfd, &st) == 0) {
+                snprintf(id, sizeof(id), "%llu", (unsigned long long)st.st_ino);
+                setenv("LISTEN_PIDFDID", id, 1);
+                CHECK_EQ(sd_listen_fds(0), 2);
+                snprintf(id, sizeof(id), "%llu", (unsigned long long)st.st_ino + 1);
+                setenv("LISTEN_PIDFDID", id, 1);
+                CHECK_EQ(sd_listen_fds(0), 0);
+                CHECK_EQ(sd_listen_fds_with_names(0, &names), 0);
+                CHECK(names == NULL);
+        } else
+                fprintf(stderr, "no pidfs; LISTEN_PIDFDID match checks skipped\n");
+        if (pidfd >= 0)
+                close(pidfd);
+        setenv("LISTEN_PIDFDID", "x", 1);
+        CHECK_EQ(sd_listen_fds(0), -EINVAL);
+        CHECK_EQ(sd_listen_fds(1), -EINVAL);
+        CHECK(getenv("LISTEN_PIDFDID") == NULL);
+        unsetenv("LISTEN_PIDFDID");
+
+        setenv("LISTEN_PID", pid, 1);
+        setenv("LISTEN_FDS", "2", 1);
         CHECK_EQ(sd_listen_fds(1), 2);
         CHECK(!getenv("LISTEN_PID") && !getenv("LISTEN_FDS") && !getenv("LISTEN_FDNAMES"));
         close(3);

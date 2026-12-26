@@ -167,6 +167,12 @@ On purpose, and invisible to a program that uses the calls as documented:
 - **No path can be redirected at run time.** The test build reads its
   files under a fixture root; in the shipped library that root is a
   compile-time empty string.
+- **`LISTEN_PIDFDID` is checked**, and unset with the other `LISTEN_*`
+  variables, as in systemd since 259. slinit sets it next to
+  `LISTEN_PID` where the kernel has pidfs (Linux 6.9). When it names
+  another process than the caller, the descriptors are not the caller's
+  and `sd_listen_fds()` answers 0, even if the pid matches; one that is
+  not a number is `-EINVAL`.
 - **The `sd_peer_*` calls do not answer for a reused pid.** A socket
   keeps its peer's pid after the peer has exited, and libelogind 252
   answers for whatever process has that pid now. Here the peer is also
