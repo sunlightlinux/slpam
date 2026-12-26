@@ -384,8 +384,11 @@ When Varlink is used, and what each answer means:
   does not wait either.
 - **`org.varlink.service.MethodNotFound` or `InterfaceNotFound`**: D-Bus.
   The daemon has a Varlink socket and no `io.systemd.Login` on it.
-- **`io.systemd.Login.AlreadySessionMember`**: success with no session,
-  as `SessionBusy` over D-Bus.
+- **`io.systemd.Login.AlreadySessionMember` and
+  `VirtualTerminalAlreadyTaken`** (another session holds the VT): success
+  with no session, as `SessionBusy` over D-Bus, which is the daemon's one
+  answer there for both. `pam_systemd` fails the login on the second over
+  Varlink and lets it through over D-Bus.
 - **`org.varlink.service.InvalidParameter` for `Class`**, with a class
   that has a fallback (`slpam_class_fallback()`): the call again, as that
   class, as over D-Bus.

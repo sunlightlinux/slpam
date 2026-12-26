@@ -420,8 +420,11 @@ int slpam_varlink_create_session(pam_handle_t *handle, bool debug, struct slpam_
                         }
                         return SLPAM_CREATE_OK;
                 }
-                /* What D-Bus calls SessionBusy: su and sudo, inside a session already. */
-                if (error_is(&rep, SLPAM_VARLINK_ALREADY_MEMBER)) {
+                /*
+                 * The two that D-Bus calls SessionBusy: su and sudo, inside a
+                 * session already, and a VT another session holds.
+                 */
+                if (error_is(&rep, SLPAM_VARLINK_ALREADY_MEMBER) || error_is(&rep, SLPAM_VARLINK_VT_TAKEN)) {
                         pam_syslog(handle, LOG_NOTICE, "not creating a session: %s", rep.error);
                         slpam_varlink_reply_clear(&rep);
                         return SLPAM_CREATE_BUSY;

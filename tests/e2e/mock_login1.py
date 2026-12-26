@@ -28,6 +28,7 @@ systemd-logind does on /run/systemd/io.systemd.Login, recording each call
 as "varlink.<Method>". VARLINK_MODE is how CreateSession answers:
     ok          a new session, c9 (not c7, so a test can tell the paths apart)
     busy        io.systemd.Login.AlreadySessionMember
+    vttaken     io.systemd.Login.VirtualTerminalAlreadyTaken
     oldclasses  org.varlink.service.InvalidParameter "Class" for the
                 classes systemd v256 added
     nomethod    org.varlink.service.MethodNotFound, to both calls
@@ -238,6 +239,8 @@ def vl_create(conn, p):
     record("varlink.CreateSession", parameters=p, **leader(p.get("PID", {})))
     if VLMODE == "busy":
         return vl_send(conn, {"error": "io.systemd.Login.AlreadySessionMember"})
+    if VLMODE == "vttaken":
+        return vl_send(conn, {"error": "io.systemd.Login.VirtualTerminalAlreadyTaken"})
     if VLMODE == "nomethod":
         return vl_send(conn, {"error": "org.varlink.service.MethodNotFound",
                               "parameters": {"method": "io.systemd.Login.CreateSession"}})

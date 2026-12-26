@@ -158,7 +158,8 @@ as for
 .Xr su 1
 and
 .Xr sudo 8
-inside a login.
+inside a login, or that another session holds the virtual terminal
+.Pq Sy SessionBusy , Sy VirtualTerminalAlreadyTaken .
 .It Er PAM_SESSION_ERR
 PAM gave no user name, the system bus or the daemon could not be
 reached, the daemon refused the session or did not answer in time, or

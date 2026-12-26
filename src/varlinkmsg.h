@@ -28,6 +28,7 @@
 
 /* io.systemd.Login and the generic org.varlink.service errors the module tells apart. */
 #define SLPAM_VARLINK_ALREADY_MEMBER "io.systemd.Login.AlreadySessionMember"
+#define SLPAM_VARLINK_VT_TAKEN "io.systemd.Login.VirtualTerminalAlreadyTaken"
 #define SLPAM_VARLINK_METHOD_NOT_FOUND "org.varlink.service.MethodNotFound"
 #define SLPAM_VARLINK_INTERFACE_NOT_FOUND "org.varlink.service.InterfaceNotFound"
 #define SLPAM_VARLINK_INVALID_PARAMETER "org.varlink.service.InvalidParameter"

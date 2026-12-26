@@ -1712,6 +1712,17 @@ class Varlink(Case):
         self.assertEqual(r.called("CreateSessionWithPIDFD"), [], "asked D-Bus after Varlink said no")
         self.assertEqual(r.called("varlink.ReleaseSession") + r.called("ReleaseSession"), [])
 
+    def test_a_vt_another_session_holds_is_success_with_nothing_opened(self):
+        # Over D-Bus the daemon has one answer for this and for a caller in
+        # a session (SessionBusy), over Varlink two. The login must not
+        # depend on which way it was asked.
+        r = self.login(varlink="vttaken", capture_log=True)
+        self.assertEqual((r.status, r.opened, r.closed), (0, PAM_SUCCESS, PAM_SUCCESS))
+        self.assertNotIn("XDG_SESSION_ID", r.env)
+        self.assertNotIn("XDG_RUNTIME_DIR", r.env)
+        self.assertIn("not creating a session: io.systemd.Login.VirtualTerminalAlreadyTaken", r.log)
+        self.assertEqual([c["call"] for c in r.calls], ["varlink.CreateSession"])
+
     def test_a_refusal_fails_the_login_without_trying_dbus(self):
         r = self.login(varlink="denied")
         self.assertEqual(r.status, 0)
