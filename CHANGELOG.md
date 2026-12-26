@@ -2,6 +2,204 @@
 
 ## Unreleased
 
+What an upgrade will change: a login from `127.0.0.1` or `::1` is
+registered as remote. A session opened through the PAM service
+`systemd-user` is of class `manager` or `manager-early`, with no
+terminal. The Varlink socket is used only when root, or the module's own
+user, listens on it; otherwise the module warns and uses D-Bus, so a
+socket bind-mounted into a user namespace is no longer used. Every D-Bus
+connection now begins with a probe that waits for the bus to answer,
+within the same ten seconds as the handshake. On Linux 6.16 and later the
+kernel refuses file descriptors sent to the sockets the module makes
+itself. A D-Bus `CreateSession` reply with a session id that is not one
+fails the login, as do `self` and `auto` over either transport. A login
+refused because another session holds its VT now succeeds with no session
+over Varlink too. With `optional`, a login whose user the module cannot
+find now has the line's capability sets.
+
+For user records: one whose uid in effect on this machine cannot be read,
+or is another account's only by a `perMachine` section or `binding`, now
+applies only what it restricts; before, it applied in full. A uid that
+only such a section or binding corrects now makes the record apply, where
+it was not used. A record also applies under its aliases and
+`name@realm`, and takes this machine's `status`, when the uid matches. An
+`area=` that is not a valid name no longer masks the record's
+`defaultArea`. `class=none` no longer asks the X server for its VT.
+
+`slpam-audit` can exit 1, or 2, on a configuration it passed before, and
+counts fewer services, since a file that is only a part of others is no
+longer judged by itself. In `libslinit-login`, `sd_peer_get_*()` answer
+`-ESRCH` for a peer that is gone (Linux 6.5 and later),
+`sd_notify_barrier()` returns 0 without a manager, and there are 102
+symbols, three of them new. For packagers: `CPPFLAGS` and `LDFLAGS` now
+reach all three outputs.
+
+### Added
+
+- **The `systemd-user` service is a manager, not a login**, as in
+  `pam_systemd`: type `unspecified`, no terminal, and class `manager`, or
+  `manager-early` for root and another intrinsic, system or dynamic user,
+  unless a class was asked for. It came out as `background` or
+  `background-light`, or kept a terminal that was set. A daemon that does
+  not know the two classes (elogind 252) gets `background` after refusing
+  them.
+- **User records apply under the account's other names**: each of
+  `aliases`, and `userName` or an alias followed by `@` and the `realm`.
+  The record must then have a uid, the user's. This machine's
+  `status.aliases` and `status.defaultArea` count too. slinit-logind still
+  matches `userName` alone for `stopDelayUSec` and `killProcesses`.
+- A user record's `umask` may be a string of octal digits (`"027"`), as
+  systemd reads it. It was left out, and the login kept the umask the
+  stack had set.
+- A user record may write one capability name without brackets
+  (`"capabilityBoundingSet": "CAP_NET_RAW"`), read as a set of one. This
+  is the module's own, stricter, reading: systemd leaves such a field out,
+  and so did the module, which left the user every capability.
+- `libslinit-login`: `sd_pid_notify_barrier()`,
+  `sd_pid_notifyf_with_fds()` and `sd_pidfd_get_inode_id()`, sd-daemon
+  calls newer than libelogind 252, each in the symbol node systemd gives
+  it (102 symbols in all).
+- `make bench` measures what `pam_open_session()` and
+  `pam_close_session()` cost on each path through the module, against a
+  stand-in login daemon. It is not a test.
+
+### Changed
+
+- **A login from `127.0.0.1` or `::1` is a remote one.** That is where a
+  login through an ssh tunnel, a jump service or a TCP proxy on the
+  machine comes from, and it was registered with `Remote=false`. Only
+  `localhost`, a name below it, and either with `.localdomain` after it
+  are local, as in `pam_systemd` and `pam_elogind`, so `localhost6` is
+  remote now and `box.localhost` is not.
+- **`slpam-audit` judges a stack as libpam walks it**, with its controls,
+  jumps, includes and substacks, in the `auth`, `account` and `session`
+  stacks. It took libpam to skip a `-` line whose module is not installed,
+  and passed misspelt types, controls and includes: trees where every
+  login failed exited 0. It is an error when a stack refuses a login in
+  which every installed module succeeds and would not with its broken
+  lines in order, when no answer of the modules lets anyone through
+  (unless `pam_deny.so` is there to say so), for a line libpam drops the
+  whole file over, and for a line with a DOS line end. It is a warning
+  when only some ways through a stack fail. A refusal over a missing or
+  unusable module, or over where the controls lead, is an error only in
+  the services people log in or change user through, `other` among them;
+  elsewhere, and in the `auth` stack of a fingerprint or smartcard service
+  beside its password one, it is a warning. A type a login service has no
+  line of is judged by `other`. A file that others include and that lacks
+  one of the three types is judged in their stacks only. `man
+  slpam-audit`, "What refuses a login", has the whole rule.
+- **`slpam-audit` looks for modules where the system's libpam looks**: it
+  reads from `libpam.so.0` under the root which directories those are,
+  what `$ISA` stands for and whether `@include` is known. A module that is
+  there but cannot be loaded (empty, a directory, no shared object, for
+  another machine) or has no function for the line's type counts as one
+  that is not installed. Includes may nest 100 deep, not 16.
+- `slpam-audit` warns when the `sshd` service loads `pam_slinit.so` and
+  `sshd_config` does not say `UsePAM yes`, about a file with an upper-case
+  name, which libpam never opens as a service, and about a directory or a
+  link to `/dev/null` in front of a package's file.
+- `slpam-audit` leaves out what a package manager or `patch` left in
+  `pam.d` (`.new-*`, `.rpmnew`, `.dpkg-dist`, `.pacnew`, `.orig`, `.bak`
+  and the like), unless a service includes it.
+- `class=none` no longer asks the X server which VT it is on: no session
+  is registered, and a server that did not answer held the login for two
+  seconds.
+- An `XDG_VTNR` that is not a decimal number is still ignored, and now
+  logged.
+- A login registered over D-Bus with an inhibitor takes the lock on the
+  same connection instead of opening a second one, and a line with
+  `default-capability-bounding-set=` reads `cap_last_cap` less often.
+
+### Fixed
+
+- **A second `pam_slinit.so` line could give back what a module between the
+  two had taken.** When the first line opened no session (`su` or `sudo`
+  inside one, a refused registration), the second applied the user
+  record's umask and limits again, over what `pam_umask` or `pam_limits`
+  had restricted. The record's umask and limits now apply in full once for
+  each time the session is opened; a later line, with arguments or
+  without, applies them only where they are stricter than what is in
+  force. The nice level is added once for a handle. A retry after a failed
+  open is also held to the stricter values when the line has no arguments
+  or the application set `PAM_SERVICE` again, which the module cannot tell
+  from a later line.
+- With no session opened by the first of two lines, each wrote a
+  session-start marker to the terminal and only one was ended.
+- A login into an area that failed in a session which already existed
+  (elogind) kept `HOME` in the area and `XDG_AREA`.
+- A VT that another session holds failed the login over Varlink, where
+  D-Bus lets it go on with no session. Both do now.
+- **A wedged dbus-daemon with one free place in its listen queue held a
+  login for ever**: the module's probe took the place, and libdbus's
+  `connect()` waited behind it. The probe now waits for the bus to answer,
+  and the ten seconds cover it and the handshake together.
+- A `CreateSession` reply over D-Bus with an empty or malformed session id
+  was taken, and an empty one was later released as `""`, which elogind
+  reads as the caller's own session. It fails the login now, as over
+  Varlink. A session whose reply cannot be used is released, on either
+  transport, where its id can be sent back.
+- `area=` with a name that cannot be a directory's was logged as ignored
+  but still turned off the record's `defaultArea`.
+- A user record's `matchMachineId` and `matchNotMachineId` written as a
+  UUID never matched, so a section to leave a machine out applied on it.
+- A record's languages other than the first went into `LANGUAGE`
+  unchecked; a name now has letters, digits and `_.-@` only.
+- `slpam-audit --migrate` printed a diff to `pam_slinit.so` on a system
+  without the module. It prints none, and exits 1, when a changed session
+  stack would refuse every login.
+- **`slpam-audit` skipped an `sshd_config` or an included file it could not
+  read** and exited 0. An unreadable configuration file or directory,
+  `pam.d` files included, is an error.
+- `slpam-audit --root` could report a file as missing when anything on the
+  machine was renamed meanwhile. It asks the kernel again, and exits 2 if
+  the path is still not resolved.
+- `libslinit-login`: for an exited process not yet reaped, whose cgroup
+  had been removed, the session came out as `c1 (deleted)`.
+- `sd_notify_barrier()` returns 0, not `-ENOENT`, without `NOTIFY_SOCKET`,
+  and unsets the variable when asked also if it cannot make its pipe.
+- `sd_pid_notify_with_fds()` with descriptors, for another pid the caller
+  may not name, failed with `-EPERM` and sent nothing; it now sends them as
+  the caller's own.
+- A notification larger than the socket's send buffer is sent, not refused
+  with `EMSGSIZE`, and a `NOTIFY_SOCKET` that is too long gets libelogind's
+  errors.
+- `sd_listen_fds()` checks `LISTEN_PIDFDID`, and unsets it with the other
+  `LISTEN_*` variables.
+- `CPPFLAGS` reaches the module, the library and `slpam-audit`, and
+  `LDFLAGS` the last two as well. A `-D_FORTIFY_SOURCE` set there was
+  dropped.
+- `make install` installs the pkg-config file 0644, whatever the umask is.
+- `make test-audit` failed as root with BusyBox's `setpriv`, which cannot
+  change the user; those cases are skipped there.
+
+### Security
+
+- **A user record whose uid cannot be checked only restricts.** The uid in
+  effect on this machine counts: the one in this machine's `binding`, else
+  in a matching `perMachine` section, else at the top level. Only the top
+  level was read, and a uid that could not be read was left out, so the
+  record applied to whatever uid the user has. A record whose uid in effect
+  cannot be read, or that only a section or binding gives another uid, now
+  applies in its restricting part only: the bounding set, umask bits, lower
+  limits and a positive nice level. Its `capabilityAmbientSet` raises
+  nothing, and an ambient capability it does not name is lowered. The
+  environment, languages, time zone, default area and disposition are not
+  applied. A warning says so, and `slpam-audit` reports an error. A
+  top-level uid that is another account's, with nothing for this machine
+  correcting it, still drops the record.
+- **A user the module could not find had every capability.** With
+  `optional`, such a login goes on; the line's capability sets are applied
+  first now, as for a session that fails.
+- **The Varlink socket is used only when root, or the module's own user,
+  listens on it.** Whatever answered there decided the session id, the
+  seat, the VT and the uid behind `XDG_RUNTIME_DIR`.
+- The sockets the module makes itself (Varlink, the X server, the bus
+  probe) tell the kernel to refuse file descriptors (Linux 6.16 and later).
+  None were kept before either.
+- **`libslinit-login`: `sd_peer_get_*()` could answer for a pid that had
+  been reused**, as another session or user. The peer is now held by a
+  pidfd (Linux 6.5 and later), and one that is gone is `-ESRCH`.
+
 ## 1.16.0 — 2026-12-18
 
 A minor release, about logins that go wrong. One whose session cannot be
