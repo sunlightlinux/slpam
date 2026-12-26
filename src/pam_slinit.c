@@ -655,15 +655,17 @@ static int create_after_restart(pam_handle_t *handle, const struct slpam_options
  * over D-Bus when there is no Varlink service or there are resource
  * limits to send, which io.systemd.Login has no way to carry. extra is
  * XDG_SESSION_EXTRA_DEVICE_ACCESS, which only Varlink carries.
+ *
+ * *conn is the bus connection it was registered over, for the caller to use
+ * and close, whatever is returned; NULL when none was needed.
  */
 static int register_session(pam_handle_t *handle, const struct slpam_options *o,
                             struct slpam_context *c, const struct passwd *pw, const char *extra,
-                            char **runtime_out, char **session_id)
+                            char **runtime_out, char **session_id, DBusConnection **conn)
 {
         struct slpam_property props[SLPAM_LIMITS_MAX];
         struct slpam_session s;
         struct slpam_varlink_lost lost = { 0 };
-        DBusConnection *conn = NULL;
         bool via_varlink = false;
         size_t n_props;
         char vtbuf[16];
@@ -696,17 +698,15 @@ static int register_session(pam_handle_t *handle, const struct slpam_options *o,
         else if (o->debug)
                 pam_syslog(handle, LOG_DEBUG, "registering over D-Bus, which alone carries resource limits");
         if (r == SLPAM_CREATE_UNREAD)
-                r = create_after_restart(handle, o, c, pw->pw_uid, extra, &lost, &conn, &s);
+                r = create_after_restart(handle, o, c, pw->pw_uid, extra, &lost, conn, &s);
         if (r == SLPAM_CREATE_NO_VARLINK) {
-                if (conn == NULL)
-                        conn = slpam_bus_open(handle, SLPAM_CONNECT_TIMEOUT_MS, false);
-                if (conn == NULL)
+                if (*conn == NULL)
+                        *conn = slpam_bus_open(handle, SLPAM_CONNECT_TIMEOUT_MS, false);
+                if (*conn == NULL)
                         return PAM_SESSION_ERR;
-                r = slpam_login1_create_session(handle, conn, c, pw->pw_uid, props, n_props, &s);
+                r = slpam_login1_create_session(handle, *conn, c, pw->pw_uid, props, n_props, &s);
         } else
                 via_varlink = true;
-        if (conn != NULL)
-                slpam_bus_close(conn);
         switch (r) {
         case SLPAM_CREATE_OK:
                 break;
@@ -815,17 +815,22 @@ static int register_session(pam_handle_t *handle, const struct slpam_options *o,
  * held for as long as the session is open, for a login that must not be
  * cut short by a suspend. The lock is the fd; it is dropped at close, or
  * with the process. A failure is logged and the login goes on.
+ *
+ * Over conn, the connection the session was registered on, or one of its own
+ * if that is NULL: the lock does not depend on the connection staying open.
  */
 static void acquire_inhibit_lock(pam_handle_t *handle, const struct slpam_options *o,
-                                 const char *what, const char *why, const char *service)
+                                 DBusConnection *conn, const char *what, const char *why,
+                                 const char *service)
 {
         const char *who = !slpam_empty(service) ? service : "pam_slinit";
-        DBusConnection *conn;
+        DBusConnection *own = NULL;
         int fd;
 
         if (slpam_empty(why))
                 why = "Active PAM session";
-        conn = slpam_bus_open(handle, SLPAM_CONNECT_TIMEOUT_MS, false);
+        if (conn == NULL)
+                conn = own = slpam_bus_open(handle, SLPAM_CONNECT_TIMEOUT_MS, false);
         if (conn == NULL)
                 return;
         if (slpam_login1_inhibit(handle, conn, what, who, why, "block", &fd) == 0) {
@@ -835,7 +840,8 @@ static void acquire_inhibit_lock(pam_handle_t *handle, const struct slpam_option
                         pam_syslog(handle, LOG_DEBUG, "acquired inhibit lock for '%s'", what);
                 close(fd);
         }
-        slpam_bus_close(conn);
+        if (own != NULL)
+                slpam_bus_close(own);
 }
 
 /*
@@ -879,6 +885,7 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
         char *area = NULL, *runtime = NULL, *session_id = NULL, *extra = NULL;
         bool on_tty, environment_set = false, have_record = false, record_tried = false;
         struct slpam_user_record record = { 0 };
+        DBusConnection *conn = NULL;
         int r;
 
         parse_args(handle, argc, argv, &o);
@@ -1020,12 +1027,13 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
         }
 
         r = register_session(handle, &o, &c, pw, slpam_utf8(handle, "XDG_SESSION_EXTRA_DEVICE_ACCESS", extra),
-                             &runtime, &session_id);
+                             &runtime, &session_id, &conn);
+        if (r == PAM_SUCCESS && !slpam_empty(inhibit))
+                acquire_inhibit_lock(handle, &o, conn, inhibit, inhibit_why, c.service);
+        if (conn != NULL)
+                slpam_bus_close(conn);
         if (r != PAM_SUCCESS)
                 goto out;
-
-        if (!slpam_empty(inhibit))
-                acquire_inhibit_lock(handle, &o, inhibit, inhibit_why, c.service);
 
         /* The variable is what reaches a compositor, whichever way the session was registered. */
         if (extra != NULL && pam_getenv(handle, "XDG_SESSION_EXTRA_DEVICE_ACCESS") == NULL)

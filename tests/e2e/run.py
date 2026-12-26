@@ -145,6 +145,7 @@ class Login:
         self.env, self.conv, self.fds, self.heap, self.caps = {}, [], None, {}, {}
         self.umask = self.nice = self.endchild = None
         self.log = ""                 # what the module logged, with capture_log
+        self.connects = []            # the sockets it connected to, with capture_log
         self.sigpipe = []             # after the open, then after the close
         self.rlimits = {}
         for line in report.splitlines():
@@ -262,8 +263,11 @@ class Case(unittest.TestCase):
             env["FAKE_HOME"] = self.home
         syslog = os.path.join(self.dir, "syslog")
         open(syslog, "w").close()
+        sockets = os.path.join(self.dir, "sockets")
+        open(sockets, "w").close()
         if capture_log:
             env["SLPAM_SYSLOG"] = syslog
+            env["SLPAM_SOCKETS"] = sockets
         if fake_home or capture_log:
             env["LD_PRELOAD"] = os.path.join(BUILD, "getpw_shim.so")
         env.update(environ or {})
@@ -320,6 +324,8 @@ class Case(unittest.TestCase):
         login = Login(proc.returncode, text, calls, terminal, seconds)
         with open(syslog, errors="surrogateescape") as f:
             login.log = f.read()
+        with open(sockets, errors="surrogateescape") as f:
+            login.connects = [line.split(" ", 1)[1] for line in f.read().splitlines()]
         return login
 
 
@@ -985,6 +991,26 @@ class Inhibit(Case):
         r = self.login(pamenv=["XDG_SESSION_INHIBIT=sleep"])
         call, = r.called("Inhibit")
         self.assertEqual((call["what"], call["why"]), ("sleep", "Active PAM session"))
+
+    def test_the_lock_is_taken_on_the_sessions_bus_connection(self):
+        # A connection to the bus is two of the module's: the probe, and
+        # libdbus's (login1.c, bus_accepting). One for the open, one for
+        # the close, with a lock or without.
+        bus = "@" + BUS.address.split("=", 1)[1]
+        for options in ("", "inhibit=sleep"):
+            r = self.login(options=options, capture_log=True)
+            self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+            self.assertEqual(len(r.called("Inhibit")), 1 if options else 0)
+            self.assertEqual(r.connects.count(bus), 4, (options, r.connects))
+        # With no session registered (su inside one) the lock is taken still,
+        # and there is nothing to close.
+        r = self.login(mode="busy", options="inhibit=sleep", capture_log=True)
+        self.assertEqual((len(r.called("Inhibit")), r.connects.count(bus)), (1, 2), r.connects)
+        self.assertEqual(r.fds[0], r.fds[2])
+        # Over Varlink there is none to share: the lock's own.
+        r = self.login(options="inhibit=sleep", varlink="ok", capture_log=True)
+        self.assertEqual(len(r.called("Inhibit")), 1)
+        self.assertEqual((r.connects.count(BUS.varlink), r.connects.count(bus)), (2, 2), r.connects)
 
     def test_no_lock_unless_asked(self):
         self.assertEqual(self.login().called("Inhibit"), [])
