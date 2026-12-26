@@ -313,8 +313,9 @@ or
 of a file that does not exist
 .Pc ,
 or one whose module libpam cannot use: it is not installed under the root,
-is a directory, an empty file, no shared object or one for another kind of
-machine than libpam, or has no function for the type, as
+is a directory, an empty file, no shared object, one that is cut short or
+damaged, as a full disk leaves it, or one for another kind of machine than
+libpam, or has no function for the type, as
 .Pa pam_nologin.so
 has none for
 .Cm session .
@@ -727,7 +728,11 @@ are reported, not followed.
 Of a module, only whether libpam could load it is checked, as far as the
 file shows: its kind, and the functions it or a library it needs defines.
 One that needs a library or a symbol that is missing is taken to be in
-order.
+order, and so are the functions of one that has no section headers, or the
+other byte order than the machine the audit runs on.
+One that cannot be read, or is larger than 64 MiB, is not looked into; a
+.Sy note
+says so.
 .Pp
 What libpam cannot read is an error also where no login gets to it: a file
 that ends inside a continuation and is included after a

@@ -45,6 +45,101 @@ static bool native(const struct elf_file *f)
         return f->order == (*(const unsigned char *) &one == 1 ? ELFDATA2LSB : ELFDATA2MSB);
 }
 
+/* A program header, of either class. */
+struct segment {
+        uint32_t type;
+        uint64_t offset, size;
+};
+
+/* Whether the dynamic segment, as far as it is in the data, has what the linker cannot do without. */
+static bool dynamic_in_order(const struct elf_file *f, const struct segment *s)
+{
+        size_t size = f->class == ELFCLASS64 ? sizeof(Elf64_Dyn) : sizeof(Elf32_Dyn);
+        bool strings = false, symbols = false;
+
+        if (s->offset > f->len || s->size > f->len - s->offset)
+                return true;    /* cannot tell */
+        for (uint64_t at = 0; s->size - at >= size; at += size) {
+                const unsigned char *p = f->data + s->offset + at;
+                int64_t tag;
+
+                if (f->class == ELFCLASS64) {
+                        Elf64_Dyn d;
+
+                        memcpy(&d, p, sizeof(d));
+                        tag = d.d_tag;
+                } else {
+                        Elf32_Dyn d;
+
+                        memcpy(&d, p, sizeof(d));
+                        tag = d.d_tag;
+                }
+                if (tag == DT_NULL)
+                        break;
+                strings = strings || tag == DT_STRTAB;
+                symbols = symbols || tag == DT_SYMTAB;
+        }
+        return strings && symbols;
+}
+
+const char *elf_problem(const struct elf_file *f, uint64_t size)
+{
+        bool loads = false, dynamic = false;
+        uint64_t at;
+        size_t n, entry;
+
+        if (!native(f))
+                return NULL;
+        if (f->class == ELFCLASS64) {
+                Elf64_Ehdr h;
+
+                memcpy(&h, f->data, sizeof(h));
+                at = h.e_phoff;
+                n = h.e_phnum;
+                entry = h.e_phentsize == sizeof(Elf64_Phdr) ? sizeof(Elf64_Phdr) : 0;
+        } else {
+                Elf32_Ehdr h;
+
+                memcpy(&h, f->data, sizeof(h));
+                at = h.e_phoff;
+                n = h.e_phnum;
+                entry = h.e_phentsize == sizeof(Elf32_Phdr) ? sizeof(Elf32_Phdr) : 0;
+        }
+        if (entry == 0 || n == 0)
+                return "is damaged: it has nothing to load";
+        if (at > size || n > (size - at) / entry)
+                return "is cut short";
+        if (at > f->len || n > (f->len - at) / entry)
+                return NULL;
+        for (size_t i = 0; i < n; i++) {
+                const unsigned char *p = f->data + at + i * entry;
+                struct segment s;
+
+                if (f->class == ELFCLASS64) {
+                        Elf64_Phdr x;
+
+                        memcpy(&x, p, sizeof(x));
+                        s = (struct segment) { x.p_type, x.p_offset, x.p_filesz };
+                } else {
+                        Elf32_Phdr x;
+
+                        memcpy(&x, p, sizeof(x));
+                        s = (struct segment) { x.p_type, x.p_offset, x.p_filesz };
+                }
+                if (s.type != PT_LOAD && s.type != PT_DYNAMIC)
+                        continue;
+                if (s.offset > size || s.size > size - s.offset)
+                        return "is cut short";
+                if (s.type == PT_LOAD)
+                        loads = true;
+                else if (dynamic_in_order(f, &s))
+                        dynamic = true;
+                else
+                        return "is damaged: its dynamic section has no symbols";
+        }
+        return !loads || !dynamic ? "is damaged: it has nothing to load" : NULL;
+}
+
 static size_t count_sections(const struct elf_file *f)
 {
         size_t n, size;

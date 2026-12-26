@@ -177,6 +177,11 @@ def cases():
         t.write(name, "", 3 << 30)
         t.run([1], "File too large")
 
+    t = Tree("a hole of 3 GB in a module")
+    t.write("usr/lib/security/pam_big.so", module(), 3 << 30)
+    t.write("etc/pam.d/svc", "auth optional pam_big.so\n")
+    t.run([0], "pam_big.so is larger than 64 MiB")
+
     t = Tree("no memory for a module")
     t.write("usr/lib/security/pam_big.so", module(), HOLE)
     t.write("etc/pam.d/svc", "auth optional pam_big.so\n")

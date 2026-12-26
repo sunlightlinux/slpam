@@ -112,8 +112,8 @@ reach all three outputs.
 - **`slpam-audit` looks for modules where the system's libpam looks**: it
   reads from `libpam.so.0` under the root which directories those are,
   what `$ISA` stands for and whether `@include` is known. A module that is
-  there but cannot be loaded (empty, a directory, no shared object, for
-  another machine) or has no function for the line's type counts as one
+  there but cannot be loaded (empty, a directory, no shared object, cut
+  short or zeroed by a full disk, for another machine) or has no function for the line's type counts as one
   that is not installed. Includes may nest 100 deep, not 16. An include loop is
   an error wherever it is, on `password` lines too: depending on the limits
   the login program runs with, libpam fails that include or crashes.

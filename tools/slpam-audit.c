@@ -57,6 +57,7 @@
 #define PAM_DEPTH 100       /* include nesting; libpam's only limit is what the process may use */
 #define MAX_LINES 100000    /* lines read for one stack, includes and all */
 #define MAX_FILE (64 << 20)  /* bytes of a file; a larger one is no configuration, and no module either */
+#define HEAD (64 << 10)     /* bytes looked at of a larger shared object */
 #define MAX_NEEDS 100       /* libraries one shared object may name */
 #define MAX_LIBRARIES 200   /* and all of those, with what they need */
 #define MAX_EFFORT 10000000 /* about microseconds, for the whole run: a full system takes some thousands */
@@ -295,8 +296,7 @@ static int stat_in_root(const char *path, struct stat *st)
  * A regular file, open for reading. What it is is asked before it is
  * opened: opening a device or a FIFO is already an act, that starts a
  * watchdog or lets a writer go on, and a tree from elsewhere may have
- * either where a file belongs. EINVAL when it is something else, EFBIG
- * past MAX_FILE.
+ * either where a file belongs. EINVAL when it is something else.
  */
 static int open_regular(const char *path, struct stat *st)
 {
@@ -322,13 +322,6 @@ static int open_regular(const char *path, struct stat *st)
                 fd = -1;
                 saved = EINVAL;
         }
-        if (fd >= 0 && st->st_size > MAX_FILE) {
-                close(fd);
-                fd = -1;
-                saved = EFBIG;
-        }
-        if (fd >= 0)
-                spend((unsigned long) st->st_size / 512);
         errno = saved;
         return fd;
 }
@@ -341,6 +334,12 @@ static FILE *fopen_in_root(const char *path)
 
         if (fd < 0)
                 return NULL;
+        if (st.st_size > MAX_FILE) {
+                close(fd);
+                errno = EFBIG;
+                return NULL;
+        }
+        spend((unsigned long) st.st_size / 512);
         f = fdopen(fd, "r");
         if (f == NULL) {
                 /* close() may set errno, and the caller reports fdopen()'s. */
@@ -510,31 +509,38 @@ static bool reads_empty(const struct stat *st)
         return S_ISDIR(st->st_mode) || S_ISCHR(st->st_mode);
 }
 
-/* The bytes of a regular file; NULL, with errno, when it cannot be read. */
-static unsigned char *read_object(const char *path, size_t *len)
+/*
+ * The bytes of a regular file, all of them or, past MAX_FILE, no more than
+ * the first `most`; NULL, with errno, when it cannot be read.
+ */
+static unsigned char *read_object(const char *path, size_t most, size_t *len, struct stat *st)
 {
+        int fd = open_regular(path, st), saved;
         unsigned char *data = NULL;
-        FILE *f = fopen_in_root(path);
-        struct stat st;
-        int saved;
+        size_t want;
+        ssize_t n = 0;
 
-        if (f == NULL)
+        *len = 0;
+        if (fd < 0)
                 return NULL;
-        if (fstat(fileno(f), &st) == 0) {
-                if (st.st_size > MAX_FILE)
-                        errno = EFBIG;
-                else if ((data = malloc((size_t) st.st_size + 1)) == NULL)
-                        oom = true;
-                else {
-                        *len = fread(data, 1, (size_t) st.st_size, f);
-                        if (ferror(f)) {
-                                free(data);
-                                data = NULL;
-                        }
+        want = st->st_size > MAX_FILE ? most : (size_t) st->st_size;
+        spend(want / 512);
+        if (st->st_size > MAX_FILE && most == 0)
+                errno = EFBIG;
+        else if ((data = malloc(want + 1)) == NULL)
+                oom = true;
+        else {
+                while (*len < want && (n = read(fd, data + *len, want - *len)) > 0)
+                        *len += (size_t) n;
+                if (n < 0) {
+                        saved = errno;
+                        free(data);
+                        data = NULL;
+                        errno = saved;
                 }
         }
         saved = errno;
-        fclose(f);
+        close(fd);
         errno = saved;
         return data;
 }
@@ -612,18 +618,19 @@ static void find_libpam(void)
         for (size_t i = 0; i < N_LIB_DIRS; i++) {
                 struct elf_file f;
                 unsigned char *d;
-                size_t len = 0;
+                struct stat st;
+                size_t len;
                 char *path;
 
                 if (asprintf(&path, "%s%s/libpam.so.0", strcmp(root, "/") == 0 ? "" : root, lib_dirs[i]) < 0) {
                         oom = true;
                         break;
                 }
-                d = read_object(path, &len);
+                d = read_object(path, 0, &len, &st);
                 free(path);
                 if (d == NULL)
                         continue;
-                if (elf_open(&f, d, len) && (data == NULL || f.class > libpam.elf.class)) {
+                if (elf_open(&f, d, len) && elf_problem(&f, len) == NULL && (data == NULL || f.class > libpam.elf.class)) {
                         free(data);
                         data = d;
                         libpam.elf = f;
@@ -678,6 +685,7 @@ struct object {
         dev_t dev;
         ino_t ino;
         const char *unusable;           /* why libpam cannot load it */
+        const char *unseen;             /* why the audit does not know */
         struct elf_file elf;            /* its kind; the data is gone */
         int has[N_FUNCTIONS];           /* 1, 0, or -1: cannot tell */
         char **needs;
@@ -690,7 +698,7 @@ struct object {
 struct module {
         char *path;
         bool there;
-        const char *unusable;
+        const char *unusable, *unseen;
         int has[N_FUNCTIONS];           /* it, or a library it needs */
 };
 
@@ -722,14 +730,20 @@ static void look_into(struct object *o, const char *path)
 {
         unsigned char *data;
         const char *name;
-        size_t len = 0, at = 0, cap = 0;
+        size_t len, at = 0, cap = 0;
+        struct stat st;
 
-        /* One this user cannot read, or that is out of all proportion, is taken to be in order. */
-        data = read_object(path, &len);
-        if (data == NULL)
+        data = read_object(path, HEAD, &len, &st);
+        if (data == NULL) {
+                o->unseen = "cannot be read";
                 return;
+        }
         if (!elf_open(&o->elf, data, len))
                 o->unusable = "is not a shared object";
+        else if ((o->unusable = elf_problem(&o->elf, (uint64_t) st.st_size)) != NULL)
+                ;
+        else if (st.st_size > MAX_FILE)
+                o->unseen = "is larger than 64 MiB";
         else {
                 for (int i = 0; i < N_FUNCTIONS; i++)
                         o->has[i] = elf_defines(&o->elf, functions[i]);
@@ -885,6 +899,7 @@ static const struct module *look_at(const char *path)
         o = object_at(p);
         free(p);
         m->there = o != NULL;
+        m->unseen = o != NULL ? o->unseen : NULL;
         for (int i = 0; i < N_FUNCTIONS; i++)
                 m->has[i] = -1;
         if (o == NULL)
@@ -1369,6 +1384,9 @@ static bool load_file(const char *name, const struct loading *l, const char *fro
                         report(path, first, l->service, WARNING,
                                "more than %d arguments on one line; the rest were not checked", MAX_TOKENS);
                 m = dos(module) ? NULL : find_module(module);
+                if (m != NULL && m->unusable == NULL && m->unseen != NULL)
+                        report(path, first, l->service, NOTE, "%s %s: whether libpam can use it was not checked",
+                               basename_of(module), m->unseen);
                 function = strcmp(l->type, "auth") == 0 ? AUTHENTICATE :
                            strcmp(l->type, "account") == 0 ? ACCT_MGMT : OPEN_SESSION;
                 absent = dos(module) || (m != NULL && (m->unusable != NULL || m->has[function] == 0));
@@ -2441,7 +2459,8 @@ static void sshd_line(const char *path, int lineno, char *line, int depth)
 static void sshd_file(const char *path, int depth)
 {
         char *all, *cursor, *line;
-        size_t len = 0, used = 0;
+        size_t len, used = 0;
+        struct stat st;
         int lineno = 0;
 
         if (sshd_aborted)
@@ -2457,7 +2476,7 @@ static void sshd_file(const char *path, int depth)
                 sshd_aborted = true;
                 return;
         }
-        all = (char *) read_object(path, &len);
+        all = (char *) read_object(path, 0, &len, &st);
         if (all == NULL) {
                 /* No sshd_config is no sshd; anything else is a file sshd reads and the audit did not. */
                 if (errno != ENOENT)

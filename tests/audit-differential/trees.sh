@@ -16,6 +16,7 @@
 #
 #   check in|out|any [SERVICE]    libpam says so (any: it depends on the build), and slpam-audit
 #                                 reports an error for the service exactly when it is "out"
+#   nobody [SERVICE]              libpam refuses, or the program is killed; slpam-audit has an error
 #   warns TEXT [SERVICE]          libpam refuses; slpam-audit warns of it with TEXT, and has no error
 #   strict TEXT [SERVICE]         libpam lets the login in; slpam-audit has an error, with TEXT
 #   loops in|out [SERVICE]        an include loop. libpam says so when the program runs out of open
@@ -81,6 +82,12 @@ check() {
 	out) [ -n "$errors" ] || differs "slpam-audit has none" ;;
 	*) differs "which is no answer" ;;
 	esac
+	rm -rf "$c"
+}
+nobody() {
+	look "${2:-svc}"
+	[ "$says" != in ] || differs "the case expects a refusal or a crash"
+	[ -n "$errors" ] || differs "slpam-audit has no error"
 	rm -rf "$c"
 }
 warns() {
@@ -204,6 +211,22 @@ usable module-dangling pam_bad.so; ln -s /nonexistent "$c$M/pam_bad.so"; check o
 usable module-linked-to-empty pam_bad.so; ln -s pam_bad.so.1 "$c$M/pam_bad.so"; : > "$c$M/pam_bad.so.1"; check out
 usable module-other-class pam_bad.so
 (printf '\177ELF\001\001\001'; tail -c +8 "$c$M/pam_permit.so") > "$c$M/pam_bad.so"; check out
+# What a full disk or an interrupted copy leaves. libpam refuses, or the program is killed: nobody logs in.
+damaged() {
+	usable "$1" pam_bad.so
+	cp "$c$M/pam_permit.so" "$c$M/pam_bad.so"
+	size=$(stat -c %s "$c$M/pam_bad.so")
+}
+damaged module-cut-in-half; truncate -s $((size / 2)) "$c$M/pam_bad.so"; nobody
+damaged module-cut-at-a-page; truncate -s 4096 "$c$M/pam_bad.so"; nobody
+damaged module-half-zeroes; truncate -s 4096 "$c$M/pam_bad.so"; truncate -s "$size" "$c$M/pam_bad.so"; nobody
+damaged module-header-only; truncate -s 64 "$c$M/pam_bad.so"; nobody
+damaged module-header-and-zeroes; truncate -s 64 "$c$M/pam_bad.so"; truncate -s "$size" "$c$M/pam_bad.so"; nobody
+damaged module-large-and-zeroes; truncate -s 0 "$c$M/pam_bad.so"; truncate -s 65M "$c$M/pam_bad.so"; nobody
+# Without its section headers it loads all the same; and so does a large one.
+damaged module-without-its-end; truncate -s "$(od -An -t u8 -j 40 -N 8 "$c$M/pam_bad.so" | tr -d ' ')" "$c$M/pam_bad.so"
+check in
+damaged module-large; truncate -s 65M "$c$M/pam_bad.so"; check in
 fresh module-where-libpam-does-not-look; gone "$M/pam_slinit.so"; w /etc/pam.d/svc "$LOGIN
 session required pam_slinit.so
 session required pam_permit.so"; mkdir -p "$c/usr/lib/elsewhere/security" "$c/usr/lib64/security"

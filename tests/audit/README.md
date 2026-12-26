@@ -60,7 +60,8 @@ Where the configuration comes from:
 - Everything else is written for the one thing it checks; the case's name
   says what.
 
-`*.so` files that are an ELF header and nothing else stand in for installed
+`*.so` files that are an ELF header, two program headers and a dynamic
+section of three entries (224 bytes, no symbols) stand in for installed
 modules: slpam-audit skips a `-session` line whose module is missing, only
 knows what is missing when a module directory exists, and takes what libpam
 could not load for missing. `pam_truncated.so` is empty for that reason. `.gitignore` has an exception for them.
