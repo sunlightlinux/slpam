@@ -122,6 +122,8 @@ Capability sets given with the two
 arguments are applied to this process, for the session to inherit.
 They are all that a second line of this module in a stack adds when the
 first one opened the session.
+The user record's umask, nice level and limits are applied once, by the
+first line, whether or not it opened one.
 .It
 For a
 .Ql tty

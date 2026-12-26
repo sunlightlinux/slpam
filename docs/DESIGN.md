@@ -178,9 +178,11 @@ away must not depend on slinit-logind being there, nor on the user, who
 owns the directory an area's runtime directory is made in. `pam_systemd`
 skips them when it fails; it does not fail, though, when there is no
 logind at all. Root is no exception: an ssh login to repair a machine whose
-slinit-logind is down has the bounding set of `sshd`'s line. The nice level
-is the one setting that adds up, so it is applied once for a handle
-(`slinit.nice`).
+slinit-logind is down has the bounding set of `sshd`'s line. The umask,
+the nice level and the resource limits of the user record are applied once
+for a handle (`slinit.applied`): the nice level adds up, and a second line
+of the module must not undo what `pam_umask` or `pam_limits` restricted
+between the two.
 
 Class `none`, from `class=none` or `XDG_SESSION_CLASS=none`, registers
 nothing and succeeds.

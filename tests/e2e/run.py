@@ -646,6 +646,17 @@ class UserRecord(Case):
         self.assertEqual(r.opened, PAM_SUCCESS)
         self.assertEqual((r.umask, r.rlimits["NOFILE"]), (0o077, (100, hard)))
 
+    def test_a_second_line_gives_nothing_back_without_a_session(self):
+        # The same when the first line opened none (su and sudo from inside
+        # a session, or a daemon that refused) and the second tries again.
+        hard = self.login().rlimits["NOFILE"][1]
+        self.record({"umask": 0o022, "resourceLimits": {"RLIMIT_NOFILE": {"cur": 200, "max": hard}}})
+        for mode in ("busy", "denied"):
+            r = self.login(mode=mode, between=["umask=077", "nofile=100"], second="")
+            self.assertEqual(len(r.called("CreateSessionWithPIDFD")), 2)
+            self.assertEqual((r.umask, r.rlimits["NOFILE"]), (0o077, (100, hard)),
+                             "the second line, with the daemon's answer %s" % mode)
+
     def test_the_record_decides_the_second_lines_capabilities_too(self):
         if os.geteuid() != 0:
             self.skipTest("changing capability sets needs root")

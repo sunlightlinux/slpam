@@ -293,30 +293,30 @@ static int apply_record_environment(pam_handle_t *handle, const struct slpam_opt
  * control, such a login goes on, and what the administrator took from the
  * user must not come back with it.
  *
- * caps_only: the capability sets alone, for a line that finds the session
- * opened by one before it. The record was applied then, and what pam_umask
- * or pam_limits restricted since must stay so.
+ * The capability sets apply on every line of this module, the rest of the
+ * record on the first that has the record, whether or not it opened a
+ * session: nice() adds, and what pam_umask or pam_limits restricted since
+ * must stay so. caps_only is for a line that finds the session opened by
+ * one before it.
  */
 static void apply_process_settings(pam_handle_t *handle, const struct slpam_options *o,
                                    const struct slpam_user_record *rec, bool caps_only)
 {
         uint64_t ambient = o->capability_ambient_set, bounding = o->capability_bounding_set;
-        const void *niced = NULL;
+        const void *applied = NULL;
 
         if (rec != NULL) {
+                if (pam_get_data(handle, SLPAM_DATA_APPLIED, &applied) == PAM_SUCCESS && applied != NULL)
+                        caps_only = true;
+                if (!caps_only)
+                        (void) pam_set_data(handle, SLPAM_DATA_APPLIED, (void *) "applied", NULL);
                 if (rec->have_umask && !caps_only) {
                         umask(rec->umask & 07777);
                         if (o->debug)
                                 pam_syslog(handle, LOG_DEBUG, "umask %04o from the user record",
                                            (unsigned) rec->umask);
                 }
-                /*
-                 * Once for a handle: nice() adds, so a second line of this
-                 * module would add it again when no session was opened. The
-                 * rest may be set twice.
-                 */
-                if (rec->have_nice && !caps_only && pam_get_data(handle, SLPAM_DATA_NICE, &niced) != PAM_SUCCESS) {
-                        (void) pam_set_data(handle, SLPAM_DATA_NICE, (void *) "nice", NULL);
+                if (rec->have_nice && !caps_only) {
                         errno = 0;
                         if (nice(rec->nice_level) == -1 && errno != 0)
                                 pam_syslog(handle, LOG_WARNING, "cannot set the nice level to %d, ignoring: %s",
