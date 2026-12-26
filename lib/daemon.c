@@ -134,7 +134,9 @@ static int listen_count(void)
          * pidfs, and it says nothing where this kernel does not. */
         e = secure_getenv("LISTEN_PIDFDID");
         if (e) {
-                uint64_t own;
+                /* 0 is no process's: a number that was never filled in
+                 * matches nobody's descriptors. */
+                uint64_t own = 0;
 
                 r = sl_atou64_sd(e, &v);
                 if (r < 0)
