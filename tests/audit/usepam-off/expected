@@ -1,0 +1,2 @@
+/etc/ssh/sshd_config:0: warning: UsePAM is not set, and defaults to no: sshd opens no PAM session, so ssh logins never reach pam_slinit.so [sshd]
+slpam-audit: 1 service, 1 with pam_slinit.so: 0 errors, 1 warning, 0 notes

@@ -728,6 +728,9 @@ static void add_target(const struct pamline *l)
 
 /* --- the checks ---------------------------------------------------------- */
 
+/* The sshd PAM service opens its sessions through pam_slinit.so. */
+static bool sshd_stack_slinit;
+
 struct option_warning {
         const struct pamline *line;
         const char *service;
@@ -832,6 +835,8 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
                 return;
         }
         (*checked)++;
+        if (strcmp(service, "sshd") == 0)
+                sshd_stack_slinit = true;
         check_user_env(&auth, &session, at, service, ERROR, "pam_slinit.so");
         area = arg_value(slinit, "area");
         has_area = slpam_area_name_ok(area);
@@ -930,6 +935,10 @@ static void sshd_file(const char *path, int depth);
 
 /* PermitUserEnvironment: sshd keeps the first value it reads (servconf.c). */
 static bool pue_seen;
+/* UsePAM, likewise the first: whether it is yes, and whether any line set it. */
+static bool use_pam, use_pam_seen;
+static char *use_pam_file;
+static int use_pam_line;
 /* Set where sshd would stop parsing with a fatal error. */
 static bool sshd_aborted;
 
@@ -996,6 +1005,11 @@ static void sshd_line(const char *path, int lineno, char *line, int depth)
                                                strcmp(av[i], guarded[k]) == 0 ? "" : " and others");
                                         break;
                                 }
+        } else if (strcasecmp(keyword, "UsePAM") == 0 && ac >= 1 && !use_pam_seen) {
+                use_pam_seen = true;
+                use_pam = strcasecmp(av[0], "yes") == 0;
+                use_pam_file = xstrdup(path);
+                use_pam_line = lineno;
         } else if (strcasecmp(keyword, "PermitUserEnvironment") == 0 && ac >= 1 && !pue_seen) {
                 /*
                  * The first value sshd reads is the one it keeps. "yes" and
@@ -1711,7 +1725,16 @@ int main(int argc, char **argv)
                 audit_service(names[i], &checked, &candidates);
 
         if (asprintf(&sshd, "%s/etc/ssh/sshd_config", strcmp(root, "/") == 0 ? "" : root) >= 0) {
+                struct stat st;
+
                 sshd_file(sshd, 0);
+                /* Without PAM sshd runs no session module: the default. */
+                if (sshd_stack_slinit && !use_pam && !sshd_aborted && stat_in_root(sshd, &st) == 0)
+                        report(use_pam_seen ? use_pam_file : sshd, use_pam_seen ? use_pam_line : 0, "sshd",
+                               WARNING,
+                               "UsePAM is %s: sshd opens no PAM session, so ssh logins never reach "
+                               "pam_slinit.so", use_pam_seen ? "not yes" : "not set, and defaults to no");
+                free(use_pam_file);
                 free(sshd);
         }
         audit_userdb();

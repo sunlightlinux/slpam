@@ -103,6 +103,17 @@ if [ -x /usr/sbin/sshd ]; then
 		sshd_n=$((sshd_n + 1))
 		sshd=$(printf '%s\n' "$effective" | python3 "$here/sshd_effective.py")
 		sshd=${sshd%%:*}
+		# A warning, not an unsafe file: whether sshd would use PAM at all.
+		if printf '%s\n' "$effective" | grep -qx 'usepam yes'; then pam=yes; else pam=no; fi
+		if "$root/tools/slpam-audit" --root "$c" --quiet 2>/dev/null | grep -q 'warning: UsePAM'; then
+			warned=no
+		else
+			warned=yes
+		fi
+		if [ "$pam" != "$warned" ]; then
+			echo "FAIL sshd layout $name: sshd usepam $pam, slpam-audit says $warned"
+			fail=$((fail + 1))
+		fi
 		if "$root/tools/slpam-audit" --root "$c" --quiet 2>/dev/null | grep -q '/etc/ssh/.*: error:'; then
 			audit=unsafe
 		else

@@ -259,6 +259,16 @@ variables the module reads.
 set to
 .Cm yes ,
 or to a pattern list that matches one of them.
+.It
+.Sy warning :
+.Cm UsePAM
+not
+.Cm yes ,
+which is also the default, when the
+.Pa sshd
+PAM service loads
+.Nm pam_slinit.so :
+sshd then opens no PAM session.
 .El
 .Pp
 A line that libpam fails the login over is an
