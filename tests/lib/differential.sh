@@ -74,6 +74,23 @@ for v in 010 0 00 +1 -1 ' 1' 0x10 0b11 0o17 08 1.0 4294967296 184467440737095516
         printf 'UID="%s"\nVTNR="%s"\n' "$v" "$v" > "$fx/sessions/c$n"
         n=$((n + 1))
 done
+# Blanks are a value, nothing at all is none.
+printf 'UID=1000\nACTIVE="  "\nSTATE=" "\nSEAT="\t"\nTTY=""\nTYPE="" ""\nCLASS=""x\nSERVICE=\\\n\n' > "$fx/sessions/c40"
+# Quotes, escapes and blanks where they change what is read.
+cat > "$fx/sessions/c41" <<'EOF'
+SEAT="a" b
+TTY=a"b"
+TYPE="a"'b'"c"  
+CLASS=a\ \ 
+SERVICE='a\b' "c\d\"e" 
+DISPLAY="a" # b
+REMOTE_USER=a'b
+REMOTE_HOST=a #b
+STATE=a \
+ b  
+DESKTOP="" x ""
+EOF
+printf 'SEAT=a\\\r\nTTY="a\\\r\n"\nTYPE=a\\\nCLASS=x\nSERVICE=a  \\' > "$fx/sessions/c42"
 echo 'UID=7' > "$fx/sessions/.#c7tmp"
 echo 'UID=8' > "$fx/sessions/c8~"
 echo 'UID=9' > "$fx/sessions/c9.bak"
@@ -95,6 +112,7 @@ EOF
 printf 'NAME=bob\nSTATE=online\nSESSIONS=c2\nACTIVE_SESSIONS=\nDISPLAY=\n' > "$fx/users/1001"
 printf 'STATE=\nSESSIONS="c3   c4"\n' > "$fx/users/1002"
 echo 'STATE=lingering' > "$fx/users/0"
+printf 'STATE=active\nSESSIONS="  "\nSEATS="\t\n"\nDISPLAY=" "\n' > "$fx/users/1003"
 echo 'STATE=active' > "$fx/users/010"
 echo 'x' > "$fx/users/notauid"
 echo 'x' > "$fx/users/4294967295"
@@ -113,12 +131,14 @@ printf 'CAN_TTY=no\nCAN_GRAPHICAL=\nSESSIONS=c3 c4\nUIDS=1002\n' > "$fx/seats/se
 printf 'CAN_TTY=on\nCAN_GRAPHICAL=x\nACTIVE=c3\nSESSIONS=\nUIDS=abc\n' > "$fx/seats/seat2"
 printf 'ACTIVE_UID=1000\n' > "$fx/seats/seat3"
 : > "$fx/seats/seat4"
+printf 'ACTIVE=\nACTIVE_UID=\nSESSIONS="  "\nUIDS="  "\n' > "$fx/seats/seat5"
 printf 'ACTIVE=c1\nACTIVE_UID=01000\nSESSIONS=c1\nUIDS=01000\n' > "$fx/seats/seat6"
 
 printf 'CLASS=vm\nNETIF=2 3 4\n' > "$fx/machines/vm1"
 printf 'CLASS=container\nNETIF=1 x\n' > "$fx/machines/ct1"
 printf 'NAME=noclass\n' > "$fx/machines/nc"
 printf 'CLASS=vm\nNETIF="0x10 07 +2"\n' > "$fx/machines/if1"
+printf 'CLASS=\nNETIF=\n' > "$fx/machines/if5"
 printf 'CLASS=vm\nNETIF=2147483648\n' > "$fx/machines/if2"
 printf 'CLASS=vm\nNETIF=-1\n' > "$fx/machines/if3"
 printf 'CLASS=vm\nNETIF=0\n' > "$fx/machines/if4"

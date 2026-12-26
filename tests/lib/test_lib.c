@@ -168,7 +168,12 @@ static void test_env(void)
            "1BAD=x\n"
            "F=\n"
            "noequals\n"
-           "G = spaced\n");
+           "G = spaced\n"
+           "H=set\n"
+           "H=\"\"\n"
+           "I=a\"b\n"
+           "J=\"a\" b\n"
+           "K=\" \"\n");
         CHECK_EQ(sl_env_get(fx_path("/env/x"), "A", &a, "B", &b, "C", &c, "D", &d,
                             "E", &e, "F", &f, "G", &g, NULL), 0);
         CHECK_STR(a, "plain");
@@ -176,9 +181,18 @@ static void test_env(void)
         CHECK_STR(c, "single $no \\escape");
         CHECK_STR(d, "last");
         CHECK_STR(e, "continued");
-        CHECK_STR(f, "");
+        CHECK(f == NULL); /* nothing is no value */
         CHECK_STR(g, "spaced");
         free(a); free(b); free(c); free(d); free(e); free(f); free(g);
+
+        char *h = NULL, *q = NULL, *j = NULL, *k = NULL;
+
+        CHECK_EQ(sl_env_get(fx_path("/env/x"), "H", &h, "I", &q, "J", &j, "K", &k, NULL), 0);
+        CHECK(h == NULL);
+        CHECK_STR(q, "a\"b"); /* and not the lines after it */
+        CHECK_STR(j, "ab");
+        CHECK_STR(k, " ");
+        free(h); free(q); free(j); free(k);
 
         char *missing = NULL;
 

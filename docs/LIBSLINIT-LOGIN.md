@@ -207,7 +207,9 @@ On purpose, and invisible to a program that uses the calls as documented:
 - **Records and entries are read by length, and bounded.** libelogind
   reads a structured journal entry past its `iov_len`, and writes past
   the end of its array when a seat lists more uids than sessions; here
-  the first is read as given and the second answers `-EUCLEAN`. A record
+  the first is read as given and the second answers `-EUCLEAN`, as does
+  a seat that lists sessions and no uids, for which libelogind answers a
+  count of uids and no array. A record
   larger than 256 KiB is refused (`-EFBIG`).
 
 ## A finding for slinit-logind

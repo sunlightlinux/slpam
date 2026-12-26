@@ -161,25 +161,29 @@ struct want {
         char **value;
 };
 
+/* The assignment just read, keep bytes of whose value count. One with no
+ * value at all (KEY= or KEY="") is stored as NULL, like one never made: it
+ * still replaces an earlier one. */
 static int assign(struct want *w, size_t n, struct sb *key, struct sb *val, size_t keep)
 {
         size_t i;
 
-        /* Unquoted trailing whitespace is not part of the value. */
-        if (val->s)
+        if (val->len > 0)
                 val->s[keep] = '\0';
         while (key->len > 0 && strchr(WHITESPACE, key->s[key->len - 1]))
                 key->s[--key->len] = '\0';
         if (!env_name_valid(key->s))
                 return 0;
         for (i = 0; i < n; i++) {
-                char *c;
+                char *c = NULL;
 
                 if (strcmp(w[i].key, key->s) != 0)
                         continue;
-                c = strdup(val->s ? val->s : "");
-                if (!c)
-                        return -ENOMEM;
+                if (val->len > 0) {
+                        c = strdup(val->s);
+                        if (!c)
+                                return -ENOMEM;
+                }
                 free(*w[i].value);
                 *w[i].value = c;
         }
@@ -191,11 +195,18 @@ enum state {
         SQUOTE, DQUOTE, DQUOTE_ESCAPE, COMMENT, COMMENT_ESCAPE,
 };
 
+/*
+ * The states are libelogind's, for the same answers. What is not the
+ * shell's syntax: a quote opens only where a value or a part of it may
+ * begin (at the '=' or after a closing quote), so the one in TTY=a"b is
+ * itself and does not run on into the lines after it; and blanks after a
+ * closing quote are dropped ("a" b is ab).
+ */
 static int parse_env(const char *p, size_t len, struct want *w, size_t n)
 {
         struct sb key = {0}, val = {0};
         enum state st = PRE_KEY;
-        size_t keep = 0; /* length of val up to its last significant byte */
+        size_t keep = 0; /* length of val less its unquoted trailing blanks */
         int r = 0;
 
         for (size_t i = 0; i < len && r >= 0; i++) {
@@ -223,7 +234,7 @@ static int parse_env(const char *p, size_t len, struct want *w, size_t n)
                         break;
                 case PRE_VALUE:
                         if (c == '\n' || c == '\r') {
-                                r = assign(w, n, &key, &val, keep);
+                                r = assign(w, n, &key, &val, val.len);
                                 st = PRE_KEY;
                         } else if (c == '\'')
                                 st = SQUOTE;
@@ -241,13 +252,11 @@ static int parse_env(const char *p, size_t len, struct want *w, size_t n)
                         if (c == '\n' || c == '\r') {
                                 r = assign(w, n, &key, &val, keep);
                                 st = PRE_KEY;
-                        } else if (c == '\\')
+                        } else if (c == '\\') {
+                                /* Blanks before an escape are not trailing. */
                                 st = VALUE_ESCAPE;
-                        else if (c == '\'')
-                                st = SQUOTE;
-                        else if (c == '"')
-                                st = DQUOTE;
-                        else {
+                                keep = val.len;
+                        } else {
                                 r = sb_put(&val, c);
                                 if (!strchr(WHITESPACE, c))
                                         keep = val.len;
@@ -255,23 +264,20 @@ static int parse_env(const char *p, size_t len, struct want *w, size_t n)
                         break;
                 case VALUE_ESCAPE:
                         st = VALUE;
-                        if (c != '\n') {
+                        if (c != '\n' && c != '\r')
                                 r = sb_put(&val, c);
-                                keep = val.len;
-                        }
+                        keep = val.len;
                         break;
                 case SQUOTE:
-                        if (c == '\'') {
-                                st = VALUE;
-                                keep = val.len;
-                        } else
+                        if (c == '\'')
+                                st = PRE_VALUE;
+                        else
                                 r = sb_put(&val, c);
                         break;
                 case DQUOTE:
-                        if (c == '"') {
-                                st = VALUE;
-                                keep = val.len;
-                        } else if (c == '\\')
+                        if (c == '"')
+                                st = PRE_VALUE;
+                        else if (c == '\\')
                                 st = DQUOTE_ESCAPE;
                         else
                                 r = sb_put(&val, c);
@@ -296,12 +302,8 @@ static int parse_env(const char *p, size_t len, struct want *w, size_t n)
                         break;
                 }
         }
-        if (r >= 0 && (st == PRE_VALUE || st == VALUE || st == VALUE_ESCAPE ||
-                       st == SQUOTE || st == DQUOTE || st == DQUOTE_ESCAPE)) {
-                if (st == SQUOTE || st == DQUOTE || st == DQUOTE_ESCAPE)
-                        keep = val.len;
-                r = assign(w, n, &key, &val, keep);
-        }
+        if (r >= 0 && st != PRE_KEY && st != KEY && st != COMMENT && st != COMMENT_ESCAPE)
+                r = assign(w, n, &key, &val, st == VALUE ? keep : val.len);
         free(key.s);
         free(val.s);
         return r;
@@ -388,12 +390,6 @@ int sl_strv_split(const char *s, char ***ret, size_t *ret_n)
         size_t n = count_words(s), i = 0;
         char **l;
 
-        if (n == 0) {
-                *ret = NULL;
-                if (ret_n)
-                        *ret_n = 0;
-                return 0;
-        }
         /* Counted first and zeroed, so it is NULL-terminated at every
          * step and sl_strv_free() can take it whole on failure. */
         l = calloc(n + 1, sizeof(char *));

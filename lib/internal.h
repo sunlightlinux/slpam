@@ -49,16 +49,17 @@ int sl_path(char *buf, size_t size, const char *fmt, ...)
 /*
  * Reads the KEY=VALUE file at path and stores a malloc'd copy of each
  * requested key's value: pairs of (const char *key, char **value),
- * ended by NULL. A key the file does not set leaves *value NULL. The
- * syntax is the env-file one logind's records use: comments, quotes,
- * backslash escapes, the last assignment winning.
+ * ended by NULL. A key the file does not set, or sets to nothing (KEY=
+ * or KEY=""), leaves *value NULL. The syntax is the env-file one logind's
+ * records use: comments, quotes, backslash escapes, the last assignment
+ * winning.
  * 0, -ENOENT for a missing file, or another -errno; on error nothing
  * is stored.
  */
 int sl_env_get(const char *path, ...);
 
-/* Split on whitespace: a NULL-terminated array, or NULL for no words
- * (*ret_n 0). -ENOMEM. */
+/* Split on whitespace: a NULL-terminated array, an empty one when s has
+ * no words in it. -ENOMEM. */
 int sl_strv_split(const char *s, char ***ret, size_t *ret_n);
 /* Drops later duplicates in place; the new length. */
 size_t sl_strv_uniq(char **l);

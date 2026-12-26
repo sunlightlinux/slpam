@@ -986,8 +986,8 @@ SL_PUBLIC int sd_seat_get_sessions(const char *seat, char ***sessions, uid_t **u
                 r = -EOVERFLOW;
                 goto out;
         }
-        if (uids && ul) {
-                r = sl_strv_split(ul, &uw, &nu);
+        if (uids && (ul || n > 0)) {
+                r = ul ? sl_strv_split(ul, &uw, &nu) : 0;
                 if (r < 0)
                         goto out;
                 if (nu > 0) {
