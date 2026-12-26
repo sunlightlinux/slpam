@@ -200,8 +200,9 @@ class Case(unittest.TestCase):
 
     def login(self, mode="ok", options="", tty="tty3", pamenv=(), environ=None, args=(),
               fake_home=False, on_pty=False, data=(), stop_bus=False, repeat=1, varlink=None,
-              ignore_sigpipe=False, then=None, stale_varlink=False, capture_log=False, second=None, between=(), mock_env=()):
-        with open(os.path.join(self.dir, "pam.d", "svc"), "w") as f:
+              ignore_sigpipe=False, then=None, stale_varlink=False, capture_log=False, second=None, between=(), mock_env=(),
+              service="svc"):
+        with open(os.path.join(self.dir, "pam.d", service), "w") as f:
             if data:
                 # What a module earlier in the stack leaves for this one.
                 f.write("session required %s %s\n" % (os.path.join(BUILD, "setdata.so"), " ".join(data)))
@@ -271,7 +272,7 @@ class Case(unittest.TestCase):
             cmd += ["--tty", tty]
         for kv in pamenv:
             cmd += ["--env", kv]
-        cmd += list(args)
+        cmd += ["--service", service] + list(args)
 
         terminal = b""
         if stop_bus:
@@ -450,6 +451,23 @@ class Registration(Case):
         r = self.login(mode="oldclasses", tty=None)
         classes = [c["class"] for c in r.called("CreateSessionWithPIDFD")]
         self.assertEqual(classes, ["background-light", "background"])
+
+    def test_the_stack_of_a_service_manager_is_a_manager_session(self):
+        # As "background" the session of a user's service manager would ask
+        # the daemon to start that user's service manager.
+        want = "manager-early" if os.getuid() == 0 else "manager"
+        r = self.login(service="systemd-user", tty=None)
+        self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+        create, = r.called("CreateSessionWithPIDFD")
+        self.assertEqual((create["service"], create["type"], create["class"], create["tty"]),
+                         ("systemd-user", "unspecified", want, ""))
+        self.assertEqual(r.env["XDG_SESSION_CLASS"], want)
+        r = self.login(service="systemd-user", tty=None, varlink="ok")
+        self.assertEqual(r.called("varlink.CreateSession")[0]["parameters"]["Class"], want.replace("-", "_"))
+        # elogind has no such class: background, as before.
+        r = self.login(service="systemd-user", tty=None, mode="oldclasses")
+        self.assertEqual(r.opened, PAM_SUCCESS)
+        self.assertEqual([c["class"] for c in r.called("CreateSessionWithPIDFD")], [want, "background"])
 
     def test_the_class_retry_keeps_the_limits(self):
         # The class refusal is not the limits': both retries, in that

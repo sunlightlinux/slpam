@@ -9,8 +9,9 @@
  *   pamapp USER CONFDIR REPORT [--tty T] [--rhost H] [--ruser U]
  *          [--display D] [--env K=V]... [--cycles N] [--flags F] [--opens N]
  *          [--leave 1] [--child R] [--linger 1] [--pause 1] [--setcred 1]
- *          [--endchild 1]
+ *          [--endchild 1] [--service S]
  *
+ * --service is the PAM service to start, instead of "svc".
  * --flags is passed to pam_open_session (PAM_SILENT is 0x8000); --opens
  * calls it that many times on the one handle, as a buggy application
  * would, before the one close. --leave 1 exits without closing, so the
@@ -152,7 +153,7 @@ static int open_fds(void)
 }
 
 struct args {
-        const char *user, *confdir, *tty, *rhost, *ruser, *display, *child;
+        const char *user, *confdir, *tty, *rhost, *ruser, *display, *child, *service;
         int leave, linger, pause, setcred, endchild;
         const char *env[32];
         int n_env, cycles, flags, opens;
@@ -164,7 +165,7 @@ static int one_login(const struct args *a, int verbose)
         pam_handle_t *h;
         int r, before, opened;
 
-        r = pam_start_confdir("svc", a->user, &c, a->confdir, &h);
+        r = pam_start_confdir(a->service != NULL ? a->service : "svc", a->user, &c, a->confdir, &h);
         if (r != PAM_SUCCESS) {
                 fprintf(report, "start %d\n", r);
                 return r;
@@ -278,6 +279,8 @@ int main(int argc, char **argv)
                         a.ruser = argv[i + 1];
                 else if (strcmp(argv[i], "--display") == 0)
                         a.display = argv[i + 1];
+                else if (strcmp(argv[i], "--service") == 0)
+                        a.service = argv[i + 1];
                 else if (strcmp(argv[i], "--env") == 0 && a.n_env < 32)
                         a.env[a.n_env++] = argv[i + 1];
                 else if (strcmp(argv[i], "--flags") == 0)

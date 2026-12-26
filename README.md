@@ -122,7 +122,7 @@ in [docs/DESIGN.md](docs/DESIGN.md#where-it-still-differs-from-pam_systemd).
 | **slinit-logind 4.0.6+ (4.0 line), 4.1.1+** | The session's cgroup is removed at logout; 4.1.0 itself leaves an empty cgroup per logout |
 | **slinit-logind 4.9.0+** | Session limits (`systemd.memory_max` and the rest) are applied |
 | **slinit-logind 4.11.0+** | Registration over Varlink (`io.systemd.Login`), and with it `XDG_SESSION_EXTRA_DEVICE_ACCESS`, which only Varlink carries; without it the module uses D-Bus |
-| **elogind** | Works; its session FIFO is kept until logout. The classes elogind 252 does not know (`user-early`, `user-light`, `user-incomplete`, `background-light`) are registered as `user` or `background` after a first refusal, with a warning at each such login — root's and system users' logins included |
+| **elogind** | Works; its session FIFO is kept until logout. The classes elogind 252 does not know (`user-early`, `user-light`, `user-incomplete`, `background-light`, `manager`) are registered as `user` or `background` after a first refusal, with a warning at each such login — root's and system users' logins included |
 
 ## Status
 
