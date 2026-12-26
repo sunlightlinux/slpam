@@ -42,6 +42,33 @@ for c in "$work"/cases/*; do
 		fail=$((fail + 1))
 	fi
 done
+# Whether a login goes through at all: libpam's pam_setcred and
+# pam_open_session on one side, an error from the audit on the other. Each
+# line of fails.txt is a layout; only pam_permit.so is installed.
+fails_n=0
+while IFS='|' read -r name stack; do
+	fails_n=$((fails_n + 1))
+	c="$work/fails/$name"
+	mkdir -p "$c/etc/pam.d" "$c/usr/lib/security"
+	: > "$c/usr/lib/security/pam_permit.so"
+	printf 'auth required pam_permit.so\n%b\n' "$stack" > "$c/etc/pam.d/svc"
+	"$work/pamapp" root "$c/etc/pam.d" "$work/report" --setcred 1 >/dev/null 2>&1
+	if grep -q '^setcred 0$' "$work/report" && grep -q '^open 0$' "$work/report"; then
+		libpam=in
+	else
+		libpam=fails
+	fi
+	if "$root/tools/slpam-audit" --root "$c" --quiet 2>/dev/null | grep -q ': error: '; then
+		audit=fails
+	else
+		audit=in
+	fi
+	if [ "$libpam" != "$audit" ]; then
+		echo "FAIL $name: libpam $libpam, slpam-audit $audit"
+		fail=$((fail + 1))
+	fi
+done < "$here/fails.txt"
+
 # sshd_config, against sshd itself where it is installed: `sshd -T` prints
 # the configuration sshd would use, and sshd_effective.py says whether
 # that lets a client or ~/.ssh/environment set one of the XDG_* variables
@@ -94,5 +121,6 @@ if [ "$fail" -ne 0 ]; then
 	exit 1
 fi
 echo "ok: $n pam.d layouts read alike by libpam and slpam-audit"
+echo "ok: $fails_n stacks fail a login for libpam exactly when slpam-audit reports an error"
 [ "$sshd_n" -gt 0 ] && echo "ok: $sshd_n sshd_config layouts read alike by sshd and slpam-audit ($sshd_skipped that sshd refuses, skipped)"
 exit 0

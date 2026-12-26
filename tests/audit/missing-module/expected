@@ -1,0 +1,4 @@
+/etc/pam.d/login:3: error: pam_gone.so is not installed, and libpam fails this line (the '-' only silences the log message): every login through it fails [login]
+/etc/pam.d/sshd:3: warning: pam_slinit.so is not installed: logins go on without a session [sshd]
+/etc/pam.d/su:2: error: pam_acct.so is not installed, and libpam fails this line: every login through it fails [su]
+slpam-audit: 3 services, 1 with pam_slinit.so: 2 errors, 1 warning, 0 notes

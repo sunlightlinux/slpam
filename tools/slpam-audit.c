@@ -335,18 +335,94 @@ static const char *basename_of(const char *path)
 static void load(const char *name, const char *type, const char *service, int depth,
                  struct stack *out, const char *from, int from_line);
 
+/* libpam's names for what a module can return, in its order (_pam_token_returns). */
+static const char *const pam_returns[] = {
+        "success", "open_err", "symbol_err", "service_err", "system_err", "buf_err", "perm_denied",
+        "auth_err", "cred_insufficient", "authinfo_unavail", "user_unknown", "maxtries",
+        "new_authtok_reqd", "acct_expired", "session_err", "cred_unavail", "cred_expired", "cred_err",
+        "no_module_data", "conv_err", "authtok_err", "authtok_recover_err", "authtok_lock_busy",
+        "authtok_disable_aging", "try_again", "ignore", "abort", "authtok_expired", "module_unknown",
+        "bad_item", "conv_again", "incomplete", "default",
+};
+
+/*
+ * Whether a line with this control fails its stack when it returns `result`,
+ * as _pam_parse_control and the dispatcher have it: the four keywords, or
+ * value=action pairs, where "ignore", "reset" and a jump count do not fail
+ * and an unset value does. A control libpam cannot parse fails whatever the
+ * module returns.
+ */
+static bool control_fails(const char *control, const char *result)
+{
+        enum { UNSET = -1, IGNORED, FAILS };
+        int action = UNSET, fallback = UNSET;
+        const char *p = control;
+
+        if (strcasecmp(control, "required") == 0 || strcasecmp(control, "requisite") == 0)
+                return strcmp(result, "success") != 0;
+        if (strcasecmp(control, "optional") == 0 || strcasecmp(control, "sufficient") == 0)
+                return false;
+        for (;;) {
+                static const struct {
+                        const char *name;
+                        int effect;
+                } actions[] = { { "ignore", IGNORED }, { "ok", FAILS }, { "done", FAILS },
+                                { "bad", FAILS }, { "die", FAILS }, { "reset", IGNORED } };
+                const char *value = NULL;
+                int effect = UNSET;
+
+                p += strspn(p, " \t\n\v\f\r");
+                if (*p == '\0')
+                        break;
+                for (size_t i = 0; i < sizeof(pam_returns) / sizeof(pam_returns[0]) && value == NULL; i++)
+                        if (strncmp(p, pam_returns[i], strlen(pam_returns[i])) == 0)
+                                value = pam_returns[i];
+                if (value == NULL)
+                        return true;
+                p += strlen(value);
+                p += strspn(p, " \t\n\v\f\r");
+                if (*p++ != '=')
+                        return true;
+                p += strspn(p, " \t\n\v\f\r");
+                for (size_t i = 0; i < sizeof(actions) / sizeof(actions[0]) && effect == UNSET; i++)
+                        if (strncmp(p, actions[i].name, strlen(actions[i].name)) == 0) {
+                                effect = actions[i].effect;
+                                p += strlen(actions[i].name);
+                        }
+                if (effect == UNSET) {
+                        size_t digits = strspn(p, "0123456789");
+
+                        /* A jump of 0 is refused. */
+                        if (digits == 0 || strspn(p, "0") == digits)
+                                return true;
+                        p += digits;
+                        effect = IGNORED;
+                }
+                if (strcmp(value, result) == 0)
+                        action = effect;
+                else if (strcmp(value, "default") == 0)
+                        fallback = effect;
+        }
+        if (action == UNSET)
+                action = fallback;
+        return action != IGNORED;
+}
+
 /*
  * Whether a module is installed on the audited system: 1 yes, 0 no, -1
  * cannot tell (no module directory under the root at all, as in a tree
- * that holds only configuration). Linux-PAM skips a "-type" line whose
- * module is missing, so such a line registers nothing and conflicts with
- * nothing.
+ * that holds only configuration). A missing module registers nothing, and
+ * its line returns PAM_MODULE_UNKNOWN to the control: the "-" of "-type"
+ * only keeps libpam from logging that.
  */
 static int module_installed(const char *module)
 {
         static const char *const dirs[] = {
                 "/usr/lib/security", "/lib/security", "/usr/lib64/security", "/lib64/security",
                 "/usr/lib/x86_64-linux-gnu/security", "/usr/lib/aarch64-linux-gnu/security",
+                "/usr/lib/i386-linux-gnu/security", "/usr/lib/arm-linux-gnueabihf/security",
+                "/usr/lib/arm-linux-gnueabi/security", "/usr/lib/riscv64-linux-gnu/security",
+                "/usr/lib/powerpc64le-linux-gnu/security", "/usr/lib/s390x-linux-gnu/security",
         };
         const char *prefix = strcmp(root, "/") == 0 ? "" : root;
         bool any_dir = false;
@@ -446,7 +522,7 @@ static void load(const char *name, const char *type, const char *service, int de
         while ((x = pam_assemble_line(f, buf, sizeof(buf), &phys, &first, &split)) > 0) {
                 char *next = NULL, *t, *control, *module, *args[MAX_TOKENS];
                 bool dash = false;
-                int nargs = 0;
+                int nargs = 0, installed;
 
                 if (budget == 0) {
                         if (!budget_spent)
@@ -495,7 +571,17 @@ static void load(const char *name, const char *type, const char *service, int de
                         report(path, first, service, WARNING,
                                "more than %d arguments on one line; the rest were not checked", MAX_TOKENS);
                 /* "-session optional pam_systemd.so" on a system without it: a no-op. */
-                if (!dash || module_installed(module) != 0)
+                installed = module_installed(module);
+                if (installed == 0 && control_fails(control, "module_unknown"))
+                        report(path, first, service, ERROR,
+                               "%s is not installed, and libpam fails this line%s: every login "
+                               "through it fails", basename_of(module),
+                               dash ? " (the '-' only silences the log message)" : "");
+                else if (installed == 0 && strcmp(basename_of(module), "pam_slinit.so") == 0)
+                        report(path, first, service, WARNING,
+                               "pam_slinit.so is not installed: logins go on without a session");
+                /* "-session optional pam_systemd.so" on a system without it: a no-op. */
+                if (!dash || installed != 0)
                         add_line(out, path, first, dash, control, module, args, nargs);
         }
         if (split > 0)
@@ -642,7 +728,7 @@ static void check_user_env(const struct stack *auth, const struct stack *session
 
 static void audit_service(const char *service, unsigned *checked, unsigned *candidates)
 {
-        struct stack session = { 0 }, auth = { 0 };
+        struct stack session = { 0 }, auth = { 0 }, account = { 0 };
         const struct pamline *slinit = NULL;
         const char *area;
         bool has_area;
@@ -650,6 +736,8 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
 
         load(service, "session", service, 0, &session, NULL, 0);
         load(service, "auth", service, 0, &auth, NULL, 0);
+        /* Read for what fails the login; nothing else is asked of it. */
+        load(service, "account", service, 0, &account, NULL, 0);
         /*
          * libpam runs "other"'s stack for a type the service's own file
          * does not define (pam_dispatch.c): a service with only an auth
@@ -660,7 +748,10 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
                         load("other", "session", service, 0, &session, NULL, 0);
                 if (auth.seen == 0)
                         load("other", "auth", service, 0, &auth, NULL, 0);
+                if (account.seen == 0)
+                        load("other", "account", service, 0, &account, NULL, 0);
         }
+        stack_free(&account);
         if (migrating)
                 for (size_t i = 0; i < session.n; i++)
                         if (is_module(&session.lines[i], "pam_elogind.so") ||
@@ -736,8 +827,7 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
         {
                 struct option_warning w = { slinit, service };
                 struct slpam_options o = { 0 };
-                bool locks_out = strcmp(slinit->control, "required") == 0 ||
-                                 strcmp(slinit->control, "requisite") == 0;
+                bool locks_out = control_fails(slinit->control, "session_err");
                 const char *outcome = locks_out ? "every login through this line fails" :
                                                   "logins through this line go on without a session";
 
@@ -775,7 +865,7 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
                                "inhibited (shutdown, sleep, idle, handle-power-key, ...): the lock is "
                                "refused, and logins go on without it", o.inhibit);
         }
-        if (strcmp(slinit->control, "required") == 0 || strcmp(slinit->control, "requisite") == 0)
+        if (control_fails(slinit->control, "session_err"))
                 report(slinit->file, slinit->lineno, service, NOTE,
                        "pam_slinit.so is %s: when slinit-logind cannot be reached nobody logs in "
                        "through '%s'; 'optional' lets the login go on unregistered",

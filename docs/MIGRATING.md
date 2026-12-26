@@ -65,7 +65,8 @@ by hand where `patch` is not wanted.
 
 In `/etc/pam.d/system-login` (Void's name for the shared login stack;
 Debian-style systems call it `common-session`). Void's line begins with
-`-`, which makes libpam skip it quietly when the module is not installed;
+`-`, which keeps libpam from logging when the module is not installed (the
+line's control still applies: `optional` goes on, `required` fails);
 in the diff that `-` follows the diff's own `-` or `+`:
 
 ```diff

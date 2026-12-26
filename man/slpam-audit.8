@@ -123,7 +123,7 @@ since
 refuses to change a link.
 A
 .Ql -session
-line whose module is not installed is left alone, as libpam skips it.
+line whose module is not installed is left alone: it registers nothing.
 A line whose module is on a continuation line is not rewritten; it is
 named on standard error, to be changed by hand.
 .Pp
@@ -261,10 +261,37 @@ set to
 or to a pattern list that matches one of them.
 .El
 .Pp
-A line whose type starts with
+A module that is not installed under the root returns
+.Dv PAM_MODULE_UNKNOWN
+to its line's control, whether or not the line's type starts with
+.Ql - :
+that only keeps libpam from logging it.
+It is an
+.Sy error
+when the control fails the stack over it
+.Po
+.Cm required ,
+.Cm requisite ,
+or a
+.Ql value=action
+list that does
+.Pc ,
+and a
+.Sy warning
+for
+.Nm pam_slinit.so
+under any other control.
+A
 .Ql -
-and whose module is not installed under the root is skipped, as Linux-PAM
-skips it: it registers nothing and conflicts with nothing.
+line of such a module is left out of the other checks: it registers nothing
+and conflicts with nothing.
+The
+.Cm account
+stacks are read for this as well as the
+.Cm session
+and
+.Cm auth
+ones.
 When the root has no module directory at all, as in a copy of
 .Pa /etc
 alone, every module is taken to be installed.

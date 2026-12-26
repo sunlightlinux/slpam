@@ -1,0 +1,15 @@
+missing-required|session required pam_nothere.so\nsession required pam_permit.so
+missing-dash-required|-session required pam_nothere.so\nsession required pam_permit.so
+missing-capital|session Required pam_nothere.so\nsession required pam_permit.so
+missing-optional|session optional pam_nothere.so\nsession required pam_permit.so
+missing-sufficient|session sufficient pam_nothere.so\nsession required pam_permit.so
+missing-default-ignore|session [success=ok default=ignore] pam_nothere.so\nsession required pam_permit.so
+missing-default-bad|session [success=ok default=bad] pam_nothere.so\nsession required pam_permit.so
+missing-module-unknown-ignore|session [success=ok module_unknown=ignore default=die] pam_nothere.so\nsession required pam_permit.so
+missing-spaced-equals|session [success = ok default =ignore] pam_nothere.so\nsession required pam_permit.so
+missing-default-ok|session [default=ok] pam_nothere.so\nsession required pam_permit.so
+missing-default-done|session [default=done] pam_nothere.so\nsession required pam_permit.so
+missing-default-reset|session [default=reset] pam_nothere.so\nsession required pam_permit.so
+missing-default-jump|session [default=1] pam_nothere.so\nsession required pam_permit.so\nsession required pam_permit.so
+missing-unset|session [success=ok] pam_nothere.so\nsession required pam_permit.so
+missing-bare-pairs|session default=ignore pam_nothere.so\nsession required pam_permit.so
