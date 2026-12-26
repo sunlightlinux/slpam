@@ -819,7 +819,14 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
         c.remote_user = slpam_item(handle, PAM_RUSER);
         c.remote_host = slpam_item(handle, PAM_RHOST);
         c.seat = slpam_utf8(handle, "XDG_SEAT", slpam_env(handle, o.debug, "XDG_SEAT", NULL));
-        c.vtnr = slpam_parse_vtnr(slpam_env(handle, o.debug, "XDG_VTNR", NULL));
+        {
+                const char *v = slpam_env(handle, o.debug, "XDG_VTNR", NULL);
+
+                c.vtnr = slpam_parse_vtnr(v);
+                /* 0 is what it gives for no number; "0" itself is one, for no VT. */
+                if (c.vtnr == 0 && v != NULL && v[strspn(v, "0")] != '\0')
+                        pam_syslog(handle, LOG_WARNING, "XDG_VTNR is not a VT number, ignoring it");
+        }
         c.type = slpam_utf8(handle, "the session type", slpam_env(handle, o.debug, "XDG_SESSION_TYPE", o.type));
         c.session_class = slpam_utf8(handle, "the session class",
                                      slpam_env(handle, o.debug, "XDG_SESSION_CLASS", o.session_class));

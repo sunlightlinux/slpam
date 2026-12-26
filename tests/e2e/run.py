@@ -346,6 +346,15 @@ class Registration(Case):
         self.assertNotIn("XDG_SEAT", r.env)
         self.assertNotIn("XDG_VTNR", r.env)
 
+    def test_a_vt_number_that_is_not_one_is_logged(self):
+        for value, logged in (("tty3", True), ("-1", True), ("4294967296", True), ("3\nx", True),
+                              ("0", False), ("", False), ("3", False)):
+            r = self.login(pamenv=["XDG_SEAT=seat0", "XDG_VTNR=" + value], capture_log=True)
+            self.assertEqual(r.opened, PAM_SUCCESS)
+            create, = r.called("CreateSessionWithPIDFD")
+            self.assertEqual(create["vtnr"], 3 if value == "3" else 0)
+            self.assertEqual("XDG_VTNR is not a VT number" in r.log, logged, (value, r.log))
+
     def test_a_second_open_on_one_handle_registers_nothing_more(self):
         # Otherwise the first session's id is overwritten, and it is never
         # released.

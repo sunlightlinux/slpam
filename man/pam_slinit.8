@@ -337,7 +337,8 @@ and
 The seat and VT of the session, as a display manager knows them.
 A VT
 number is ignored on a seat other than
-.Ql seat0 .
+.Ql seat0 ,
+and one that is not a decimal number is logged and ignored.
 .It Ev XDG_AREA
 As
 .Cm area= .
