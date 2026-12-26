@@ -1907,6 +1907,31 @@ static int compare_names(const void *a, const void *b)
         return strcmp(*(char *const *) a, *(char *const *) b);
 }
 
+/*
+ * What a package manager, patch or an editor leaves beside a file it did
+ * not want to overwrite: "sshd.new-9.9p1_1" (xbps), "sshd.rpmnew". libpam
+ * opens whatever service an application names, and none names these. A file
+ * that includes one still has it read.
+ */
+static bool leftover(const char *name)
+{
+        static const char *const suffixes[] = {
+                ".rpmnew", ".rpmsave", ".rpmorig", ".dpkg-dist", ".dpkg-old", ".dpkg-new", ".pacnew",
+                ".pacsave", ".orig", ".bak",
+        };
+        size_t n = strlen(name);
+
+        if (name[0] == '.' || strchr(name, '~') != NULL || strstr(name, ".new-") != NULL)
+                return true;
+        for (size_t i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); i++) {
+                size_t k = strlen(suffixes[i]);
+
+                if (n > k && strcmp(name + n - k, suffixes[i]) == 0)
+                        return true;
+        }
+        return false;
+}
+
 /* Every service name in the PAM directories, /etc first, each once. */
 static char **services(size_t *count)
 {
@@ -1928,7 +1953,7 @@ static char **services(size_t *count)
                 while ((e = readdir(dh)) != NULL) {
                         bool seen = false;
 
-                        if (e->d_name[0] == '.' || strchr(e->d_name, '~') != NULL)
+                        if (leftover(e->d_name))
                                 continue;
                         for (size_t i = 0; i < n && !seen; i++)
                                 seen = strcmp(names[i], e->d_name) == 0;

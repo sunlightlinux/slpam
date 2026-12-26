@@ -376,6 +376,23 @@ A
 .Ql -
 line of a missing module is left out of the other checks: it registers
 nothing and conflicts with nothing.
+.Pp
+Files in
+.Pa pam.d
+that a package manager or
+.Xr patch 1
+left beside the one in use are not services and are not audited, unless a
+service includes them: names that start with
+.Ql \&.
+or contain
+.Ql ~
+or
+.Ql .new- ,
+or end in
+.Pa .rpmnew , .rpmsave , .rpmorig , .dpkg-dist , .dpkg-old , .dpkg-new ,
+.Pa .pacnew , .pacsave , .orig
+or
+.Pa .bak .
 .Ss How the files are read
 A configuration file, or the directory of an sshd
 .Cm Include ,

@@ -43,6 +43,8 @@ Where the configuration comes from:
 - `stack-outcomes`: missing modules where what comes of them depends on the
   rest of the stack. `../audit-differential/` asks libpam about these and
   many more.
+- `leftovers`: what package managers leave in `pam.d`, each of them broken,
+  and one that a service does include.
 - Everything else is written for the one thing it checks; the case's name
   says what.
 
