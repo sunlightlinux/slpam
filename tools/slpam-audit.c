@@ -221,6 +221,65 @@ static void report(const char *file, int line, const char *service, enum level l
                 add_service(f, service);
 }
 
+/* Length of the valid UTF-8 sequence at s, or 0. */
+static size_t utf8_len(const unsigned char *s)
+{
+        if (s[0] < 0x80)
+                return 1;
+        if (s[0] >= 0xc2 && s[0] <= 0xdf)
+                return (s[1] & 0xc0) == 0x80 ? 2 : 0;
+        if (s[0] >= 0xe0 && s[0] <= 0xef) {
+                if ((s[1] & 0xc0) != 0x80 || (s[2] & 0xc0) != 0x80 || (s[0] == 0xe0 && s[1] < 0xa0) ||
+                    (s[0] == 0xed && s[1] > 0x9f))
+                        return 0;
+                return 3;
+        }
+        if (s[0] >= 0xf0 && s[0] <= 0xf4) {
+                if ((s[1] & 0xc0) != 0x80 || (s[2] & 0xc0) != 0x80 || (s[3] & 0xc0) != 0x80 ||
+                    (s[0] == 0xf0 && s[1] < 0x90) || (s[0] == 0xf4 && s[1] > 0x8f))
+                        return 0;
+                return 4;
+        }
+        return 0;
+}
+
+/*
+ * n bytes that come from the audited system, such as a file's name: what
+ * a terminal would act on rather than show, and a newline, which would
+ * start a finding of its own, as \\x and two digits. So is a byte that is
+ * no UTF-8.
+ */
+static void put_text(FILE *f, const char *s, size_t n)
+{
+        const unsigned char *p = (const unsigned char *) s, *end = p + n;
+
+        while (p < end) {
+                size_t k = utf8_len(p);
+
+                if (k == 0 || (size_t) (end - p) < k || *p < 0x20 || *p == 0x7f) {
+                        fprintf(f, "\\x%02x", *p++);
+                        continue;
+                }
+                /* U+0080 to U+009F are controls as well. */
+                if (*p == 0xc2 && p[1] < 0xa0)
+                        fprintf(f, "\\x%02x\\x%02x", p[0], p[1]);
+                else
+                        fwrite(p, 1, k, f);
+                p += k;
+        }
+}
+
+/* What ends the audit, about a path. */
+static void die_over(const char *path, const char *why) __attribute__((noreturn));
+
+static void die_over(const char *path, const char *why)
+{
+        fputs("slpam-audit: ", stderr);
+        put_text(stderr, path, strlen(path));
+        fprintf(stderr, ": %s\n", why);
+        exit(2);
+}
+
 /* --- files under the root ------------------------------------------------ */
 
 /*
@@ -268,16 +327,11 @@ static int open_in_root(const char *path, int flags)
         else do
                 fd = (int) syscall(SYS_openat2, root_fd, path[n] == '\0' ? "/" : path + n, &how, sizeof(how));
         while (fd < 0 && errno == EAGAIN && ++tries < 1000);
-        if (fd < 0 && errno == EAGAIN) {
-                fprintf(stderr, "slpam-audit: %s: the kernel cannot look it up while files are being renamed\n",
-                        path);
-                exit(2);
-        }
+        if (fd < 0 && errno == EAGAIN)
+                die_over(path, "the kernel cannot look it up while files are being renamed");
         /* Nor is a file that this process has no room for one that is not there. */
-        if (fd < 0 && (errno == ENOMEM || errno == EMFILE || errno == ENFILE)) {
-                fprintf(stderr, "slpam-audit: %s: %s\n", path, strerror(errno));
-                exit(2);
-        }
+        if (fd < 0 && (errno == ENOMEM || errno == EMFILE || errno == ENFILE))
+                die_over(path, strerror(errno));
         return fd;
 }
 
@@ -2756,6 +2810,14 @@ static unsigned migrate_file(size_t from, size_t to, unsigned *changed)
         bool final_newline = true;
         unsigned by_hand = 0;
 
+        /* Its name would be part of the diff's syntax. */
+        for (const char *p = name; *p != '\0'; p++)
+                if ((unsigned char) *p < 0x20 || *p == 0x7f) {
+                        fputs("slpam-audit: ", stderr);
+                        put_text(stderr, name, strlen(name));
+                        fputs(": no diff can name this file; change it to pam_slinit.so by hand\n", stderr);
+                        return (unsigned) (to - from);
+                }
         data = read_lines(path, &lines, &n, &final_newline);
         if (data == NULL) {
                 fprintf(stderr, "slpam-audit: %s: %s; not changed\n", name, strerror(errno));
@@ -3116,28 +3178,6 @@ static void audit_userdb(void)
 
 /* --- --json --------------------------------------------------------------- */
 
-/* Length of the valid UTF-8 sequence at s, or 0. */
-static size_t utf8_len(const unsigned char *s)
-{
-        if (s[0] < 0x80)
-                return 1;
-        if (s[0] >= 0xc2 && s[0] <= 0xdf)
-                return (s[1] & 0xc0) == 0x80 ? 2 : 0;
-        if (s[0] >= 0xe0 && s[0] <= 0xef) {
-                if ((s[1] & 0xc0) != 0x80 || (s[2] & 0xc0) != 0x80 || (s[0] == 0xe0 && s[1] < 0xa0) ||
-                    (s[0] == 0xed && s[1] > 0x9f))
-                        return 0;
-                return 3;
-        }
-        if (s[0] >= 0xf0 && s[0] <= 0xf4) {
-                if ((s[1] & 0xc0) != 0x80 || (s[2] & 0xc0) != 0x80 || (s[3] & 0xc0) != 0x80 ||
-                    (s[0] == 0xf0 && s[1] < 0x90) || (s[0] == 0xf4 && s[1] > 0x8f))
-                        return 0;
-                return 4;
-        }
-        return 0;
-}
-
 /*
  * s as a JSON string: quotes, backslashes and control characters escaped,
  * and a byte that is not part of valid UTF-8 (a file name may have one) as
@@ -3286,6 +3326,22 @@ static char **services(size_t *count)
         return names;
 }
 
+/*
+ * Whether all that was printed went out: a full disk or a closed pipe is
+ * told of here, and a report that nobody got is not one that says all is
+ * well. Closed from the start is fine when there was nothing to print.
+ */
+static bool written(void)
+{
+        bool failed = fflush(stdout) != 0 || ferror(stdout);
+
+        if (!failed && fclose(stdout) != 0 && errno != EBADF)
+                failed = true;
+        if (failed)
+                fprintf(stderr, "slpam-audit: cannot write the output: %s\n", strerror(errno));
+        return !failed;
+}
+
 static void usage(FILE *f)
 {
         fputs("Usage: slpam-audit [--root DIR] [--strict] [--quiet] [--json]\n"
@@ -3355,7 +3411,7 @@ int main(int argc, char **argv)
                         break;
                 case 'h':
                         usage(stdout);
-                        return 0;
+                        return written() ? 0 : 2;
                 default:
                         usage(stderr);
                         return 2;
@@ -3432,10 +3488,13 @@ int main(int argc, char **argv)
                 counts[f->level]++;
                 if ((quiet && f->level == NOTE) || json)
                         continue;
-                fprintf(out, "%s: %s: %s", f->where, level_names[f->level], f->message);
+                put_text(out, f->where, strlen(f->where));
+                fprintf(out, ": %s: ", level_names[f->level]);
+                put_text(out, f->message, strlen(f->message));
                 for (size_t at = 1, len; at < f->n_services; at += len + 1) {
                         len = service_length(f, at);
-                        fprintf(out, "%s%.*s", at == 1 ? " [" : ", ", (int) len, f->services + at);
+                        fputs(at == 1 ? " [" : ", ", out);
+                        put_text(out, f->services + at, len);
                 }
                 fputs(f->n_services > 0 ? "]\n" : "\n", out);
         }
@@ -3499,5 +3558,7 @@ int main(int argc, char **argv)
                 fprintf(stderr, "slpam-audit: out of memory, the report is incomplete\n");
                 return 2;
         }
+        if (!written())
+                return 2;
         return counts[ERROR] > 0 || (strict && counts[WARNING] > 0) || by_hand > 0 ? 1 : 0;
 }

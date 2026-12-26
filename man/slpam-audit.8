@@ -672,6 +672,10 @@ FILE:LINE: LEVEL: MESSAGE [SERVICES]
 .Pp
 in file and line order, as a compiler reports, so that an editor can jump
 to each.
+A control character in a name from the audited system, or a byte that is not
+UTF-8, is printed as
+.Ql \ex
+and two hexadecimal digits.
 A summary line follows unless
 .Fl -quiet
 is given.
@@ -700,7 +704,7 @@ with
 .Fl -quiet
 or
 .Fl -json ) ,
-memory or file descriptors ran out, the files would take too long to read, as
+the output could not be written, memory or file descriptors ran out, the files would take too long to read, as
 includes that fan out do, or files are renamed so
 fast that the kernel never resolves a link under
 .Ar dir .

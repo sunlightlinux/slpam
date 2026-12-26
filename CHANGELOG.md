@@ -169,6 +169,10 @@ reach all three outputs.
   run is bounded now, and one that would take too long exits 2, as does
   one that runs out of memory: that could exit 0. A module whose function
   is in a library of a library it needs is no longer said to lack it.
+- `slpam-audit` exited 0 when its output could not be written, to a full
+  disk for one; it exits 2. Control characters in the names of files and
+  modules went to the terminal as they were, and a file name with a
+  newline could pass for a finding; they are escaped.
 - A login into an area that failed in a session which already existed
   (elogind) kept `HOME` in the area and `XDG_AREA`.
 - A VT that another session holds failed the login over Varlink, where

@@ -29,6 +29,8 @@ Where the configuration comes from:
   cannot store.
 - `unreadable.sh`: a PAM file, `sshd_config`, an included file and its
   directory that the audit may not read; also not something git can store.
+- `output.sh`: an output that cannot be written, and names that a terminal
+  or patch(1) would take for something else.
 - `libpam.sh`: which libpam the audit goes by, and what it says without one.
 - `migrate-no-module.sh`: `--migrate` where `pam_slinit.so` is not
   installed.
