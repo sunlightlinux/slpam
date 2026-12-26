@@ -80,8 +80,8 @@ registers it, naming this process as the leader by its pid and, on
 pidfs, its pidfd's inode number and the boot id; the list in
 .Ev XDG_SESSION_EXTRA_DEVICE_ACCESS
 goes with it.
-When there is no such socket, nothing listens on it, its queue is full,
-or the daemon has no such method, and whenever there are resource limits
+When there is no such socket, nothing listens on it, somebody other than
+root does, its queue is full, or the daemon has no such method, and whenever there are resource limits
 to send, it is registered over D-Bus instead:
 .Sy CreateSessionWithPIDFD ,
 naming the leader by a pidfd, and against a daemon without it,

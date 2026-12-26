@@ -43,6 +43,7 @@ as "varlink.<Method>". VARLINK_MODE is how CreateSession answers:
     stops       the same, but keeps the bus name for half a second after
                 it stopped listening, as a daemon on its way out does
     dieslate    exits after 21 of the 25 seconds the module waits
+    notroot     as ok, but the socket is one the user nobody listens on
     closes      stops listening, with the connection still in the queue,
                 and goes on on D-Bus
     unreadrelease  as ok, but closes on ReleaseSession as unread does
@@ -348,7 +349,12 @@ def vl_listen():
             HELD.append(c)
         HELD.append(server)
         return
+    if VLMODE == "notroot":
+        # SO_PEERCRED names whoever called listen().
+        os.seteuid(65534)
     server.listen(16)
+    if VLMODE == "notroot":
+        os.seteuid(0)
     if VLMODE in ("dies", "dieslate", "stops", "closes"):
         def leave():
             select.select([server], [], [])

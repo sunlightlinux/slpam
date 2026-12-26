@@ -141,7 +141,7 @@ static int call(pam_handle_t *handle, bool debug, const char *method, const char
                 bool session, struct slpam_varlink_lost *lost, struct slpam_varlink_reply *rep)
 {
         const bool again = lost != NULL && lost->deadline > 0;
-        struct ucred peer = { .pid = 0 };
+        struct ucred peer;
         socklen_t peer_len = sizeof(peer);
         long long deadline;
         char *buf = NULL;
@@ -154,9 +154,25 @@ static int call(pam_handle_t *handle, bool debug, const char *method, const char
         fd = open_socket(handle, debug, again);
         if (fd < 0)
                 return CALL_ABSENT;
-        /* Who was listening when this connected; 0 if it cannot be told. */
-        if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &peer_len) < 0)
+        /*
+         * Who was listening when this connected; the pid is 0 if it cannot
+         * be told from here. Only root can put a socket in /run/systemd, so
+         * another user there means that something is wrong with the
+         * directory, and what this user answers would become the login's
+         * session, seat and VT. This process's own user is one it has
+         * nothing to fear from: a test build not run by root.
+         */
+        if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &peer_len) < 0) {
                 peer.pid = 0;
+                peer.uid = (uid_t) -1;
+        }
+        if (peer.uid != 0 && peer.uid != geteuid()) {
+                if (!again)
+                        pam_syslog(handle, LOG_WARNING, "%s is served by uid %u, not by root, using D-Bus",
+                                   SLPAM_VARLINK_LOGIN_ADDRESS, (unsigned) peer.uid);
+                close(fd);
+                return CALL_ABSENT;
+        }
 
         /*
          * One byte over the limit, to tell a reply that fits from one that

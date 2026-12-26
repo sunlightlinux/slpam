@@ -435,7 +435,12 @@ with its leader.
   only to point a test build at a private bus.
 - **The Varlink address.** `/run/systemd/io.systemd.Login` is compiled in
   too (`VARLINK_LOGIN_ADDRESS`) and read from nowhere at run time. Only
-  root can create a socket under `/run/systemd`. A test build points it
+  root can create a socket under `/run/systemd`, and the module checks
+  that it did: before it sends anything it asks the kernel who listens
+  there (`SO_PEERCRED`), and unless that is root (or the module's own
+  user, as in a test build) it says so and uses D-Bus. `pam_systemd` does
+  not check. In a user namespace a daemon outside it shows as uid 65534,
+  so a socket bind-mounted from the host is not used. A test build points it
   at a mock, and must: the default on a machine running systemd is that
   machine's own logind.
 - **A Varlink daemon that stops answering.** The connect does not block,

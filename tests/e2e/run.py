@@ -1705,6 +1705,17 @@ class Varlink(Case):
         self.assertEqual([c["id"] for c in r.called("varlink.ReleaseSession")], ["c9"])
         self.assertEqual([c["id"] for c in r.called("ReleaseSession")], ["c9"])
 
+    @unittest.skipUnless(os.getuid() == 0, "the mock listens as another user")
+    def test_a_socket_another_user_listens_on_is_not_used(self):
+        # What answers there would name the session and the VT of the login.
+        r = self.login(varlink="notroot", capture_log=True)
+        self.assertEqual(r.called("varlink.CreateSession"), [], "the login was described to another user")
+        self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+        self.assertEqual(r.env["XDG_SESSION_ID"], "c7")
+        self.assertEqual(len(r.called("ReleaseSession")), 1)
+        self.assertIn("is served by uid 65534, not by root, using D-Bus", r.log)
+        self.assertEqual(len(set(r.fds)), 1, "fds leaked: %s" % r.fds)
+
     def test_no_socket_is_dbus(self):
         # The control: released slinit-logind (4.10.0 and before) has no socket.
         r = self.login()

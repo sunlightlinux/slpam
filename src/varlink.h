@@ -28,8 +28,8 @@
  * SLPAM_VARLINK_MAX_REPLY bytes.
  *
  * When the daemon cannot have acted on the call — there is no socket,
- * nothing listens on it, its queue is full, the request did not go out
- * whole, or the daemon answers that it has no such method or interface —
+ * nothing listens on it, or not root, its queue is full, the request did
+ * not go out whole, or the daemon answers that it has no such method or interface —
  * the call returns SLPAM_CREATE_NO_VARLINK (or SLPAM_RELEASE_NO_VARLINK)
  * and the caller uses D-Bus. SLPAM_CREATE_UNREAD is the same with one
  * thing more known: there was a daemon, and it went away with the call
