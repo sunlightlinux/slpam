@@ -256,15 +256,50 @@ static int replace_string(char **dst, const char *s)
         return 0;
 }
 
+static bool is_hex(char c)
+{
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
 static bool is_hex_id(const char *s)
 {
         size_t n = 0;
 
         for (; s[n] != '\0'; n++)
-                if (!((s[n] >= '0' && s[n] <= '9') || (s[n] >= 'a' && s[n] <= 'f') ||
-                      (s[n] >= 'A' && s[n] <= 'F')))
+                if (!is_hex(s[n]))
                         return false;
         return n == 32;
+}
+
+/*
+ * Whether s names the machine ID `want` (32 hex digits), in any spelling
+ * systemd's sd_id128_from_string() takes: 32 hex digits, or a UUID with its
+ * dashes, with or without "urn:uuid:" before it. In either case of letters.
+ */
+static bool same_id(const char *s, const char *want)
+{
+        bool uuid = strncasecmp(s, "urn:uuid:", 9) == 0;
+        char plain[33];
+        size_t n = 0;
+
+        if (uuid)
+                s += 9;
+        if (uuid || strlen(s) == 36) {
+                if (strlen(s) != 36)
+                        return false;
+                for (size_t i = 0; i < 36; i++) {
+                        if (i == 8 || i == 13 || i == 18 || i == 23) {
+                                if (s[i] != '-')
+                                        return false;
+                        } else if (is_hex(s[i]))
+                                plain[n++] = s[i];
+                        else
+                                return false;
+                }
+                plain[n] = '\0';
+                s = plain;
+        }
+        return is_hex_id(s) && strcasecmp(s, want) == 0;
 }
 
 /* Whether v (a string or an array of strings) names `want`; IDs case-insensitively. */
@@ -275,7 +310,7 @@ static bool match_any(const struct slpam_json *v, const char *want, bool id)
         if (slpam_json_type(v) == SLPAM_JSON_STRING) {
                 const char *s = slpam_json_string(v);
 
-                return id ? is_hex_id(s) && strcasecmp(s, want) == 0 : strcmp(s, want) == 0;
+                return id ? same_id(s, want) : strcmp(s, want) == 0;
         }
         if (slpam_json_type(v) != SLPAM_JSON_ARRAY)
                 return false;

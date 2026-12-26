@@ -84,7 +84,8 @@ A `perMachine` array holds sections that apply only where they match:
 
 `matchHostname` and `matchMachineId` (a string or an array), and
 `matchNotHostname` and `matchNotMachineId`: a section applies when any
-of its conditions holds, and its fields replace the top level's. A field
+of its conditions holds, and its fields replace the top level's. A machine
+ID is written as in `/etc/machine-id` or as a UUID, with dashes. A field
 set to `null` there clears it. slpam reads `emailAddress`, `uid` and
 `disposition` from the top level only: in a section they are ignored,
 without a warning.

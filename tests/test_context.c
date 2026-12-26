@@ -691,6 +691,26 @@ static void test_user_record(void)
                             NULL, NULL, &r) == 0 && !r.have_umask && !r.have_nice);
         slpam_user_record_free(&r);
 
+        /* A machine ID may be written as a UUID, in every form systemd takes. */
+        EXPECT("machine id as a UUID", parse_record(
+                "{\"userName\":\"alice\",\"perMachine\":["
+                "{\"matchMachineId\":\"01234567-89AB-cdef-0123-456789abcdef\",\"umask\":63},"
+                "{\"matchMachineId\":[\"urn:uuid:01234567-89ab-cdef-0123-456789abcdef\"],\"timeZone\":\"UTC\"},"
+                "{\"matchNotMachineId\":\"01234567-89ab-cdef-0123-456789abcdef\",\"niceLevel\":3}]}",
+                id, "box", &r) == 0);
+        EXPECT("machine id as a UUID: matches", r.have_umask && r.umask == 63);
+        EXPECT("machine id as a UUID: after urn:uuid:", r.time_zone != NULL);
+        EXPECT("machine id as a UUID: matchNotMachineId of this machine does not apply", !r.have_nice);
+        slpam_user_record_free(&r);
+        EXPECT("not quite a UUID", parse_record(
+                "{\"userName\":\"alice\",\"perMachine\":["
+                "{\"matchMachineId\":\"0123456-789ab-cdef-0123-456789abcdef\",\"umask\":63},"
+                "{\"matchMachineId\":\"urn:uuid:0123456789abcdef0123456789abcdef\",\"umask\":63},"
+                "{\"matchMachineId\":\"urn:uuid:\",\"umask\":63},"
+                "{\"matchMachineId\":\"01234567-89ab-cdef-0123-456789abcdeg\",\"umask\":63}]}",
+                id, "box", &r) == 0 && !r.have_umask);
+        slpam_user_record_free(&r);
+
         /* perMachine replaces each language field, as systemd does; joined at the end. */
         EXPECT("languages replaced", parse_record(
                 "{\"userName\":\"alice\",\"preferredLanguage\":\"de_DE\",\"additionalLanguages\":[\"fr_FR\"],"
