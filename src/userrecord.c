@@ -403,17 +403,24 @@ static int dispatch_caps(const struct slpam_json *v, const char *field, uint64_t
                          slpam_user_record_warn_fn wfn, void *ud)
 {
         uint64_t mask = 0;
+        bool one;
 
         if (slpam_json_type(v) == SLPAM_JSON_NULL) {
                 *out = SLPAM_CAPS_UNSET;
                 return 0;
         }
-        if (slpam_json_type(v) != SLPAM_JSON_ARRAY) {
+        /*
+         * One name alone is a list of one, as systemd reads it. Leaving a
+         * bounding set out because of the missing brackets would leave the
+         * user every capability.
+         */
+        one = slpam_json_type(v) == SLPAM_JSON_STRING;
+        if (!one && slpam_json_type(v) != SLPAM_JSON_ARRAY) {
                 warn(wfn, ud, field, "not an array of capability names");
                 return 0;
         }
-        for (size_t i = 0; i < slpam_json_length(v); i++) {
-                const char *name = slpam_json_string(slpam_json_at(v, i));
+        for (size_t i = 0; i < (one ? 1 : slpam_json_length(v)); i++) {
+                const char *name = slpam_json_string(one ? v : slpam_json_at(v, i));
                 int n = name != NULL ? slpam_cap_from_name(name) : -1;
 
                 if (n < 0 || n > SLPAM_CAP_LIMIT) {

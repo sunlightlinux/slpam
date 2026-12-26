@@ -691,6 +691,15 @@ static void test_user_record(void)
                             NULL, NULL, &r) == 0 && !r.have_umask && !r.have_nice);
         slpam_user_record_free(&r);
 
+        /* One capability without the brackets is a list of one, as in systemd. */
+        EXPECT("one capability", parse_record(
+                "{\"userName\":\"alice\",\"capabilityBoundingSet\":\"CAP_NET_RAW\","
+                "\"capabilityAmbientSet\":\"CAP_NOPE\"}", NULL, NULL, &r) == 0);
+        EXPECT("one capability: the bounding set is that one", r.capability_bounding_set == UINT64_C(1) << 13);
+        EXPECT("one unknown capability: none, with a warning",
+               r.capability_ambient_set == 0 && record_warnings == 1);
+        slpam_user_record_free(&r);
+
         /* The uid ties the record to the account: one that is not a uid refuses the record. */
         {
                 static const char *const bad[] = { "\"1001\"", "-1", "4294967295", "4294968296", "65535", "1e3", "[1000]" };

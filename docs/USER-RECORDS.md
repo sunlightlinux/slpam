@@ -53,7 +53,7 @@ string), the record is not used.
 | `preferredLanguage`, `additionalLanguages` | `LANG`, and `LANGUAGE` when there are more, if the first is an installed locale. |
 | `niceLevel` | The nice level, -20 to 19. |
 | `resourceLimits` | `RLIMIT_*` limits, each `{"cur": n, "max": n}`, `null` for infinity. |
-| `capabilityBoundingSet`, `capabilityAmbientSet` | Capability names, in place of the module's `default-capability-*` arguments. |
+| `capabilityBoundingSet`, `capabilityAmbientSet` | An array of capability names (one name alone may be a string), in place of the module's `default-capability-*` arguments. An empty array is no capability at all. |
 | `disposition` | `regular`, `system`, `intrinsic`, ...: with the uid, decides the session class picked (`user-light` for a system user's text session, and so on). |
 | `defaultArea` | The area to log into when the login names none (`~/Areas/<area>`). |
 

@@ -552,8 +552,11 @@ with its leader.
   JSON, another user's, another uid than the passwd entry's or one that
   is not a uid, a `secret` section, a file others may write) is logged and
   the login goes on without it, where `pam_systemd` fails the login; a
-  field that cannot be used is left out, as `pam_systemd`'s permissive loading leaves it. The
-  home directory is still the passwd entry's, not the record's
+  field that cannot be used is left out, as `pam_systemd`'s permissive
+  loading leaves it. An empty `capabilityBoundingSet` or
+  `capabilityAmbientSet` array is an empty set; systemd reads it as a set
+  not given, and the module's argument, if any, decides. The home
+  directory is still the passwd entry's, not the record's
   `homeDirectory`, and the JSON reader refuses a leading byte-order mark.
 - **Resource limits hold only on a recent daemon.** The properties go out
   exactly as `pam_systemd` sends them. slinit-logind after 4.8.0 writes
