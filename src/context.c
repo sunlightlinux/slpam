@@ -114,19 +114,27 @@ const char *slpam_class_fallback(const char *session_class)
         return NULL;
 }
 
+/* host[0..n) ends in suffix, in any case. */
+static bool ends_with(const char *host, size_t n, const char *suffix)
+{
+        size_t k = strlen(suffix);
+
+        return n >= k && strncasecmp(host + n - k, suffix, k) == 0;
+}
+
 bool slpam_is_localhost(const char *host)
 {
-        static const char *const names[] = {
-                "localhost", "localhost.localdomain", "localhost6",
-                "localhost6.localdomain6", "127.0.0.1", "::1",
-        };
+        static const char name[] = "localhost", domain[] = ".localdomain";
+        size_t n;
 
         if (empty(host))
                 return false;
-        for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
-                if (strcasecmp(host, names[i]) == 0)
-                        return true;
-        return false;
+        n = strlen(host);
+        if (host[n - 1] == '.')
+                n--;
+        if (ends_with(host, n, domain))
+                n -= strlen(domain);
+        return ends_with(host, n, name) && (n == strlen(name) || host[n - strlen(name) - 1] == '.');
 }
 
 uint32_t slpam_parse_vtnr(const char *s)

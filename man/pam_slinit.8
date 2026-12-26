@@ -1,5 +1,5 @@
 .\" SPDX-License-Identifier: Apache-2.0
-.Dd December 17, 2026
+.Dd December 26, 2026
 .Dt PAM_SLINIT 8
 .Os Sunlight Linux
 .Sh NAME
@@ -76,6 +76,15 @@ and class
 or
 .Ql manager-early
 for root and system users, unless a class is given.
+The session is remote when
+.Dv PAM_RHOST
+is anything but
+.Ql localhost
+or a name below it, and
+.Ql 127.0.0.1
+and
+.Ql ::1
+count as remote, for they may be the end of a tunnel.
 For a local X display with no VT given, the X server is asked
 which VT it is on.
 .It

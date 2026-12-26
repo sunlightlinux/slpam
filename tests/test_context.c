@@ -951,8 +951,10 @@ int main(void)
                   "tty", "user", "tty3", NULL, 3, 0 },
                 { "localhost is not remote", { .tty = "pts/0", .remote_host = "LOCALHOST" },
                   "tty", "user", "pts/0", NULL, 0, 0 },
-                { "::1 is not remote", { .remote_host = "::1" },
-                  "unspecified", "background", NULL, NULL, 0, 0 },
+                { "::1 is remote: it may be a tunnel", { .remote_host = "::1" },
+                  "unspecified", "background", NULL, NULL, 0, 1 },
+                { "127.0.0.1 is remote too", { .tty = "ssh", .remote_host = "127.0.0.1" },
+                  "tty", "user", NULL, NULL, 0, 1 },
                 { "incomplete user", { .tty = "tty1", .incomplete = true },
                   "tty", "user-incomplete", "tty1", NULL, 0, 0 },
                 { "incomplete, class left to the module", { .tty = ":0", .incomplete = true },
@@ -1084,6 +1086,21 @@ int main(void)
                 if (slpam_parse_vtnr(vtnrs[i].in) != vtnrs[i].want) {
                         printf("FAIL parse_vtnr(%s) = %u, want %u\n", show(vtnrs[i].in),
                                (unsigned) slpam_parse_vtnr(vtnrs[i].in), (unsigned) vtnrs[i].want);
+                        failures++;
+                }
+
+        static const struct { const char *in; bool want; } hosts[] = {
+                { "localhost", true }, { "LocalHost.", true }, { "localhost.localdomain", true },
+                { "localhost.LOCALDOMAIN.", true }, { "box.localhost", true }, { "box.localhost.", true },
+                { "box.localhost.localdomain", true }, { "box.localhost.localdomain.", true },
+                { "127.0.0.1", false }, { "::1", false }, { "localhost6", false }, { "", false },
+                { NULL, false }, { ".", false }, { "localdomain", false }, { ".localdomain", false },
+                { "notlocalhost", false }, { "localhost.example.org", false }, { "localhost..", false },
+                { "localhost.localdomain.localdomain", false },
+        };
+        for (size_t i = 0; i < SLPAM_TEST_N(hosts); i++)
+                if (slpam_is_localhost(hosts[i].in) != hosts[i].want) {
+                        printf("FAIL is_localhost(%s), want %d\n", show(hosts[i].in), (int) hosts[i].want);
                         failures++;
                 }
 

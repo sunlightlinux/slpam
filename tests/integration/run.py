@@ -234,8 +234,8 @@ class Sshd(Case):
 
     def test_the_remote_host_is_recorded(self):
         # While the connection is open the daemon has the session, with the
-        # host it came from. From 127.0.0.1 it is not "remote": a login
-        # from the machine itself is not, as pam_systemd decides it too.
+        # host it came from. From 127.0.0.1 it is "remote" too: it may be
+        # the end of a tunnel, and pam_systemd takes only names for local.
         proc = subprocess.Popen(
             ["su", USER, "-c", "ssh -p %d -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "
              "-o BatchMode=yes -o LogLevel=ERROR 127.0.0.1 'echo SID=$XDG_SESSION_ID; sleep 3'" % SSHD_PORT],
@@ -246,7 +246,7 @@ class Sshd(Case):
         self.assertEqual(SYSTEM.sessions()[sid][0], SYSTEM.uid)
         p = SYSTEM.session_properties(sid)
         self.assertEqual((bool(p["Remote"]), str(p["RemoteHost"]), str(p["Service"])),
-                         (False, "127.0.0.1", "sshd"))
+                         (True, "127.0.0.1", "sshd"))
         proc.wait(timeout=30)
         proc.stdout.close()
         self.assertTrue(self.wait_gone(sid))

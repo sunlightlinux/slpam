@@ -151,7 +151,13 @@ bool slpam_bus_unix_socket(const char *address, char *out, size_t n, bool *abstr
  */
 const char *slpam_class_fallback(const char *session_class);
 
-/* True for the names a remote host takes when it is in fact this machine. */
+/*
+ * True for a name that can only be this machine: localhost, any name below
+ * it (RFC 6761), and either with .localdomain after it, in any case, with or
+ * without a final dot. As pam_systemd has it, 127.0.0.1 and ::1 are not such
+ * names: a login through an ssh tunnel or a proxy on this machine comes from
+ * there too, and its user may be anywhere.
+ */
 bool slpam_is_localhost(const char *host);
 
 /*

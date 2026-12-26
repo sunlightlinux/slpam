@@ -137,7 +137,7 @@ usual address, slinit-logind on it, and then `login -f` on a pty and
 `ssh` to a local `sshd`. It checks the session variables in the login
 shell, that the shell runs in the session's cgroup, the OSC markers on
 the terminal, the daemon's record of an ssh session (service, remote
-host, not remote from 127.0.0.1), that both sessions end with the
+host, remote also from 127.0.0.1), that both sessions end with the
 logout, and that slpam-audit calls those stacks clean.
 
 Against a slinit-logind that serves `io.systemd.Login` (4.11.0 and later), a

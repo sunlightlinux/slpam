@@ -119,6 +119,10 @@ looks the same to slinit-logind whichever module registered it
   `background`, what it was before, the manager's own session would ask
   the daemon for a service manager. A daemon without these classes gets
   `background`;
+- the session is remote when `PAM_RHOST` names a host other than
+  `localhost`, a name below it or either with `.localdomain`. The addresses
+  `127.0.0.1` and `::1` count as remote: a login through an ssh tunnel or a
+  proxy on this machine comes from there, wherever its user sits;
 - type defaults to `x11`, `tty` or `unspecified`; class to `background`
   for `unspecified`, else `user`, and then, when no class was asked for,
   as `pam_systemd` picks it from what the user is (systemd's disposition,
