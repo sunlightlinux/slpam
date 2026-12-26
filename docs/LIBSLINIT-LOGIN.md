@@ -22,14 +22,15 @@ to the journal, with the same names, signatures and symbol versions
 libelogind finds each one here unchanged (`lib/libslinit-login.sym`;
 `make check-lib` checks the built library against it).
 
-And 19 sd-login and 3 sd-daemon calls systemd added after 252, which a
+And 19 sd-login, 3 sd-daemon and 1 sd-journal call systemd added after 252, which a
 program built against a newer one prefers when the library has them: the
 `sd_pidfd_*` calls, which a reused pid cannot fool, a session's leader,
 user name and start time, and the unit cgroups. Each is in the node
 systemd gives it (`sd_pidfd_get_session@LIBSYSTEMD_253`,
 `sd_session_get_leader@LIBSYSTEMD_254`,
+`sd_journal_stream_fd_with_namespace@LIBSYSTEMD_256`,
 `sd_session_get_extra_device_access@LIBSYSTEMD_260`,
-`sd_pid_get_unit_cgroup@LIBSYSTEMD_263`); 102 symbols in all.
+`sd_pid_get_unit_cgroup@LIBSYSTEMD_263`); 103 symbols in all.
 
 | Family | Calls |
 |---|---|
@@ -41,11 +42,11 @@ systemd gives it (`sd_pidfd_get_session@LIBSYSTEMD_253`,
 | listings | `sd_get_{sessions,seats,uids,machine_names}`, `sd_machine_get_{class,ifindices}` |
 | change notification | `sd_login_monitor_*` |
 | sd-daemon | `sd_notify*`, `sd_pid_notify*`, `sd_notify_barrier`, `sd_listen_fds*`, `sd_is_*`, `sd_booted`, `sd_watchdog_enabled`; newer: `sd_pid_notify_barrier`, `sd_pid_notifyf_with_fds`, `sd_pidfd_get_inode_id` |
-| journal writer | `sd_journal_{print,printv,send,sendv,perror}` and their `_with_location` forms, `sd_journal_stream_fd` |
+| journal writer | `sd_journal_{print,printv,send,sendv,perror}` and their `_with_location` forms, `sd_journal_stream_fd`; newer: `sd_journal_stream_fd_with_namespace` |
 
 **Not here:** sd-bus, sd-event, sd-device, sd-hwdb, sd-id128, reading
 the journal, and the rest of what is newer than libelogind 252
-(`sd_journal_stream_fd_with_namespace`, sd-json, sd-varlink, ...). Of the 44 Void packages that linked libelogind in November 2026, 28
+(sd-json, sd-varlink, ...). Of the 44 Void packages that linked libelogind in November 2026, 28
 used only what is here; 16 also use sd-bus (sway, swayidle,
 xdg-desktop-portal-wlr, libei, libseat, gamemode, fprintd and others),
 and one of those, libratbag, sd-event. Those are to be rebuilt against
@@ -157,6 +158,9 @@ answers they share with its libsystemd were the same.
   which names the process until the next boot: `-EOPNOTSUPP` on a kernel
   without pidfs (before 6.9) and on a 32-bit system, `-EBADF` for a
   descriptor that is not a pidfd.
+- **`sd_journal_stream_fd_with_namespace`** answers `-ENOSYS` for every
+  namespace and for NULL, as `sd_journal_stream_fd()` does here: a
+  program that links it loads, and finds no stream to log to.
 - Their numbers are read as systemd's `safe_atou64` reads them (leading
   space, `0x`, `0o`, `0b`, a leading-zero octal; `-ERANGE` for a
   negative one), not as the libelogind 252 calls here read theirs.

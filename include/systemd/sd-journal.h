@@ -36,6 +36,9 @@ int sd_journal_perror_with_location(const char *file, const char *line, const ch
                                     const char *message);
 
 int sd_journal_stream_fd(const char *identifier, int priority, int level_prefix);
+/* Newer than libelogind 252, as in systemd; -ENOSYS too. */
+int sd_journal_stream_fd_with_namespace(const char *name_space, const char *identifier,
+                                        int priority, int level_prefix);
 
 /* As in systemd: a call names where it was made, unless the program asks
  * not to. A program built against this header therefore calls the

@@ -15,7 +15,8 @@
  *  - a message with a location is prefixed "file:line:func:", each the
  *    string the caller gave ("CODE_FILE=x.c" from the header's macros),
  *    or "n/a";
- *  - sd_journal_stream_fd() is not supported (-ENOSYS).
+ *  - sd_journal_stream_fd() is not supported (-ENOSYS), and so neither
+ *    is systemd's newer sd_journal_stream_fd_with_namespace().
  */
 
 #define _GNU_SOURCE
@@ -469,4 +470,13 @@ SL_PUBLIC int sd_journal_stream_fd(const char *identifier, int priority, int lev
         (void)priority;
         (void)level_prefix;
         return -ENOSYS;
+}
+
+/* There are no journal namespaces either: the same answer for each one,
+ * and for NULL, which is sd_journal_stream_fd() by definition. */
+SL_PUBLIC int sd_journal_stream_fd_with_namespace(const char *name_space, const char *identifier,
+                                                  int priority, int level_prefix)
+{
+        (void)name_space;
+        return sd_journal_stream_fd(identifier, priority, level_prefix);
 }

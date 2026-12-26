@@ -1928,6 +1928,8 @@ static void test_journal(void)
         CHECK_STR(last_message, "CODE_FILE=a:n/a:f:m: Permission denied");
 
         CHECK_EQ(sd_journal_stream_fd("myapp", 4, 1), -ENOSYS);
+        CHECK_EQ(sd_journal_stream_fd_with_namespace(NULL, "myapp", 4, 1), -ENOSYS);
+        CHECK_EQ(sd_journal_stream_fd_with_namespace("ns", NULL, 9, 0), -ENOSYS);
         sl_syslog_hook = NULL;
 }
 

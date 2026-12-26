@@ -163,10 +163,15 @@ global:
         sd_uid_get_login_time;
 } LIBSYSTEMD_253;
 
+LIBSYSTEMD_256 {
+global:
+        sd_journal_stream_fd_with_namespace;
+} LIBSYSTEMD_254;
+
 LIBSYSTEMD_258 {
 global:
         sd_pidfd_get_inode_id;
-} LIBSYSTEMD_254;
+} LIBSYSTEMD_256;
 
 LIBSYSTEMD_260 {
 global:
