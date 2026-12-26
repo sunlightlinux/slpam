@@ -759,7 +759,8 @@ static void test_class_fallback(void)
         static const struct { const char *in, *want; } cases[] = {
                 { "user-early", "user" }, { "user-light", "user" }, { "user-early-light", "user" },
                 { "user-incomplete", "user" }, { "background-light", "background" },
-                { "user", NULL }, { "greeter", NULL }, { "background", NULL }, { "manager", NULL }, { NULL, NULL },
+                { "user", NULL }, { "greeter", NULL }, { "background", NULL }, { NULL, NULL },
+                { "manager", "background" }, { "manager-early", "background" },
         };
 
         for (size_t i = 0; i < SLPAM_TEST_N(cases); i++) {
@@ -890,6 +891,21 @@ int main(void)
                 { "a container user is left alone",
                   { .tty = "tty1", .uid = 600000, .disposition = SLPAM_USER_CONTAINER },
                   "tty", "user", "tty1", NULL, 0, 0 },
+                /* The PAM stack a user's service manager is started through. */
+                { "a user's service manager",
+                  { .service = "systemd-user", .uid = 1000, .disposition = SLPAM_USER_REGULAR },
+                  "unspecified", "manager", NULL, NULL, 0, 0 },
+                { "root's service manager, with a tty and a type left in the environment",
+                  { .service = "systemd-user", .tty = "tty1", .type = "wayland", .uid = 0,
+                    .disposition = SLPAM_USER_INTRINSIC },
+                  "unspecified", "manager-early", NULL, NULL, 0, 0 },
+                { "a system user's service manager",
+                  { .service = "systemd-user", .uid = 120, .disposition = SLPAM_USER_SYSTEM },
+                  "unspecified", "manager-early", NULL, NULL, 0, 0 },
+                { "a service manager's stack with a class asked for",
+                  { .service = "systemd-user", .session_class = "background", .uid = 1000,
+                    .disposition = SLPAM_USER_REGULAR },
+                  "unspecified", "background", NULL, NULL, 0, 0 },
                 { "root, incomplete: early, not incomplete",
                   { .tty = "tty1", .uid = 0, .disposition = SLPAM_USER_INTRINSIC, .incomplete = true },
                   "tty", "user-early", "tty1", NULL, 0, 0 },

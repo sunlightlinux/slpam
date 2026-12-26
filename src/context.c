@@ -101,13 +101,17 @@ bool slpam_bus_unix_socket(const char *address, char *out, size_t n, bool *abstr
 const char *slpam_class_fallback(const char *session_class)
 {
         static const char *const to_user[] = { "user-early", "user-light", "user-early-light", "user-incomplete" };
+        static const char *const to_background[] = { "background-light", "manager", "manager-early" };
 
         if (session_class == NULL)
                 return NULL;
         for (size_t i = 0; i < sizeof(to_user) / sizeof(to_user[0]); i++)
                 if (strcmp(session_class, to_user[i]) == 0)
                         return "user";
-        return strcmp(session_class, "background-light") == 0 ? "background" : NULL;
+        for (size_t i = 0; i < sizeof(to_background) / sizeof(to_background[0]); i++)
+                if (strcmp(session_class, to_background[i]) == 0)
+                        return "background";
+        return NULL;
 }
 
 bool slpam_is_localhost(const char *host)
@@ -202,7 +206,14 @@ static const char *pick_class(const struct slpam_context *c)
 
 void slpam_context_settle(struct slpam_context *c)
 {
-        if (!empty(c->tty) && strchr(c->tty, ':') != NULL) {
+        if (c->service != NULL && strcmp(c->service, "systemd-user") == 0) {
+                c->type = "unspecified";
+                if (empty(c->session_class))
+                        c->session_class = c->disposition == SLPAM_USER_INTRINSIC ||
+                                           c->disposition == SLPAM_USER_SYSTEM ||
+                                           c->disposition == SLPAM_USER_DYNAMIC ? "manager-early" : "manager";
+                c->tty = NULL;
+        } else if (!empty(c->tty) && strchr(c->tty, ':') != NULL) {
                 if (empty(c->display))
                         c->display = c->tty;
                 c->tty = NULL;

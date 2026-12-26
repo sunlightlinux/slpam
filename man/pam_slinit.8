@@ -67,6 +67,15 @@ class to
 for an unspecified type and
 .Ql user
 otherwise.
+The service
+.Ql systemd-user ,
+which starts a user's service manager, has no terminal, type
+.Ql unspecified
+and class
+.Ql manager ,
+or
+.Ql manager-early
+for root and system users, unless a class is given.
 For a local X display with no VT given, the X server is asked
 which VT it is on.
 .It

@@ -112,6 +112,13 @@ looks the same to slinit-logind whichever module registered it
   `type=`, `class=` and `desktop=` arguments;
 - a tty containing `:` is an X display; `cron` and `ssh` are not ttys;
   a `/dev/` prefix is dropped;
+- the PAM service `systemd-user`, through which a user's service manager
+  is started, is not a login: type `unspecified`, no tty, and class
+  `manager` unless one was asked for, or `manager-early` for root and
+  another intrinsic, system or dynamic user (systemd 4cb4e6cf6d). As
+  `background`, what it was before, the manager's own session would ask
+  the daemon for a service manager. A daemon without these classes gets
+  `background`;
 - type defaults to `x11`, `tty` or `unspecified`; class to `background`
   for `unspecified`, else `user`, and then, when no class was asked for,
   as `pam_systemd` picks it from what the user is (systemd's disposition,

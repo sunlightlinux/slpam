@@ -74,6 +74,10 @@ struct slpam_context {
  * Applies the rules pam_systemd applies before CreateSession, so that a
  * session looks the same to slinit-logind whichever module registered it:
  *
+ *   - the PAM service "systemd-user" starts a user's service manager, not
+ *     a login: no tty, type unspecified, class manager unless given, or
+ *     manager-early for root, a system or a dynamic user. The rules on
+ *     the tty below are not looked at then;
  *   - a tty containing ':' is an X display put there for utmp: it moves
  *     to display and the tty is dropped;
  *   - cron sets PAM_TTY to "cron" without a terminal: no tty, type
@@ -142,7 +146,8 @@ bool slpam_bus_unix_socket(const char *address, char *out, size_t n, bool *abstr
  * daemon that does not know it: elogind 252 and systemd-logind before
  * v256 know user, greeter, lock-screen and background only. user-early,
  * user-light, user-early-light and user-incomplete fall back to user,
- * background-light to background; NULL for any other class.
+ * background-light, manager and manager-early to background; NULL for any
+ * other class.
  */
 const char *slpam_class_fallback(const char *session_class);
 
