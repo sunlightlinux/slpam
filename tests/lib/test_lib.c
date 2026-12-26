@@ -1123,6 +1123,22 @@ static void test_notify(void)
         close(p[0]);
         close(p[1]);
 
+        /* Larger than a socket's default send buffer, which would
+         * refuse it (EMSGSIZE). */
+        size_t biglen = 300000;
+        char *big = malloc(biglen + 1), *bigbuf = malloc(biglen + 2);
+
+        CHECK(big && bigbuf);
+        if (big && bigbuf) {
+                memset(big, 'x', biglen);
+                memcpy(big, "STATUS=", 7);
+                big[biglen] = '\0';
+                CHECK_EQ(sd_notify(0, big), 1);
+                CHECK_EQ(recv_dgram(fd, bigbuf, biglen + 2, NULL, NULL), (long long)biglen);
+        }
+        free(big);
+        free(bigbuf);
+
         /* On behalf of another pid: unprivileged, the kernel refuses
          * the credentials and the message goes as ours. */
         CHECK_EQ(sd_pid_notify(1, 0, "MAINPID=1"), 1);

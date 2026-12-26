@@ -390,6 +390,10 @@ SL_PUBLIC int sd_is_mq(int fd, const char *path)
 
 /* --- notify ----------------------------------------------------------- */
 
+/* What libelogind asks for, so that a long state is not refused where it
+ * was sent before. Unprivileged, the kernel caps it (net.core.wmem_max). */
+#define NOTIFY_SNDBUF (8 * 1024 * 1024)
+
 /* The address NOTIFY_SOCKET names: a path, or "@name" for an abstract
  * socket. 0 and nothing when it is unset. */
 static int notify_address(struct sockaddr_un *sa, socklen_t *len)
@@ -447,6 +451,10 @@ SL_PUBLIC int sd_pid_notify_with_fds(pid_t pid, int unset_environment, const cha
                 r = -errno;
                 goto out;
         }
+        int sndbuf = NOTIFY_SNDBUF;
+
+        if (setsockopt(fd, SOL_SOCKET, SO_SNDBUFFORCE, &sndbuf, sizeof(sndbuf)) < 0)
+                (void)setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
 
         iov.iov_base = (void *)state;
         iov.iov_len = strlen(state);
