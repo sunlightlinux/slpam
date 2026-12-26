@@ -3,3 +3,4 @@ session required pam_permit.so
 -session required pam_gone.so
 -session optional pam_elsewhere.so
 -session optional pam_slinit.so
+account required pam_permit.so

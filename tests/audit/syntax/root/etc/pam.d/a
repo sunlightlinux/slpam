@@ -3,3 +3,5 @@ session [success=ok default=bad] \
         pam_env.so user_readenv=1   # trailing comment
 session substack b
 @include c
+account required pam_permit.so
+auth required pam_permit.so

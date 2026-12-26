@@ -1,3 +1,5 @@
 session optional pam_umask.so # a note \
 session required pam_env.so user_readenv=1   
 session Include common
+account required pam_permit.so
+auth required pam_permit.so

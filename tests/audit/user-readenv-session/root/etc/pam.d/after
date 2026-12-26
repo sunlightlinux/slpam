@@ -1,2 +1,4 @@
 session optional pam_slinit.so
 session required pam_env.so user_readenv=1
+account required pam_permit.so
+auth required pam_permit.so

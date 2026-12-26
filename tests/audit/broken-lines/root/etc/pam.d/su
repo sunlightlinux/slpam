@@ -2,3 +2,4 @@ auth required pam_permit.so
 session include common-sesion
 session required
 session sufficient
+account required pam_permit.so

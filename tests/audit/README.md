@@ -13,7 +13,7 @@ Where the configuration comes from:
   by `pam_slinit.so`.
 - `ubuntu-*`: Ubuntu 24.04's, from `ubuntu:24.04` with login,
   openssh-server and libpam-systemd installed, and the list of modules
-  that put in `/usr/lib/x86_64-linux-gnu/security` as empty stand-ins.
+  that put in `/usr/lib/x86_64-linux-gnu/security` as stand-ins.
 - `migrate-void` runs `--migrate` on `void-unmigrated` (its root is a
   link to that tree); `migrate-edges` has what the rewrite must get right:
   a bracketed control, a full module path, a comment naming the other
@@ -43,11 +43,14 @@ Where the configuration comes from:
 - `stack-outcomes`: missing modules where what comes of them depends on the
   rest of the stack. `../audit-differential/` asks libpam about these and
   many more.
+- `where-libpam-looks`: a system whose `/etc/os-release` is not Debian's:
+  `@include`, `/usr/share/pam.d`, a module that cannot be loaded.
 - `leftovers`: what package managers leave in `pam.d`, each of them broken,
   and one that a service does include.
 - Everything else is written for the one thing it checks; the case's name
   says what.
 
-Empty `*.so` files stand in for installed modules: slpam-audit skips a
-`-session` line whose module is missing, and only knows what is missing
-when a module directory exists. `.gitignore` has an exception for them.
+`*.so` files that are an ELF header and nothing else stand in for installed
+modules: slpam-audit skips a `-session` line whose module is missing, only
+knows what is missing when a module directory exists, and takes what libpam
+could not load for missing. `pam_truncated.so` is empty for that reason. `.gitignore` has an exception for them.

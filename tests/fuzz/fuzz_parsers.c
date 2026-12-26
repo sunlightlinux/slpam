@@ -35,6 +35,7 @@
 #include "varlinkmsg.h"
 #include "../../tools/migrate.h"
 #include "../../tools/pamconf.h"
+#include "../../tools/pammod.h"
 #include "../../tools/pamstack.h"
 #include "../../tools/sshconf.h"
 
@@ -212,6 +213,35 @@ static void fuzz_pamconf(const char *data, size_t len)
 }
 
 /*
+ * A shared object, as slpam-audit takes modules and libpam from a disk it
+ * did not write. In a block of its own size, so that a read past it shows.
+ */
+static void fuzz_pammod(const char *data, size_t len)
+{
+        char *copy = malloc(len > 0 ? len : 1);
+        struct elf_file f;
+        const char *str;
+        size_t at = 0, was = 0;
+
+        if (copy == NULL)
+                return;
+        memcpy(copy, data, len);
+        if (elf_open(&f, copy, len)) {
+                int r = elf_defines(&f, "pam_sm_open_session");
+
+                CHECK(r >= -1 && r <= 1);
+                CHECK(elf_same_kind(&f, &f));
+                for (size_t i = 0; i < 8 && (str = elf_needed(&f, i)) != NULL; i++)
+                        CHECK(str + strlen(str) < copy + len);
+                while ((str = elf_next_string(&f, &at)) != NULL) {
+                        CHECK(at > was && at <= len && *str != '\0' && str + strlen(str) + 1 == copy + at);
+                        was = at;
+                }
+        }
+        free(copy);
+}
+
+/*
  * slpam-audit's walk of a stack. Each line is a handler: the first
  * character its kind, the second whether it is a level up or down from the
  * one before, the rest its control. What a run allows more answers in can
@@ -239,6 +269,7 @@ static void fuzz_pamstack(const char *data, size_t len)
                 h[n].answer = h[n].kind == HANDLER_MISSING ? ANSWER_MODULE_UNKNOWN :
                               h[n].kind == HANDLER_MUST_FAIL ? ANSWER_PERM_DENIED :
                               h[n].kind == HANDLER_DENY ? ANSWER_AUTH_ERR : ANSWER_SUCCESS;
+                h[n].no_setcred = h[n].kind == HANDLER_MODULE && (line[1] & 16) != 0;
                 if (n > 0 && h[n - 1].kind == HANDLER_SUBSTACK && level < PAM_LEVELS - 1 && line[1] % 4 != 0)
                         level++;
                 else if (level > 0 && line[1] % 4 == 1)
@@ -583,6 +614,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                 /* Raw bytes, NULs and all: neither a pam.d file nor a JSON record is a C string. */
                 fuzz_pamconf((const char *) data + 1, size - 1);
                 fuzz_pamstack((const char *) data + 1, size - 1);
+                fuzz_pammod((const char *) data + 1, size - 1);
                 fuzz_migrate((const char *) data + 1, size - 1);
                 fuzz_json((const char *) data + 1, size - 1);
                 fuzz_userrecord((const char *) data + 1, size - 1);

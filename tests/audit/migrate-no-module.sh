@@ -7,6 +7,7 @@
 # where no other line succeeds. Usage: migrate-no-module.sh path/to/slpam-audit
 
 audit=${1:?usage: migrate-no-module.sh path/to/slpam-audit}
+here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d) || exit 2
 trap 'rm -rf "$work"' EXIT
 fail=0
@@ -15,10 +16,13 @@ fail=0
 check() {
 	r="$work/$1${4:+-after}"
 	mkdir -p "$r/etc/pam.d" "$r/usr/lib/security"
-	: > "$r/usr/lib/security/pam_elogind.so"
-	: > "$r/usr/lib/security/pam_permit.so"
+	# What stands in for a module in the fixtures: a file libpam would not turn down.
+	for m in elogind permit; do
+		cp "$here/stack-outcomes/root/usr/lib/security/pam_permit.so" "$r/usr/lib/security/pam_$m.so"
+	done
 	printf '%ssession %s pam_elogind.so\n' "${4:+$4
 }" "$1" > "$r/etc/pam.d/login"
+	printf '%s required pam_permit.so\n' auth account >> "$r/etc/pam.d/login"
 	out=$("$audit" --root "$r" --migrate 2>"$work/err")
 	rc=$?
 	got="none"

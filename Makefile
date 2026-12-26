@@ -65,7 +65,7 @@ MAN8        = man/pam_slinit.8 man/slpam-audit.8
 
 MODULE = src/pam_slinit.so
 AUDIT  = tools/slpam-audit
-AUDIT_SRCS = tools/slpam-audit.c tools/migrate.c tools/pamconf.c tools/pamstack.c tools/sshconf.c src/options.c src/caps.c src/context.c \
+AUDIT_SRCS = tools/slpam-audit.c tools/migrate.c tools/pamconf.c tools/pammod.c tools/pamstack.c tools/sshconf.c src/options.c src/caps.c src/context.c \
              src/json.c src/userrecord.c src/area.c
 AUDIT_SAN  = tools/slpam-audit-san
 # libslinit-login: sd-login, sd-daemon and the sd-journal writer for
@@ -102,7 +102,7 @@ $(MODULE): $(SRCS) $(HDRS) src/pam_slinit.sym Makefile
 
 # Its own link flags: the module's LDFLAGS make a shared object. Of
 # LDFLAGS it gets what the caller passed (USER_LDFLAGS).
-$(AUDIT): $(AUDIT_SRCS) $(HDRS) tools/migrate.h tools/pamconf.h tools/pamstack.h tools/sshconf.h Makefile
+$(AUDIT): $(AUDIT_SRCS) $(HDRS) tools/migrate.h tools/pamconf.h tools/pammod.h tools/pamstack.h tools/sshconf.h Makefile
 	$(CC) $(CPPFLAGS) $(filter-out -fPIC -fvisibility=hidden,$(CFLAGS)) -fPIE $(AUDIT_SRCS) -o $@ \
 		-pie $(USER_LDFLAGS) -Wl,-z,relro,-z,now
 
@@ -258,7 +258,7 @@ test-san: $(TEST_SAN) $(TEST_JSON_SAN) $(TEST_VARLINK_SAN) $(TEST_UNIXSOCK_SAN) 
 
 # slpam-audit parses files an administrator wrote, with includes and
 # continuation lines: the same sanitizers, over the same fixtures.
-$(AUDIT_SAN): $(AUDIT_SRCS) $(HDRS) tools/migrate.h tools/pamconf.h tools/pamstack.h tools/sshconf.h
+$(AUDIT_SAN): $(AUDIT_SRCS) $(HDRS) tools/migrate.h tools/pamconf.h tools/pammod.h tools/pamstack.h tools/sshconf.h
 	$(CC) -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all \
 		-fno-omit-frame-pointer $(AUDIT_SRCS) -o $@
 
@@ -269,9 +269,9 @@ FUZZ = tests/fuzz/fuzz_parsers
 FUZZ_SECONDS ?= 60
 FUZZ_SRCS = tests/fuzz/fuzz_parsers.c src/options.c src/caps.c src/resources.c \
             src/context.c src/osc.c src/area.c src/json.c src/userrecord.c src/varlinkmsg.c tools/migrate.c tools/pamconf.c \
-            tools/pamstack.c tools/sshconf.c
+            tools/pammod.c tools/pamstack.c tools/sshconf.c
 
-$(FUZZ): $(FUZZ_SRCS) $(HDRS) tools/migrate.h tools/pamconf.h tools/pamstack.h tools/sshconf.h
+$(FUZZ): $(FUZZ_SRCS) $(HDRS) tools/migrate.h tools/pamconf.h tools/pammod.h tools/pamstack.h tools/sshconf.h
 	clang -O1 -g -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all -Isrc \
 		$(FUZZ_SRCS) -o $@
 
@@ -285,7 +285,7 @@ FUZZ_GCC   = tests/fuzz/fuzz_standalone
 FUZZ_RUNS ?= 300000
 FUZZ_SEED ?= 1
 
-$(FUZZ_GCC): tests/fuzz/standalone.c $(FUZZ_SRCS) $(HDRS) tools/migrate.h tools/pamconf.h tools/pamstack.h tools/sshconf.h
+$(FUZZ_GCC): tests/fuzz/standalone.c $(FUZZ_SRCS) $(HDRS) tools/migrate.h tools/pamconf.h tools/pammod.h tools/pamstack.h tools/sshconf.h
 	$(CC) -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
 		-Isrc tests/fuzz/standalone.c $(FUZZ_SRCS) -o $@
 

@@ -39,7 +39,11 @@ differential test could find. `sshd_config` is read by
 reason. `tests/audit-differential` checks both against the real readers.
 What libpam then makes of a stack, the actions, jumps and substacks, is
 `tools/pamstack.c`: handlers in, a verdict out, written from libpam's
-behaviour and compared with it by the same tests.
+behaviour and compared with it by the same tests. `tools/pammod.c` looks
+into shared objects without loading them: which functions a module has,
+and, from the strings of `libpam.so.0`, where that build looks for modules
+and `pam.d` files and whether it is Debian's. The files are the audited
+system's, so the parser trusts no offset in them and is fuzzed.
 `tools/migrate.c` is `--migrate`: the one change a pam.d line needs to
 move from `pam_elogind.so` or `pam_systemd.so` to `pam_slinit.so`, kept
 pure so it can be tested and fuzzed without a tree.

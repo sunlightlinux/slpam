@@ -25,7 +25,8 @@ check() {
 	shift 2
 	r="$work/$name"
 	mkdir -p "$r/etc/pam.d" "$r/etc/ssh/sshd_config.d"
-	printf 'session optional pam_slinit.so\n' > "$r/etc/pam.d/login"
+	printf '%s\n' 'session optional pam_slinit.so' 'auth required pam_permit.so' \
+		'account required pam_permit.so' > "$r/etc/pam.d/login"
 	printf 'Include sshd_config.d/*.conf\nUsePAM yes\n' > "$r/etc/ssh/sshd_config"
 	printf 'AcceptEnv XDG_SEAT\n' > "$r/etc/ssh/sshd_config.d/seat.conf"
 	chmod -R a+rX,go-w "$r"

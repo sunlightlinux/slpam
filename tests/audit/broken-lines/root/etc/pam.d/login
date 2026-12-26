@@ -1,3 +1,4 @@
 auth required pam_permit.so
 session required pam_permit.so
 sesion required pam_permit.so
+account required pam_permit.so

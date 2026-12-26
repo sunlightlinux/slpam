@@ -57,6 +57,7 @@ struct pam_handler {
         enum pam_handler_kind kind;
         int answer;             /* what the line returns as things stand, ANSWER_SUCCESS if it may succeed */
         int level;              /* substacks around the line, 0 to PAM_LEVELS - 1 */
+        bool no_setcred;        /* a module with pam_sm_authenticate() and no pam_sm_setcred() */
         bool unread;            /* libpam cannot read the control: every answer is bad */
         int actions[PAM_ANSWERS];
 };

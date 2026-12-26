@@ -5,7 +5,9 @@
  * pam_acct_mgmt(), pam_setcred() and pam_open_session(), as login(1) calls
  * them.
  *
- *   stackapp CONFDIR < queries
+ *   stackapp [CONFDIR] < queries
+ *
+ * Without a CONFDIR libpam looks for the service where it always does.
  *
  * A query is a line: the service, "auth" when its modules are in the auth
  * stack or "-", then for each pam_answers.so in it, by number, what it may
@@ -54,7 +56,7 @@ int main(int argc, char **argv)
 {
         static char line[4096], mark[sizeof("REACHED=") + MODULES];
 
-        if (argc != 2)
+        if (argc > 2)
                 return 2;
         while (fgets(line, sizeof(line), stdin) != NULL) {
                 int choice[MODULES][CHOICES], n_choices[MODULES], at[2 * MODULES] = { 0 }, n = 0, in = 0, k;
@@ -85,7 +87,7 @@ int main(int argc, char **argv)
                         snprintf(mark, sizeof(mark), "REACHED=%.*s", MODULES, reached);
                         if (putenv(mark) != 0)
                                 return 2;
-                        in |= login(service, argv[1]);
+                        in |= login(service, argc > 1 ? argv[1] : NULL);
                         memcpy(reached, mark + strlen("REACHED="), MODULES);
                         for (k = 0; k < 2 * n; k++) {
                                 int most = n_choices[k % n];

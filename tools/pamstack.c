@@ -201,6 +201,11 @@ static void take(struct walk *w, size_t i, state s, int action, enum result r)
         bool counts = action == ACTION_OK || action == ACTION_DONE || (action > 0 && w->run->jump_is_ok);
         bool fails = counts && r != SUCCEEDED;
 
+        /* The action is for pam_sm_authenticate()'s answer, the result PAM_MODULE_UNKNOWN. */
+        if (w->run->setcred && w->h[i].no_setcred && !w->run->any_broken) {
+                r = ERRED;
+                fails = counts;
+        }
         w->work++;
         if (counts && r != IGNORED && (now == UNDECIDED || now == GOOD))
                 now = r == SUCCEEDED ? GOOD : SPOILT;
@@ -259,7 +264,7 @@ static void take_any(struct walk *w, size_t i, state s, const int actions[PAM_AN
 
 bool pam_handler_broken(const struct pam_handler *h)
 {
-        return h->kind == HANDLER_MISSING || h->kind == HANDLER_MUST_FAIL || h->unread;
+        return h->kind == HANDLER_MISSING || h->kind == HANDLER_MUST_FAIL || h->unread || h->no_setcred;
 }
 
 static void visit(struct walk *w, size_t i, state s)

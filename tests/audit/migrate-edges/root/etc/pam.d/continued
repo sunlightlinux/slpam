@@ -1,3 +1,5 @@
 #%PAM-1.0
 session optional \
         pam_elogind.so
+account required pam_permit.so
+auth required pam_permit.so

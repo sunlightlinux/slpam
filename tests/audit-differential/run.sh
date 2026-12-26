@@ -8,7 +8,7 @@
 # audit must report an error exactly when libpam did.
 #
 # Then what whole stacks do to a login: fails.txt, migrate.txt, and random
-# ones from stacks.py.
+# ones from stacks.py. Last, whole systems: trees.sh.
 #
 # Run as root in a throwaway container — it writes /root/.pam_environment:
 #
@@ -71,9 +71,10 @@ fi
 tree() {
 	mkdir -p "$1/etc/pam.d" "$1/usr/lib/security" "$1$moddir"
 	for dir in /usr/lib/security "$moddir"; do
-		: > "$1$dir/pam_permit.so"
-		: > "$1$dir/pam_deny.so"
+		cp "$moddir/pam_permit.so" "$moddir/pam_deny.so" "$1$dir/"
 	done
+	# Whose libpam reads these files: only Debian's knows @include.
+	: > "$1/etc/os-release"
 	[ -z "$debian" ] || : > "$1/etc/debian_version"
 	{
 		printf -- '-session optional pam_slinit.so\n'
@@ -93,8 +94,6 @@ libpam_says() { echo "svc -" | "$work/stackapp" "$1/etc/pam.d" 2>/dev/null | cut
 
 fails_n=0
 while IFS='|' read -r name stack; do
-	# Only Debian's libpam knows @include.
-	case $debian$stack in debian*) ;; *@include*) continue ;; esac
 	fails_n=$((fails_n + 1))
 	c="$work/fails/$name"
 	tree "$c" "${stack//MODDIR/$moddir}"
@@ -117,7 +116,7 @@ while IFS='|' read -r name stack; do
 	migrate_n=$((migrate_n + 1))
 	c="$work/migrate/$name"
 	tree "$c" "$stack"
-	: > "$c/usr/lib/security/pam_elogind.so"
+	cp "$moddir/pam_permit.so" "$c/usr/lib/security/pam_elogind.so"
 	cp -a "$c" "$c.after"
 	sed -i 's/pam_elogind/pam_slinit/' "$c.after/etc/pam.d/svc"
 	libpam=$(libpam_says "$c.after")
@@ -131,9 +130,52 @@ done < "$here/migrate.txt"
 # And random stacks, where the audit's reasons are checked too.
 cc -O1 -shared -fPIC "$here/pam_answers.c" -o "$moddir/pam_answers.so" || exit 2
 # shellcheck disable=SC2086
-python3 "$here/stacks.py" "$work/stacks" "$root/tools/slpam-audit" "$work/stackapp" "${STACKS:-300}" \
-	"${SEED:-1}" $debian || fail=$((fail + 1))
+python3 "$here/stacks.py" "$work/stacks" "$root/tools/slpam-audit" "$work/stackapp" "$moddir" \
+	"${STACKS:-300}" "${SEED:-1}" $debian || fail=$((fail + 1))
 rm -f "$moddir/pam_answers.so"
+
+# And whole systems, for where libpam looks for files and modules, and
+# which of them it can use. VOID=DIR, a root with Void's libpam and
+# libraries, takes those instead of the ones here.
+base=$work/base
+if [ -n "${VOID:-}" ]; then
+	basemod=/usr/lib/security
+	mkdir -p "$base/usr"
+	cp -a "$VOID/usr/lib" "$base/usr/"
+	ln -s usr/lib "$base/lib"
+	ln -s usr/lib "$base/lib64"
+	ln -s lib "$base/usr/lib64"
+	cc -O1 "$here/stackapp.c" -o "$work/stackapp-tree" -lpam || exit 2
+else
+	basemod=$moddir
+	mkdir -p "$base$basemod" "$base/usr/lib"
+	for m in permit deny warn nologin; do
+		# A libpam built for this test may have been given fewer; they are the same modules.
+		[ -e "$moddir/pam_$m.so" ] && from=$moddir || from=$(dirname "$(find /usr/lib -name pam_permit.so | head -1)")
+		cp "$from/pam_$m.so" "$base$basemod/"
+	done
+	{
+		ldd "$work/stackapp"
+		ldd "$base$basemod"/*.so
+	} | grep -o '/[^ ]*' | sed 's/:$//' | grep -v "^$work" | sort -u | while read -r lib; do
+		mkdir -p "$base$(dirname "$lib")"
+		cp -L "$lib" "$base$lib"
+	done
+	cp "$work/stackapp" "$work/stackapp-tree"
+	# Where the audit looks for libpam: not under /opt.
+	[ -z "${LIBPAM:-}" ] || cp -L "$LIBPAM/lib/libpam.so.0" "$base/usr/lib/"
+fi
+mkdir -p "$base/etc"
+echo 'root:x:0:0:root:/root:/bin/sh' > "$base/etc/passwd"
+# One module that has pam_sm_authenticate() only, and one whose session
+# functions are in a library it needs.
+echo 'int pam_sm_authenticate(void) { return 0; }' > "$work/onlyauth.c"
+echo 'int pam_sm_open_session(void) { return 0; }' > "$work/back.c"
+echo 'extern int pam_sm_open_session(void); int (*front)(void) = pam_sm_open_session;' > "$work/front.c"
+cc -shared -fPIC "$work/onlyauth.c" -o "$base$basemod/pam_onlyauth.so" &&
+	cc -shared -fPIC -Wl,-soname,libback.so.1 "$work/back.c" -o "$base/usr/lib/libback.so.1" &&
+	cc -shared -fPIC "$work/front.c" "$base/usr/lib/libback.so.1" -o "$base$basemod/pam_front.so" || exit 2
+"$here/trees.sh" "$base" "$basemod" "$work/stackapp-tree" "$root/tools/slpam-audit" || fail=$((fail + 1))
 
 # sshd_config, against sshd itself where it is installed: `sshd -T` prints
 # the configuration sshd would use, and sshd_effective.py says whether

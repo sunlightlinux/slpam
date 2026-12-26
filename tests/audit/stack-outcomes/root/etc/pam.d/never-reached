@@ -2,3 +2,4 @@ auth required pam_permit.so
 -session optional pam_slinit.so
 session sufficient pam_permit.so
 session required pam_nothere.so
+account required pam_permit.so

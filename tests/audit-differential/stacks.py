@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Random stacks with broken lines: slpam-audit's verdicts against libpam's.
 
-  stacks.py WORK AUDIT STACKAPP COUNT SEED [debian]
+  stacks.py WORK AUDIT STACKAPP MODULES COUNT SEED [debian]
 
 A stack is a few lines with random controls, some in an include or a
 substack; some of its modules are not installed, and some lines are ones
@@ -27,6 +27,7 @@ and whose control fails the stack.
 import json
 import os
 import random
+import shutil
 import subprocess
 import sys
 
@@ -138,7 +139,7 @@ def ask(stackapp, confdir, queries):
 
 
 def main():
-    work, audit, stackapp, count, seed = sys.argv[1:6]
+    work, audit, stackapp, modules, count, seed = sys.argv[1:7]
     rng = random.Random(int(seed))
     cases = [Case(rng, f"svc{i}") for i in range(int(count))]
     for which, tree in enumerate(("real", "mended", "open")):
@@ -150,8 +151,9 @@ def main():
                     f.write("".join(line[which] + "\n" for line in lines))
     os.makedirs(f"{work}/real/usr/lib/security")
     for module in ("permit", "deny", "answers"):
-        open(f"{work}/real/usr/lib/security/pam_{module}.so", "w", encoding="ascii").close()
-    if "debian" in sys.argv[6:]:
+        # What the audit wants of a module it does not load: that libpam could.
+        shutil.copy(f"{modules}/pam_{module}.so", f"{work}/real/usr/lib/security/")
+    if "debian" in sys.argv[7:]:
         open(f"{work}/real/etc/debian_version", "w", encoding="ascii").close()
 
     real, mended, opened = (f"{work}/{tree}/etc/pam.d" for tree in ("real", "mended", "open"))

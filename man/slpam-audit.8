@@ -20,11 +20,9 @@
 .Nm
 reads every service in
 .Pa /etc/pam.d
-.Po and the vendor directories
-.Pa /usr/lib/pam.d
-and
-.Pa /usr/share/pam.d ,
-which
+.Po and
+.Pa /usr/lib/pam.d ,
+where a package installs what
 .Pa /etc
 overrides
 .Pc
@@ -36,14 +34,14 @@ unsafe or ineffective there.
 It follows
 .Cm include ,
 .Cm substack
-and
+and, where the system's libpam knows it,
 .Cm @include
 the way Linux-PAM does, so a finding in a shared file such as
 .Pa system-login
 is reported once, with the services that reach it.
 .Pp
 It only reads.
-It loads no PAM module and opens no bus, so it is safe to run against a
+It loads no PAM module, though it looks into the files, and opens no bus, so it is safe to run against a
 system that is not running, such as an installer's target.
 .Pp
 The options are below.
@@ -234,7 +232,12 @@ after the module also manages
 .Ev XDG_RUNTIME_DIR .
 .It
 .Sy error :
-includes that nest too deeply.
+includes that nest more than 100 deep, or expand to more than 100000 lines.
+libpam itself sets no limit to
+.Cm include ,
+and reads a loop until it runs out of file descriptors.
+So the error stands where a line before the loop ends the stack and logins
+go through.
 .El
 .Pp
 In a service that still loads
@@ -296,10 +299,15 @@ or
 .Cm @include
 of a file that does not exist
 .Pc ,
-or one whose module is not installed under the root.
-Such a module returns
+or one whose module libpam cannot use: it is not installed under the root,
+is a directory, an empty file, no shared object or one for another kind of
+machine than libpam, or has no function for the type, as
+.Pa pam_nologin.so
+has none for
+.Cm session .
+Such a line returns
 .Dv PAM_MODULE_UNKNOWN
-to its line's control, whether or not the type starts with
+to its control, whether or not the type starts with
 .Ql - ,
 which only keeps libpam from logging it.
 .Bl -bullet
@@ -320,6 +328,20 @@ when no answer of the installed modules would let one through either.
 .Sy error :
 a stack that lets no login through whatever its modules answer, as when a
 jump leads past its end.
+.It
+.Sy error :
+a line libpam gives up on the whole file over: a module without a name,
+such as
+.Pa pam_unix.so/ .
+That is so on a
+.Cm password
+line too, though no login runs it.
+.It
+.Sy error :
+a line that ends in a carriage return, from a file with DOS line ends.
+libpam takes it as part of the last word, and looks for a module called
+.Pa pam_permit.so
+and a carriage return.
 .It
 .Sy warning :
 a login through the stack can succeed, but fails when it gets to the
@@ -369,11 +391,7 @@ jump for an
 as well: with
 .Ql [success=ok default=1] ,
 a missing module fails it.
-Debian's libpam does not, and is assumed where the root has
-.Pa /etc/debian_version .
-That also decides what
-.Ql $ISA
-in a module's path stands for.
+Debian's libpam does not.
 .Pp
 A
 .Ql -
@@ -406,7 +424,27 @@ Run the audit as root on a system whose
 .Pa sshd_config
 only root reads.
 .Pp
-When the root has no module directory at all, as in a copy of
+Each build of libpam looks for modules in the one directory it was
+configured with, and Debian's in a second one,
+.Pa /usr/lib/security .
+Those, what
+.Ql $ISA
+in a module's path stands for, the directory given to
+.Cm --enable-vendordir
+if there was one, and whether it knows
+.Cm @include ,
+as only Debian's does, are read from
+.Pa libpam.so.0
+under the root.
+.Pp
+Without one there, a module is looked for in every directory distributions
+use, and libpam is taken to be Debian's if there is an
+.Pa /etc/debian_version ;
+.Cm @include
+is followed also when there is no
+.Pa /etc/os-release
+to say whose system it is.
+When the root has no module directory either, as in a copy of
 .Pa /etc
 alone, every module is taken to be installed.
 .Pp
@@ -570,3 +608,22 @@ are checked as if they always applied.
 paths starting with
 .Ql ~
 are reported, not followed.
+.Pp
+Of a module, only whether libpam could load it is checked, as far as the
+file shows: its kind, and the functions it or a library it needs defines.
+One that needs a library or a symbol that is missing is taken to be in
+order.
+.Pp
+What libpam cannot read is an error also where no login gets to it: a file
+that ends inside a continuation and is included after a
+.Cm sufficient
+line, for one.
+.Pp
+.Pa /etc/pam.conf
+is not read.
+libpam reads it only on a system with neither
+.Pa /etc/pam.d
+nor
+.Pa /usr/lib/pam.d ,
+where there is nothing for this program to audit and it exits with
+status 2.

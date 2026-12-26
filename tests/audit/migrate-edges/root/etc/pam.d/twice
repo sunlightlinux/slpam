@@ -7,3 +7,5 @@ session required pam_lastlog.so
 session required pam_motd.so
 session required pam_mail.so
 session optional pam_elogind.so debug
+account required pam_permit.so
+auth required pam_permit.so

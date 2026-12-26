@@ -16,7 +16,7 @@ tests/fuzz/fuzz_standalone
 fuzz-crash-*
 tools/slpam-audit
 tools/slpam-audit-san
-# slpam-audit fixtures: empty stand-ins for installed modules
+# slpam-audit fixtures: stand-ins for installed modules, an ELF header each
 !/tests/audit/*/root/usr/lib/security/*.so
 lib/libslinit-login.so.0
 tests/lib/test_lib

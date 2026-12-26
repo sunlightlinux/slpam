@@ -3,3 +3,4 @@ session required pam_permit.so
 auth [success=ok default=1] pam_nothere.so
 auth required pam_unix.so
 auth required pam_permit.so
+account required pam_permit.so

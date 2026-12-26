@@ -1,1 +1,3 @@
 session include linked
+account required pam_permit.so
+auth required pam_permit.so

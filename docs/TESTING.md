@@ -66,10 +66,19 @@ these against another libpam, installed there: Debian's, which Ubuntu has,
 is patched where it matters to `pam_setcred()`, and Void's and Sunlight's
 is not.
 
+`trees.sh`, which `run.sh` calls, is for where libpam looks. Each case is a
+whole system to chroot to, with a libpam, its modules and its `pam.d`
+directories: files in the vendor directory, modules that cannot be loaded
+or lack the function, `@include`. `slpam-audit --root` reads the
+same tree, and must report an error exactly when libpam lets nobody in; the
+cases that differ on purpose say so, and are in slpam-audit(8). `VOID=DIR`
+takes libpam, its modules and the C library from a copy of Void's
+`/usr/lib` in `DIR/usr/lib`.
+
 `make fuzz` runs libFuzzer (`tests/fuzz/fuzz_parsers.c`) over every
 parser that takes a string from outside — module arguments, capability
 lists, resource limits, the session description, OSC escaping, pam.d
-lines and stacks, `sshd_config` words, the `--migrate` rewrite, JSON, user records
+lines and stacks, shared objects, `sshd_config` words, the `--migrate` rewrite, JSON, user records
 and Varlink replies — under ASan and UBSan, for `FUZZ_SECONDS` (60 by
 default), starting from `tests/fuzz/seeds`; it needs clang. `make
 fuzz-gcc` runs the same checks with gcc alone: `FUZZ_RUNS` inputs

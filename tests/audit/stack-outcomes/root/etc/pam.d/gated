@@ -3,3 +3,4 @@ auth required pam_permit.so
 session [success=ok default=1] pam_succeed_if.so user ingroup otp
 session required pam_nothere.so
 session required pam_permit.so
+account required pam_permit.so

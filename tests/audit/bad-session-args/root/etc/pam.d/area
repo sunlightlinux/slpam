@@ -1,2 +1,4 @@
 session optional pam_slinit.so area=../x inhibit=shutdown:suspend
 session required pam_permit.so
+account required pam_permit.so
+auth required pam_permit.so
