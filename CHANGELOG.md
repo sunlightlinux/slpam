@@ -126,8 +126,10 @@ reach all three outputs.
   absolute links under the root to the running system's files there.
 - `slpam-audit` warns when the `sshd` service loads `pam_slinit.so` and
   `sshd_config` does not say `UsePAM yes`, about a file with an upper-case
-  name, which libpam never opens as a service, and about a directory or a
-  link to `/dev/null` in front of a package's file.
+  name, which libpam never opens as a service, about a directory or a
+  link to `/dev/null` in front of a package's file, and about a service
+  whose file is a link to nothing, where `login` and the like are judged
+  by `other`.
 - `slpam-audit` leaves out what a package manager or `patch` left in
   `pam.d` (`.new-*`, `.rpmnew`, `.dpkg-dist`, `.pacnew`, `.orig`, `.bak`
   and the like), unless a service includes it.

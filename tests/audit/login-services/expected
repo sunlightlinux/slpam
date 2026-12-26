@@ -1,10 +1,17 @@
 /etc/pam.d:0: warning: no libpam.so.0 was found under the root: modules were looked for in every usual directory
+/etc/pam.d/../pam.d/part:1: warning: pam_nothere.so is not installed: libpam refuses every login [by-path]
 /etc/pam.d/backup:1: warning: pam_nothere.so is not installed: libpam refuses every login [backup]
 /etc/pam.d/gdm-smartcard:1: warning: pam_nothere.so is not installed: libpam refuses every login [gdm-smartcard]
+/etc/pam.d/greetd:0: warning: a link that leads nowhere: libpam uses 'other' for everything [greetd]
+/etc/pam.d/greetd:0: error: no account line: libpam uses those of 'other', which refuse every login [greetd]
+/etc/pam.d/greetd:0: error: no auth line: libpam uses those of 'other', which refuse every login [greetd]
+/etc/pam.d/greetd:0: error: no session line: libpam uses those of 'other', which refuse every login [greetd]
 /etc/pam.d/login:1: error: pam_unlx.so is not installed: libpam refuses every login [login]
 /etc/pam.d/login-smartcard-fallback:1: error: pam_nothere.so is not installed: libpam refuses every login [login-smartcard-fallback]
+/etc/pam.d/plasmalogin:1: error: pam_nothere.so is not installed: libpam refuses every login [plasmalogin]
+/etc/pam.d/printing:1: warning: pam_nothere.so is not installed: libpam refuses every login [printing]
 /etc/pam.d/sddm-fingerprint:1: error: pam_nothere.so is not installed: libpam refuses every login [sddm-fingerprint]
 /etc/pam.d/sshd:3: error: pam_slnit.so is not installed: libpam refuses every login [sshd]
 /etc/pam.d/su:1: error: the line ends in a carriage return, which libpam takes as part of its last word: write the file with Unix line ends [su]
 /etc/pam.d/sudo:0: error: no session line: libpam uses those of 'other', which refuse every login [sudo]
-slpam-audit: 11 services, 4 with pam_slinit.so: 6 errors, 3 warnings, 0 notes
+slpam-audit: 15 services, 4 with pam_slinit.so: 10 errors, 6 warnings, 0 notes

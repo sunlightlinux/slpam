@@ -200,6 +200,18 @@ $SESSION"; check out login
 fresh no-account-line-login; w /etc/pam.d/login "auth required pam_permit.so
 $SESSION"; check out login
 
+# --- a service whose file is a link to nothing ---
+fresh login-dangling; w /etc/pam.d/svc "$LOGIN
+$SESSION"; ln -s /etc/authselect/login "$c/etc/pam.d/login"; check out login
+fresh login-dangling-and-no-other; gone /etc/pam.d/other; w /etc/pam.d/svc "$LOGIN
+$SESSION"; ln -s nowhere "$c/etc/pam.d/login"; check out login
+fresh login-links-to-itself; ln -s login "$c/etc/pam.d/login"; check out login
+fresh login-dangling-and-other-permits; w /etc/pam.d/other "$LOGIN
+$SESSION"; ln -s nowhere "$c/etc/pam.d/login"; check in login
+fresh every-file-dangling; gone /etc/pam.d/other
+for s in login sshd su sudo other; do ln -s nowhere "$c/etc/pam.d/$s"; done; check out login
+fresh dangling-and-no-login; ln -s nowhere "$c/etc/pam.d/svc"; warns 'a link that leads nowhere'
+
 # --- modules that are there and cannot be used ---
 usable() { fresh "$1"; w /etc/pam.d/svc "$LOGIN
 session required $2

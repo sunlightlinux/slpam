@@ -400,11 +400,13 @@ In the services people log in or change user through, a stack that refuses
 the login is always an error.
 They are
 .Pa login , remote , sshd , su , su-l , sudo , sudo-i , doas , runuser ,
-.Pa runuser-l , greetd , sddm , sddm-autologin , sddm-greeter , gdm-password ,
+.Pa runuser-l , greetd , sddm , sddm-autologin , sddm-greeter , plasmalogin ,
+.Pa plasmalogin-autologin , plasmalogin-greeter , gdm , gdm-password ,
 .Pa gdm-autologin , gdm-launch-environment , lightdm , lightdm-autologin ,
-.Pa lightdm-greeter , xdm , lxdm , slim , ly , emptty
+.Pa lightdm-greeter , xdm , lxdm , slim , ly , emptty , lemurs , qingy , nodm ,
+.Pa wdm , cosmic-greeter , cockpit , xrdp-sesman
 and
-.Pa cockpit ,
+.Pa tigervnc ,
 by name; the service
 .Pa other ;
 and any other whose lines include
@@ -493,6 +495,11 @@ in
 in front of a file a package installed: libpam reads nothing from it and
 uses
 .Pa other .
+And so is a link that leads nowhere, for which libpam uses
+.Pa other
+too; in a service people log in through it is an
+.Sy error
+when that refuses.
 .Pp
 .Nm pam_setcred
 goes through the auth stack a second time, and there Linux-PAM takes a

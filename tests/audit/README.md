@@ -52,7 +52,8 @@ Where the configuration comes from:
   many more.
 - `login-services`: which refused logins are an error: services that are
   known by their name with a typo, DOS line ends or a type left out; a
-  second way to log in, with and without a first; a fragment.
+  second way to log in, with and without a first; a fragment, and one
+  included by a path; a file that is a link to nothing.
 - `where-libpam-looks`: a system whose `/etc/os-release` is not Debian's:
   `@include`, `/usr/share/pam.d`, a file with an upper-case name, one
   behind a directory, a module that cannot be loaded.

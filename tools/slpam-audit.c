@@ -1187,19 +1187,17 @@ static bool replaced_by_slinit(const char *module)
 }
 
 /*
- * Whether module is, but for the case and two letters at most, the one
- * called name: "pam_slnit.so", "pam_slinit", "pam_slinit.so" and a carriage
- * return. No module of Linux-PAM or of a distribution is that close to one
- * of the three this is asked about.
+ * How many letters module is from the one called name, whatever the case
+ * and with or without ".so"; 99 for far.
  */
-static bool close_to(const char *module, const char *name)
+static unsigned distance(const char *module, const char *name)
 {
         size_t n = strlen(module), k = strlen(name);
         unsigned row[32];
 
         n -= n > 3 && strcasecmp(module + n - 3, ".so") == 0 ? 3 : 0;
         if (k >= sizeof(row) / sizeof(row[0]) || n > k + 2)
-                return false;
+                return 99;
         for (size_t j = 0; j <= k; j++)
                 row[j] = (unsigned) j;
         for (size_t i = 1; i <= n; i++) {
@@ -1217,15 +1215,22 @@ static bool close_to(const char *module, const char *name)
                         row[j] = best;
                 }
         }
-        return row[k] <= 2;
+        return row[k];
 }
 
-/* pam_slinit.so, or a module it replaces, or what was meant to be one. */
+/*
+ * pam_slinit.so, or a module it replaces, or what was meant to be one, two
+ * letters away at most: "pam_slnit.so", "pam_slinit", "pam_slinit.so" and a
+ * carriage return. No module of Linux-PAM or of a distribution is that
+ * close to one of the three, but "pam_limit.so" was meant for another.
+ */
 static bool names_registrar(const char *module)
 {
         const char *name = basename_of(module);
+        unsigned n = distance(name, "pam_slinit");
 
-        return close_to(name, "pam_slinit") || close_to(name, "pam_elogind") || close_to(name, "pam_systemd");
+        return (n <= 2 && n <= distance(name, "pam_limits")) || distance(name, "pam_elogind") <= 2 ||
+               distance(name, "pam_systemd") <= 2;
 }
 
 /* The stacks Void and Sunlight log people in through, which the services there include. */
@@ -1762,10 +1767,13 @@ static const struct login_service {
         { "login", 0 }, { "remote", 0 }, { "su", 0 }, { "su-l", 0 }, { "sudo", 0 }, { "sudo-i", 0 }, { "doas", 0 },
         { "sshd", HAS_AUTH },   /* a key needs none */
         { "runuser", HAS_AUTH | HAS_ACCOUNT }, { "runuser-l", HAS_AUTH | HAS_ACCOUNT },
-        { "greetd", 0 }, { "sddm", 0 }, { "sddm-autologin", 0 }, { "sddm-greeter", 0 }, { "gdm-password", 0 },
+        { "greetd", 0 }, { "sddm", 0 }, { "sddm-autologin", 0 }, { "sddm-greeter", 0 }, { "plasmalogin", 0 },
+        { "plasmalogin-autologin", 0 }, { "plasmalogin-greeter", 0 }, { "gdm", 0 }, { "gdm-password", 0 },
         { "gdm-autologin", 0 }, { "gdm-launch-environment", 0 }, { "lightdm", 0 }, { "lightdm-autologin", 0 },
         { "lightdm-greeter", 0 }, { "xdm", 0 }, { "lxdm", 0 }, { "slim", 0 }, { "ly", 0 }, { "emptty", 0 },
-        { "cockpit", 0 },
+        { "lemurs", 0 },
+        { "qingy", 0 }, { "nodm", 0 }, { "wdm", 0 }, { "cosmic-greeter", 0 }, { "cockpit", 0 },
+        { "xrdp-sesman", 0 }, { "tigervnc", 0 },
 };
 
 static const struct login_service *login_service(const char *service)
@@ -1807,15 +1815,17 @@ static size_t n_nodes, cap_nodes, n_edges, cap_edges;
 static size_t node_of(const char *name)
 {
         struct place key, *place, **seen;
+        struct stat st, named_so;
 
-        /* The same file by its path. */
-        for (size_t i = 0; name[0] == '/' && i < libpam.n_conf; i++) {
-                size_t n = strlen(libpam.conf[i]);
+        /* The same file by a path: "/etc/pam.d/common", "../pam.d/common". */
+        if (strchr(name, '/') != NULL) {
+                const char *base = basename_of(name);
+                char *by_path = service_path(name, &st), *by_name = service_path(base, &named_so);
 
-                if (strncmp(name, libpam.conf[i], n) == 0 && name[n] == '/' && name[n + 1] != '\0') {
-                        name += n + 1;
-                        break;
-                }
+                if (by_path != NULL && by_name != NULL && st.st_dev == named_so.st_dev && st.st_ino == named_so.st_ino)
+                        name = base;
+                free(by_path);
+                free(by_name);
         }
         key.name = (char *) name;
         seen = tfind(&key, &places, same_name);
@@ -2200,6 +2210,35 @@ static void check_user_env(const struct stack *auth, const struct stack *session
                                "XDG_VTNR, XDG_SESSION_CLASS and XDG_SESSION_EXTRA_DEVICE_ACCESS", who);
 }
 
+/*
+ * A service whose file is in a pam.d directory by name and cannot be
+ * opened: a link to nothing, or to itself. The path of that, for the
+ * caller to free; NULL when it is not there at all.
+ */
+static char *unopened(const char *service)
+{
+        for (size_t i = 0; i < libpam.n_conf; i++) {
+                struct stat st;
+                char *path;
+
+                if (asprintf(&path, "%s%s/%s", strcmp(root, "/") == 0 ? "" : root, libpam.conf[i], service) < 0) {
+                        oom = true;
+                        return NULL;
+                }
+                if (named(path)) {
+                        if (stat_in_root(path, &st) < 0 && errno != ENOENT && errno != ENOTDIR && errno != ELOOP)
+                                report(path, 0, service, ERROR, "cannot read: %s; it was not checked",
+                                       strerror(errno));
+                        else
+                                report(path, 0, service, WARNING,
+                                       "a link that leads nowhere: libpam uses 'other' for everything");
+                        return path;
+                }
+                free(path);
+        }
+        return NULL;
+}
+
 /* Whether path, the first file of that name, is in front of one a package installed. */
 static bool hides_another(const char *path, const char *service)
 {
@@ -2253,7 +2292,9 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
         judge(&account, "account", service, level);
         judge(&auth, "auth", service, optional_method(service) ? WARNING : level);
         path = service_path(service, &st);
-        if (path != NULL && reads_empty(&st) && strcmp(service, "other") != 0 && hides_another(path, service))
+        if (path == NULL)
+                path = unopened(service);
+        else if (reads_empty(&st) && strcmp(service, "other") != 0 && hides_another(path, service))
                 report(path, 0, service, WARNING,
                        "not a file with lines: libpam reads nothing here, nor the file of this name that a package "
                        "installed, and uses 'other' for everything");

@@ -1,0 +1,3 @@
+auth required pam_nothere.so
+account required pam_permit.so
+session required pam_permit.so
