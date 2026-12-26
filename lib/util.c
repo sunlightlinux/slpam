@@ -156,15 +156,55 @@ static bool env_name_valid(const char *s)
         return true;
 }
 
+/* As systemd's utf8_is_valid(): no overlong form, surrogate or
+ * noncharacter. */
+static bool utf8_valid(const char *s)
+{
+        const unsigned char *p = (const unsigned char *)s;
+
+        while (*p) {
+                unsigned long c = *p++;
+                int more;
+
+                if (c < 0x80)
+                        continue;
+                if (c >= 0xc2 && c <= 0xdf)
+                        more = 1, c &= 0x1f;
+                else if (c >= 0xe0 && c <= 0xef)
+                        more = 2, c &= 0x0f;
+                else if (c >= 0xf0 && c <= 0xf4)
+                        more = 3, c &= 0x07;
+                else
+                        return false;
+                for (int i = 0; i < more; i++, p++) {
+                        if ((*p & 0xc0) != 0x80)
+                                return false;
+                        c = c << 6 | (*p & 0x3f);
+                }
+                if ((more == 2 && c < 0x800) || (more == 3 && c < 0x10000) || c > 0x10ffff ||
+                    (c & ~0x7ffUL) == 0xd800 || (c >= 0xfdd0 && c <= 0xfdef) || (c & 0xfffe) == 0xfffe)
+                        return false;
+        }
+        return true;
+}
+
 struct want {
         const char *key;
         char **value;
+        bool set;
 };
 
-/* The assignment just read, keep bytes of whose value count. One with no
- * value at all (KEY= or KEY="") is stored as NULL, like one never made: it
- * still replaces an earlier one. */
-static int assign(struct want *w, size_t n, struct sb *key, struct sb *val, size_t keep)
+/*
+ * The assignment just read, keep bytes of whose value count. One with no
+ * value at all (KEY= or KEY="") is stored as NULL, like one never made.
+ *
+ * -EINVAL when it is not UTF-8, whatever its key, as in libelogind.
+ * -EBADMSG for a wanted key that was assigned before, or whose value has a
+ * control character (raw) outside quotes: slinit-logind writes neither, so
+ * the file is not its record, or a value in it has run into the next line,
+ * and no one of the two answers is better than the other.
+ */
+static int assign(struct want *w, size_t n, struct sb *key, struct sb *val, size_t keep, bool raw)
 {
         size_t i;
 
@@ -172,6 +212,8 @@ static int assign(struct want *w, size_t n, struct sb *key, struct sb *val, size
                 val->s[keep] = '\0';
         while (key->len > 0 && strchr(WHITESPACE, key->s[key->len - 1]))
                 key->s[--key->len] = '\0';
+        if (!utf8_valid(key->s) || (val->len > 0 && !utf8_valid(val->s)))
+                return -EINVAL;
         if (!env_name_valid(key->s))
                 return 0;
         for (i = 0; i < n; i++) {
@@ -179,12 +221,14 @@ static int assign(struct want *w, size_t n, struct sb *key, struct sb *val, size
 
                 if (strcmp(w[i].key, key->s) != 0)
                         continue;
+                if (w[i].set || raw)
+                        return -EBADMSG;
+                w[i].set = true;
                 if (val->len > 0) {
                         c = strdup(val->s);
                         if (!c)
                                 return -ENOMEM;
                 }
-                free(*w[i].value);
                 *w[i].value = c;
         }
         return 0;
@@ -207,11 +251,15 @@ static int parse_env(const char *p, size_t len, struct want *w, size_t n)
         struct sb key = {0}, val = {0};
         enum state st = PRE_KEY;
         size_t keep = 0; /* length of val less its unquoted trailing blanks */
+        bool raw = false; /* val has a control character outside quotes */
         int r = 0;
 
         for (size_t i = 0; i < len && r >= 0; i++) {
                 char c = p[i];
 
+                if ((st == PRE_VALUE || st == VALUE || st == VALUE_ESCAPE) &&
+                    ((unsigned char)c < ' ' || c == 0x7f) && !strchr(WHITESPACE, c))
+                        raw = true;
                 switch (st) {
                 case PRE_KEY:
                         if (c == '#' || c == ';')
@@ -229,12 +277,13 @@ static int parse_env(const char *p, size_t len, struct want *w, size_t n)
                                 st = PRE_VALUE;
                                 sb_reset(&val);
                                 keep = 0;
+                                raw = false;
                         } else
                                 r = sb_put(&key, c);
                         break;
                 case PRE_VALUE:
                         if (c == '\n' || c == '\r') {
-                                r = assign(w, n, &key, &val, val.len);
+                                r = assign(w, n, &key, &val, val.len, raw);
                                 st = PRE_KEY;
                         } else if (c == '\'')
                                 st = SQUOTE;
@@ -250,7 +299,7 @@ static int parse_env(const char *p, size_t len, struct want *w, size_t n)
                         break;
                 case VALUE:
                         if (c == '\n' || c == '\r') {
-                                r = assign(w, n, &key, &val, keep);
+                                r = assign(w, n, &key, &val, keep, raw);
                                 st = PRE_KEY;
                         } else if (c == '\\') {
                                 /* Blanks before an escape are not trailing. */
@@ -303,7 +352,7 @@ static int parse_env(const char *p, size_t len, struct want *w, size_t n)
                 }
         }
         if (r >= 0 && st != PRE_KEY && st != KEY && st != COMMENT && st != COMMENT_ESCAPE)
-                r = assign(w, n, &key, &val, st == VALUE ? keep : val.len);
+                r = assign(w, n, &key, &val, st == VALUE ? keep : val.len, raw);
         free(key.s);
         free(val.s);
         return r;
@@ -346,8 +395,10 @@ int sl_env_get(const char *path, ...)
         for (size_t i = 0; i < n; i++) {
                 tmp[i].key = w[i].key;
                 tmp[i].value = &got[i];
+                tmp[i].set = false;
         }
-        r = parse_env(buf, len, tmp, n);
+        /* A NUL would end the file early for libelogind, which refuses it. */
+        r = len > 0 && memchr(buf, '\0', len) ? -EBADMSG : parse_env(buf, len, tmp, n);
         free(buf);
         if (r < 0) {
                 for (size_t i = 0; i < n; i++)

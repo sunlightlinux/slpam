@@ -51,8 +51,10 @@ int sl_path(char *buf, size_t size, const char *fmt, ...)
  * requested key's value: pairs of (const char *key, char **value),
  * ended by NULL. A key the file does not set, or sets to nothing (KEY=
  * or KEY=""), leaves *value NULL. The syntax is the env-file one logind's
- * records use: comments, quotes, backslash escapes, the last assignment
- * winning.
+ * records use: comments, quotes, backslash escapes.
+ * -EINVAL for one that is not UTF-8, -EBADMSG for one with a NUL in it,
+ * with a requested key set twice, or with a control character outside
+ * quotes in its value: no logind writes those.
  * 0, -ENOENT for a missing file, or another -errno; on error nothing
  * is stored.
  */

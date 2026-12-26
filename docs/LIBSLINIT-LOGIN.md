@@ -86,7 +86,8 @@ Every answer is libelogind 252's, error codes included, so that swapping
 the library changes nothing a program can see. `tests/lib/differential.sh`
 asks both libraries the same questions on the same records and compares
 every answer; it is how the following were found, and they are kept on
-purpose:
+purpose. Where the two are meant to differ on a record, it checks that
+they do, in the lines it lists and no other:
 
 - **A process's session is the first component of its cgroup path,
   whatever that is.** slinit-logind puts a session's processes in
@@ -204,6 +205,14 @@ On purpose, and invisible to a program that uses the calls as documented:
   held by a pidfd (`SO_PEERPIDFD`, Linux 6.5), as in systemd since 258,
   and a peer that has been reaped is `-ESRCH`. On an older kernel the
   answer is libelogind's.
+- **A record no logind wrote is refused.** One that sets a field twice is
+  `-EBADMSG` for the calls that read that field, where libelogind takes
+  the last: a value that ran into the next line looks like this, and the
+  field may be `UID=` or `ACTIVE=`. So is a field with a control character
+  outside quotes, which slinit-logind and systemd always quote. As in
+  libelogind, a record with a NUL in it is `-EBADMSG` and one with an
+  assignment that is not UTF-8 is `-EINVAL`, for every call. The answer is
+  an error, not "active" and not "inactive".
 - **Records and entries are read by length, and bounded.** libelogind
   reads a structured journal entry past its `iov_len`, and writes past
   the end of its array when a seat lists more uids than sessions; here
@@ -231,8 +240,8 @@ renames it over.
 A second one, fixed after 4.8.0: slinit-logind wrote a session's strings
 into these records unquoted, so a value with a newline in it (a desktop
 name taken from `XDG_SESSION_DESKTOP`, say) added lines of its own, and
-the parser here, like libelogind's, keeps the last `UID=` or `ACTIVE=`
-it reads. slinit-logind now quotes them as systemd does, and
+the parser here, like libelogind's, kept the last `UID=` or `ACTIVE=`
+it read (it now refuses the record). slinit-logind now quotes them as systemd does, and
 `tests/lib/test_lib.c` checks that a quoted value with newlines in it
 reads back whole and assigns nothing else.
 
@@ -260,7 +269,7 @@ either, which is right while slinit-logind grants no extra devices.
 |---|---|
 | `make test-lib` | Every call against a fixture `/run/systemd` and `/proc`, real sockets for notify, a captured syslog, a real child process for the pidfd calls (alive, killed between the answer and the check, reaped); plain and under ASan and UBSan (`tests/lib/test_lib.c`). The vsock notifications need the kernel's loopback (module `vsock_loopback`) and a container that allows `AF_VSOCK`: Docker's default seccomp profile does not, and the program says that it skipped them |
 | `make check-lib` | The library exports exactly the symbols and versions of `lib/libslinit-login.sym`, nothing else, has its soname, and needs only libc |
-| `tests/lib/differential.sh LIBELOGIND` | The libelogind 252 calls only (libelogind has none of the newer ones to compare): the same questions to libelogind and to this library on a fixture tree mounted over `/run/systemd`, then the journal and sd-daemon calls by what reaches `/dev/log` and `NOTIFY_SOCKET`; every line compared. Needs unprivileged user namespaces |
+| `tests/lib/differential.sh LIBELOGIND` | The libelogind 252 calls only (libelogind has none of the newer ones to compare): the same questions to libelogind and to this library on a fixture tree mounted over `/run/systemd`, then the journal and sd-daemon calls by what reaches `/dev/log` and `NOTIFY_SOCKET`; every line compared, then the records on which the two differ on purpose. Needs unprivileged user namespaces |
 | `tests/lib/differential -p LIB` | Every `sd_pid_*` question about every process in `/proc`, for comparing two libraries on a live system |
 
 CI runs the first two with gcc, clang and on musl, and the comparison

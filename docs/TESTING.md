@@ -267,7 +267,10 @@ the pidfd still refers to it, reaped), then the same under ASan and UBSan.
 matters for a drop-in: it mounts a fixture tree over `/run/systemd` in a
 private namespace and asks libelogind and this library the same
 questions, then compares the journal and sd-daemon calls by what reaches
-`/dev/log` and `NOTIFY_SOCKET`. Every line must match. It asks only the
+`/dev/log` and `NOTIFY_SOCKET`. Every line must match, but for a few records no
+logind writes, which this library refuses and libelogind does not: those
+it asks about apart, and expects just the differences it lists. It asks
+only the
 calls libelogind 252 has; the newer ones (`sd_pidfd_*` and the rest) have
 no libelogind answer to compare with. It needs unprivileged user
 namespaces; where AppArmor refuses them (Ubuntu runners), run it in a

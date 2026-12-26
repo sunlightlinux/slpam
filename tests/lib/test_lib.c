@@ -151,7 +151,7 @@ static bool strv_has(char **l, const char *s)
 
 static void test_env(void)
 {
-        char *a = NULL, *b = NULL, *c = NULL, *d = NULL, *e = NULL, *f = NULL, *g = NULL;
+        char *a = NULL, *b = NULL, *c = NULL, *e = NULL, *f = NULL, *g = NULL;
 
         fx("/env/x",
            "# comment\n"
@@ -160,8 +160,6 @@ static void test_env(void)
            "A=plain  \n"
            "B=\"double \\\"quoted\\\" \\n kept\"\n"
            "C='single $no \\escape'\n"
-           "D=first\n"
-           "D=last\n"
            "E=con\\\n"
            "tinued\r\n"
            "BAD KEY=x\n"
@@ -169,21 +167,19 @@ static void test_env(void)
            "F=\n"
            "noequals\n"
            "G = spaced\n"
-           "H=set\n"
            "H=\"\"\n"
            "I=a\"b\n"
            "J=\"a\" b\n"
            "K=\" \"\n");
-        CHECK_EQ(sl_env_get(fx_path("/env/x"), "A", &a, "B", &b, "C", &c, "D", &d,
+        CHECK_EQ(sl_env_get(fx_path("/env/x"), "A", &a, "B", &b, "C", &c,
                             "E", &e, "F", &f, "G", &g, NULL), 0);
         CHECK_STR(a, "plain");
         CHECK_STR(b, "double \"quoted\" \\n kept");
         CHECK_STR(c, "single $no \\escape");
-        CHECK_STR(d, "last");
         CHECK_STR(e, "continued");
         CHECK(f == NULL); /* nothing is no value */
         CHECK_STR(g, "spaced");
-        free(a); free(b); free(c); free(d); free(e); free(f); free(g);
+        free(a); free(b); free(c); free(e); free(f); free(g);
 
         char *h = NULL, *q = NULL, *j = NULL, *k = NULL;
 
@@ -228,6 +224,113 @@ static void test_env(void)
         CHECK_EQ(sl_env_get(fx_path("/env/y"), "Q", &missing, NULL), 0);
         CHECK_STR(missing, "open");
         free(missing);
+}
+
+/* A file that no logind wrote is refused whole, not answered from in
+ * part: the answer may be who is at the seat. */
+static void test_env_refused(void)
+{
+        static const struct {
+                const char *content;
+                size_t len; /* 0: to the NUL */
+                int r;
+        } t[] = {
+                { "ACTIVE=1\n", 0, 0 },
+                /* UTF-8, in any assignment. */
+                { "USER=\xc3\xa9\xe2\x82\xac\xf0\x9f\x90\xa7\nACTIVE=1\n", 0, 0 },
+                { "# \xff\nACTIVE=1\n", 0, 0 },
+                { "\xff\nACTIVE=1\n", 0, 0 },
+                { "ACTIVE=1\nUSER=\xff\n", 0, -EINVAL },
+                { "USER=\xff\nACTIVE=1\n", 0, -EINVAL },
+                { "US\xe9R=x\nACTIVE=1\n", 0, -EINVAL },
+                { "USER=\xc3\nACTIVE=1\n", 0, -EINVAL },         /* cut short */
+                { "USER=\"\xe2\x82\"\nACTIVE=1\n", 0, -EINVAL },
+                { "USER=\x80\nACTIVE=1\n", 0, -EINVAL },
+                { "USER=\xc0\xaf\nACTIVE=1\n", 0, -EINVAL },     /* overlong */
+                { "USER=\xe0\x80\xaf\nACTIVE=1\n", 0, -EINVAL },
+                { "USER=\xf0\x80\x80\xaf\nACTIVE=1\n", 0, -EINVAL },
+                { "USER=\xed\xa0\x80\nACTIVE=1\n", 0, -EINVAL }, /* a surrogate */
+                { "USER=\xef\xbf\xbf\nACTIVE=1\n", 0, -EINVAL }, /* U+FFFF */
+                { "USER=\xef\xb7\x90\nACTIVE=1\n", 0, -EINVAL }, /* U+FDD0 */
+                { "USER=\xf4\x90\x80\x80\nACTIVE=1\n", 0, -EINVAL }, /* U+110000 */
+                { "USER=\xf8\x88\x80\x80\x80\nACTIVE=1\n", 0, -EINVAL },
+                /* A NUL, wherever it is. */
+                { "ACTIVE=1\n\0", 10, -EBADMSG },
+                { "ACTIVE=1\0ACTIVE=0\n", 18, -EBADMSG },
+                { "# a\0b\nACTIVE=1\n", 15, -EBADMSG },
+                /* The key twice, whatever its values. */
+                { "ACTIVE=0\nUID=0\nACTIVE=1\n", 0, -EBADMSG },
+                { "ACTIVE=1\nACTIVE=1\n", 0, -EBADMSG },
+                { "ACTIVE=\nACTIVE=1\n", 0, -EBADMSG },
+                { "ACTIVE=1\nACTIVE=", 0, -EBADMSG },
+                { "ACTIVE=1\nUID=1\nUID=2\n", 0, 0 }, /* not one asked for */
+                /* A control character, which logind quotes. */
+                { "ACTIVE=1\x01\n", 0, -EBADMSG },
+                { "ACTIVE=1\x7f\n", 0, -EBADMSG },
+                { "ACTIVE=\x1b[1\n", 0, -EBADMSG },
+                { "ACTIVE=\\\x01\n", 0, -EBADMSG },
+                { "ACTIVE=\"1\"\x01\n", 0, -EBADMSG },
+                { "ACTIVE=\"\x01\x7f\"\n", 0, 0 },
+                { "SERVICE=\x01\nACTIVE=1\n", 0, 0 },
+                { "ACTIVE=1\t\r\n", 0, 0 },
+        };
+
+        for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+                char *v = NULL;
+                FILE *f = fopen(fx_path("/env/r"), "w");
+                int r;
+
+                if (!f) {
+                        perror("/env/r");
+                        exit(2);
+                }
+                fwrite(t[i].content, 1, t[i].len ? t[i].len : strlen(t[i].content), f);
+                fclose(f);
+                r = sl_env_get(fx_path("/env/r"), "ACTIVE", &v, NULL);
+                if (r != t[i].r)
+                        fprintf(stderr, "for record %zu:\n", i);
+                CHECK_EQ(r, t[i].r);
+                CHECK((v != NULL) == (r == 0));
+                free(v);
+        }
+
+        /* A value may be as long as its file, and the file not longer
+         * than this library reads. */
+        size_t max = 256 * 1024;
+        char *big = malloc(max + 2), *v = NULL;
+
+        CHECK(big != NULL);
+        if (big) {
+                memset(big, 'x', max + 1);
+                memcpy(big, "ACTIVE=", 7);
+                big[max - 1] = '\0';
+                fx("/env/r", big);
+                CHECK_EQ(sl_env_get(fx_path("/env/r"), "ACTIVE", &v, NULL), 0);
+                CHECK(v && strlen(v) == max - 1 - 7);
+                free(v), v = NULL;
+                big[max - 1] = 'x';
+                big[max + 1] = '\0';
+                fx("/env/r", big);
+                CHECK_EQ(sl_env_get(fx_path("/env/r"), "ACTIVE", &v, NULL), -EFBIG);
+                CHECK(v == NULL);
+        }
+        free(big);
+
+        /* What a caller sees: an error, not an active session. */
+        fx("/run/systemd/sessions/bad1", "UID=1000\nACTIVE=0\nSTATE=online\nACTIVE=1\n");
+        CHECK_EQ(sd_session_is_active("bad1"), -EBADMSG);
+        CHECK_EQ(sd_session_is_remote("bad1"), -ENODATA);
+        fx("/run/systemd/sessions/bad1", "UID=1000\nACTIVE=1\nSERVICE=\xff\n");
+        CHECK_EQ(sd_session_is_active("bad1"), -EINVAL);
+        fx_rm("/run/systemd/sessions/bad1");
+        fx("/run/systemd/users/7", "STATE=closing\nSTATE=active\n");
+        CHECK_EQ(sd_uid_get_state(7, &v), -EBADMSG);
+        fx_rm("/run/systemd/users/7");
+        fx("/run/systemd/seats/bad1", "ACTIVE=c1\nACTIVE_UID=1000\nACTIVE_UID=0\n");
+        CHECK_EQ(sd_uid_is_on_seat(0, 1, "bad1"), -EBADMSG);
+        CHECK_EQ(sd_seat_get_active("bad1", &v, NULL), -EBADMSG);
+        CHECK(v == NULL);
+        fx_rm("/run/systemd/seats/bad1");
 }
 
 static void test_parsers(void)
@@ -1982,6 +2085,7 @@ int main(void)
         sl_root = root;
 
         test_env();
+        test_env_refused();
         test_parsers();
         login_fixture();
         test_pid();

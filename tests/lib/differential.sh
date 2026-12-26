@@ -66,7 +66,7 @@ REMOTE=maybe
 VTNR=99999999999
 TTY="unterminated
 EOF
-printf 'UID=1000\nUID=1002\nACTIVE=0\nACTIVE=1\nSTATE=closing\nTYPE=unspecified\n' > "$fx/sessions/c5"
+printf 'UID=1002\nACTIVE=1\nSTATE=closing\nTYPE=unspecified\n' > "$fx/sessions/c5"
 : > "$fx/sessions/c6"
 # Numbers, each in a form one parser takes and another refuses.
 n=20
@@ -91,6 +91,17 @@ STATE=a \
 DESKTOP="" x ""
 EOF
 printf 'SEAT=a\\\r\nTTY="a\\\r\n"\nTYPE=a\\\nCLASS=x\nSERVICE=a  \\' > "$fx/sessions/c42"
+# Not UTF-8, or with a NUL in it: refused, but not for what is no assignment.
+n=50
+for v in '\303\251' '\377' '\303' '\200' '\300\257' '\340\200\257' '\355\240\200' '\357\277\277' \
+         '\357\267\220' '\360\237\220\247' '\364\220\200\200' '\370\210\200\200\200' 'a\0b'; do
+        printf "ACTIVE=1\nUSER=$v\nUID=1000\n" > "$fx/sessions/c$n"
+        n=$((n + 1))
+done
+printf 'US\351R=x\nACTIVE=1\n' > "$fx/sessions/c70"
+printf '# \377\n\377\nACTIVE=1\n' > "$fx/sessions/c71"
+printf '# \0\nACTIVE=1\n' > "$fx/sessions/c72"
+printf 'ACTIVE="\001\177"\n' > "$fx/sessions/c73"
 echo 'UID=7' > "$fx/sessions/.#c7tmp"
 echo 'UID=8' > "$fx/sessions/c8~"
 echo 'UID=9' > "$fx/sessions/c9.bak"
@@ -146,8 +157,32 @@ echo 'x' > "$fx/machines/unit:vm1.scope"
 echo 'x' > "$fx/machines/-dash"
 echo 'x' > "$fx/machines/bad..name"
 
+# Records this library answers differently on purpose, because no logind
+# writes them (docs/LIBSLINIT-LOGIN.md), and every line in which it does.
+ex=$tmp/ex
+mkdir -p "$ex/sessions" "$ex/users" "$ex/seats" "$ex/machines"
+printf 'UID=1000\nUID=1002\nACTIVE=0\nACTIVE=1\nSTATE=closing\n' > "$ex/sessions/twice"
+printf 'UID=1000\nACTIVE=0\nTYPE=x\001\nCLASS=\033user\n' > "$ex/sessions/control"
+printf 'ACTIVE=c1\nACTIVE=c2\nACTIVE_UID=0\nSESSIONS=c1 c2\n' > "$ex/seats/s"
+cat > "$tmp/exceptions" <<'EOF'
+< sd_session_get_type(control) = 0 "x?"
+< sd_session_get_class(control) = 0 "?user"
+> sd_session_get_type(control) = -74
+> sd_session_get_class(control) = -74
+< sd_session_is_active(twice) = 1
+> sd_session_is_active(twice) = -74
+< sd_session_get_uid(twice) = 0 1002
+> sd_session_get_uid(twice) = -74
+< sd_seat_get_active(s) = 0 c2 0
+< sd_seat_get_active(s, session only) = 0
+< sd_seat_get_sessions(s) = 2 n=2 [c1 c2] uids
+> sd_seat_get_active(s) = -74
+> sd_seat_get_active(s, session only) = -74
+> sd_seat_get_sessions(s) = -117 n=0
+EOF
+
 run() {
-        unshare -rm sh -c 'mount --bind "$1" /run/systemd && exec "$2" "$3"' sh "$fx" "$tmp/differential" "$1"
+        unshare -rm sh -c 'mount --bind "$1" /run/systemd && exec "$2" "$3"' sh "${2:-$fx}" "$tmp/differential" "$1"
 }
 
 # The journal writer and sd-daemon: what reaches syslog and NOTIFY_SOCKET.
@@ -158,7 +193,11 @@ runj() {
 
 status=0
 for mode in run runj; do
-        $mode "$elogind" > "$tmp/elogind.$mode"
+        # libelogind says on stderr which records are not UTF-8.
+        $mode "$elogind" > "$tmp/elogind.$mode" 2> "$tmp/stderr" || {
+                cat "$tmp/stderr" >&2
+                exit 1
+        }
         $mode "$ours" > "$tmp/ours.$mode"
         lines=$(wc -l < "$tmp/elogind.$mode")
         if diff -u "$tmp/elogind.$mode" "$tmp/ours.$mode"; then
@@ -168,4 +207,14 @@ for mode in run runj; do
                 status=1
         fi
 done
+run "$elogind" "$ex" | tr '\001\033' '??' | sort > "$tmp/elogind.ex"
+run "$ours" "$ex" | tr '\001\033' '??' | sort > "$tmp/ours.ex"
+diff "$tmp/elogind.ex" "$tmp/ours.ex" | grep '^[<>]' | sort > "$tmp/found"
+sort "$tmp/exceptions" > "$tmp/expected"
+if diff -u "$tmp/expected" "$tmp/found"; then
+        echo "differential (exceptions): differs from libelogind in the $(wc -l < "$tmp/expected") lines it should"
+else
+        echo "differential (exceptions): not the differences expected (above: - expected, + found)" >&2
+        status=1
+fi
 exit $status
