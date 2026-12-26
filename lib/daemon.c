@@ -590,7 +590,7 @@ SL_PUBLIC int sd_notify_barrier(int unset_environment, uint64_t timeout)
         close(pipefd[1]);
         if (r <= 0) {
                 close(pipefd[0]);
-                return r == 0 ? -ENOENT : r;
+                return r; /* 0: no manager, so nothing to wait for */
         }
         p.fd = pipefd[0];
         p.events = 0;

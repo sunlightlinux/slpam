@@ -1101,6 +1101,8 @@ static void test_notify(void)
 
         unsetenv("NOTIFY_SOCKET");
         CHECK_EQ(sd_notify(0, "READY=1"), 0);
+        /* Not started by a manager: nothing to wait for, not an error. */
+        CHECK_EQ(sd_notify_barrier(0, 1000), 0);
 
         setenv("NOTIFY_SOCKET", path, 1);
         CHECK_EQ(sd_notify(0, "READY=1"), 1);

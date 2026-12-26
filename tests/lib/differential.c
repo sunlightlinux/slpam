@@ -360,6 +360,7 @@ static void journal_and_daemon(const char *dir)
 
         int (*notify)(int, const char *) = (int (*)(int, const char *))sym("sd_notify");
         int (*pnotify)(pid_t, int, const char *) = (int (*)(pid_t, int, const char *))sym("sd_pid_notify");
+        int (*barrier)(int, uint64_t) = (int (*)(int, uint64_t))sym("sd_notify_barrier");
         int (*listen_fds)(int) = (int (*)(int))sym("sd_listen_fds");
         int (*listen_names)(int, char ***) = (int (*)(int, char ***))sym("sd_listen_fds_with_names");
         int (*wd)(int, uint64_t *) = (int (*)(int, uint64_t *))sym("sd_watchdog_enabled");
@@ -377,6 +378,7 @@ static void journal_and_daemon(const char *dir)
         J(is_socket(log_fd, AF_UNIX, SOCK_STREAM, -1));
         unsetenv("NOTIFY_SOCKET");
         J(notify(0, "READY=1"));
+        J(barrier(0, 1000));
         setenv("NOTIFY_SOCKET", path, 1);
         J(notify(0, "READY=1"));
         J(pnotify(1, 0, "MAINPID=1"));
