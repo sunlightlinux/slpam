@@ -642,6 +642,81 @@ static void test_pidfd(void)
         fx_rm(rel);
 }
 
+/* A peer whose process is gone, though /proc has a process with its pid
+ * again: the fixture's record of it, which outlives the child. */
+static void test_peer_reused(void)
+{
+        struct sockaddr_un sa;
+        char path[PATH_MAX], rel[64], *s = NULL;
+        int lfd, fd, gate[2], probe = -1;
+        socklen_t len = sizeof(probe);
+        uid_t u = 4242;
+        pid_t child;
+
+        snprintf(path, sizeof(path), "%s/peer", root);
+        memset(&sa, 0, sizeof(sa));
+        sa.sun_family = AF_UNIX;
+        snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", path);
+        lfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (lfd < 0 || bind(lfd, (struct sockaddr *)&sa, sizeof(sa)) < 0 || listen(lfd, 1) < 0 ||
+            pipe(gate) < 0) {
+                perror("peer socket");
+                exit(2);
+        }
+        child = fork();
+        if (child < 0) {
+                perror("fork");
+                exit(2);
+        }
+        if (child == 0) {
+                char c;
+
+                close(gate[1]);
+                fd = socket(AF_UNIX, SOCK_STREAM, 0);
+                if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0)
+                        _exit(1);
+                (void)!read(gate[0], &c, 1);
+                _exit(0);
+        }
+        close(gate[0]);
+        fd = accept(lfd, NULL, NULL);
+        CHECK(fd >= 0);
+        if (getsockopt(fd, SOL_SOCKET, 77 /* SO_PEERPIDFD */, &probe, &len) < 0) {
+                fprintf(stderr, "SO_PEERPIDFD: %s; peer pid checks skipped\n", strerror(errno));
+                kill_and_reap(child);
+                goto out;
+        }
+        close(probe);
+        snprintf(rel, sizeof(rel), "/proc/%d/cgroup", (int)child);
+        fx(rel, "0::/c1\n");
+
+        CHECK_EQ(sd_peer_get_session(fd, &s), 0);
+        CHECK_STR(s, "c1");
+        free(s), s = NULL;
+        CHECK_EQ(sd_peer_get_owner_uid(fd, &u), 0);
+        CHECK_EQ(u, 1000);
+        u = 4242;
+        /* Gone between the answer and the check. */
+        sl_pidfd_hook = kill_and_reap;
+        CHECK_EQ(sd_peer_get_session(fd, &s), -ESRCH);
+        sl_pidfd_hook = NULL;
+        CHECK(s == NULL);
+        /* Gone before. */
+        CHECK_EQ(sd_peer_get_session(fd, &s), -ESRCH);
+        CHECK_EQ(sd_peer_get_owner_uid(fd, &u), -ESRCH);
+        CHECK_EQ(u, 4242);
+        CHECK_EQ(sd_peer_get_cgroup(fd, &s), -ESRCH);
+        CHECK_EQ(sd_peer_get_slice(fd, &s), -ESRCH);
+        CHECK_EQ(sd_peer_get_unit_cgroup(fd, &s), -ESRCH);
+        CHECK(s == NULL);
+        fx_rm(rel);
+out:
+        close(gate[1]);
+        close(fd);
+        close(lfd);
+        unlink(path);
+}
+
 static void test_uid(void)
 {
         char *s = NULL, **l = NULL;
@@ -1516,6 +1591,7 @@ int main(void)
         test_peer();
         test_unit_cgroup();
         test_pidfd();
+        test_peer_reused();
         test_uid();
         test_session();
         test_session_newer();

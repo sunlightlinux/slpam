@@ -167,6 +167,12 @@ On purpose, and invisible to a program that uses the calls as documented:
 - **No path can be redirected at run time.** The test build reads its
   files under a fixture root; in the shipped library that root is a
   compile-time empty string.
+- **The `sd_peer_*` calls do not answer for a reused pid.** A socket
+  keeps its peer's pid after the peer has exited, and libelogind 252
+  answers for whatever process has that pid now. Here the peer is also
+  held by a pidfd (`SO_PEERPIDFD`, Linux 6.5), as in systemd since 258,
+  and a peer that has been reaped is `-ESRCH`. On an older kernel the
+  answer is libelogind's.
 - **Records and entries are read by length, and bounded.** libelogind
   reads a structured journal entry past its `iov_len`, and writes past
   the end of its array when a seat lists more uids than sessions; here

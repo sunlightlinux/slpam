@@ -271,84 +271,6 @@ SL_PUBLIC int sd_pid_get_user_unit_cgroup(pid_t pid, char **cgroup)
         return no_unit_cgroup(pid, cgroup);
 }
 
-/* --- peers ------------------------------------------------------------ */
-
-static int peer_pid(int fd, pid_t *ret)
-{
-        struct ucred uc = { .pid = 0 };
-        socklen_t len = sizeof(uc);
-
-        if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &uc, &len) < 0)
-                return errno ? -errno : -EIO;
-        if (len != sizeof(uc))
-                return -EIO;
-        if (uc.pid <= 0)
-                return -ENODATA;
-        *ret = uc.pid;
-        return 0;
-}
-
-/* The peer calls answer what the cgroup says, without the pid calls'
- * mapping to -ENODATA: libelogind's do not map either. */
-#define PEER(name, type, call)                                  \
-        SL_PUBLIC int sd_peer_get_##name(int fd, type ret)      \
-        {                                                       \
-                pid_t pid = 0;                                  \
-                int r;                                          \
-                if (fd < 0)                                     \
-                        return -EBADF;                          \
-                if (!ret)                                       \
-                        return -EINVAL;                         \
-                r = peer_pid(fd, &pid);                         \
-                if (r < 0)                                      \
-                        return r;                               \
-                return call(pid, ret);                          \
-        }
-
-static int peer_no_unit(pid_t pid, char **ret)
-{
-        (void)pid;
-        (void)ret;
-        return -ESRCH;
-}
-
-PEER(session, char **, cg_session)
-PEER(owner_uid, uid_t *, cg_owner_uid)
-PEER(unit, char **, peer_no_unit)
-PEER(user_unit, char **, peer_no_unit)
-PEER(slice, char **, cg_slice)
-PEER(user_slice, char **, cg_slice)
-PEER(machine_name, char **, peer_no_unit)
-PEER(cgroup, char **, sd_pid_get_cgroup)
-
-/* Newer than libelogind 252: as systemd, the answer's pointer may be
- * NULL. */
-SL_PUBLIC int sd_peer_get_unit_cgroup(int fd, char **cgroup)
-{
-        pid_t pid = 0;
-        int r;
-
-        if (fd < 0)
-                return -EBADF;
-        r = peer_pid(fd, &pid);
-        if (r < 0)
-                return r;
-        return no_unit_cgroup(pid, cgroup);
-}
-
-SL_PUBLIC int sd_peer_get_user_unit_cgroup(int fd, char **cgroup)
-{
-        pid_t pid = 0;
-        int r;
-
-        if (fd < 0)
-                return -EBADF;
-        r = peer_pid(fd, &pid);
-        if (r < 0)
-                return r;
-        return no_unit_cgroup(pid, cgroup);
-}
-
 /* --- pidfds ----------------------------------------------------------- */
 
 #ifdef SLLOGIN_TESTING
@@ -403,6 +325,149 @@ static int pidfd_verify(int fd, pid_t pid)
         if (r < 0)
                 return r;
         return now != pid ? -ESRCH : 0;
+}
+
+/* --- peers ------------------------------------------------------------ */
+
+static int peer_pid(int fd, pid_t *ret)
+{
+        struct ucred uc = { .pid = 0 };
+        socklen_t len = sizeof(uc);
+
+        if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &uc, &len) < 0)
+                return errno ? -errno : -EIO;
+        if (len != sizeof(uc))
+                return -EIO;
+        if (uc.pid <= 0)
+                return -ENODATA;
+        *ret = uc.pid;
+        return 0;
+}
+
+#ifndef SO_PEERPIDFD
+#define SO_PEERPIDFD 77 /* Linux 6.5; the generic number */
+#endif
+
+/*
+ * The peer's pid, and a pidfd for the peer in *ret_pidfd, which the
+ * caller closes: SO_PEERCRED keeps the pid of a peer that has exited, and
+ * by now it may be another process's. -1 where the kernel has no
+ * SO_PEERPIDFD, which leaves the pid unchecked, as in libelogind and in
+ * systemd there.
+ */
+static int peer_pin(int fd, pid_t *ret_pid, int *ret_pidfd)
+{
+        int pidfd = -1, r;
+        socklen_t len = sizeof(pidfd);
+
+        r = peer_pid(fd, ret_pid);
+        if (r < 0)
+                return r;
+        if (getsockopt(fd, SOL_SOCKET, SO_PEERPIDFD, &pidfd, &len) < 0) {
+                /* A reaped peer is EINVAL before Linux 6.10 or so. */
+                if (errno == EINVAL)
+                        return -ESRCH;
+                if (errno != ENOPROTOOPT && errno != EOPNOTSUPP && errno != ENOSYS)
+                        return -errno;
+                pidfd = -1;
+        }
+        *ret_pidfd = pidfd;
+        return 0;
+}
+
+/* After the answer or error r: while the pidfd still names the pid, the
+ * peer has not been reaped and the pid was its own all along. */
+static int peer_check(int pidfd, pid_t pid, int r)
+{
+        int k;
+
+        if (pidfd < 0)
+                return r;
+        k = pidfd_verify(pidfd, pid);
+        close(pidfd);
+        return k < 0 ? k : r;
+}
+
+static int peer_string(int fd, int (*call)(pid_t, char **), char **ret)
+{
+        char *s = NULL;
+        pid_t pid = 0;
+        int pidfd = -1, r;
+
+        r = peer_pin(fd, &pid, &pidfd);
+        if (r < 0)
+                return r;
+        r = peer_check(pidfd, pid, call(pid, &s));
+        if (r < 0) {
+                free(s);
+                return r;
+        }
+        *ret = s;
+        return r;
+}
+
+/* The peer calls answer what the cgroup says, without the pid calls'
+ * mapping to -ENODATA: libelogind's do not map either. */
+#define PEER(name, call)                                        \
+        SL_PUBLIC int sd_peer_get_##name(int fd, char **ret)    \
+        {                                                       \
+                if (fd < 0)                                     \
+                        return -EBADF;                          \
+                if (!ret)                                       \
+                        return -EINVAL;                         \
+                return peer_string(fd, call, ret);              \
+        }
+
+static int peer_no_unit(pid_t pid, char **ret)
+{
+        (void)pid;
+        (void)ret;
+        return -ESRCH;
+}
+
+PEER(session, cg_session)
+PEER(unit, peer_no_unit)
+PEER(user_unit, peer_no_unit)
+PEER(slice, cg_slice)
+PEER(user_slice, cg_slice)
+PEER(machine_name, peer_no_unit)
+PEER(cgroup, sd_pid_get_cgroup)
+
+SL_PUBLIC int sd_peer_get_owner_uid(int fd, uid_t *ret)
+{
+        uid_t uid = 0;
+        pid_t pid = 0;
+        int pidfd = -1, r;
+
+        if (fd < 0)
+                return -EBADF;
+        if (!ret)
+                return -EINVAL;
+        r = peer_pin(fd, &pid, &pidfd);
+        if (r < 0)
+                return r;
+        r = peer_check(pidfd, pid, cg_owner_uid(pid, &uid));
+        if (r < 0)
+                return r;
+        *ret = uid;
+        return r;
+}
+
+/* Newer than libelogind 252: as systemd, the answer's pointer may be
+ * NULL. There is never an answer to store. */
+SL_PUBLIC int sd_peer_get_unit_cgroup(int fd, char **cgroup)
+{
+        char *s = NULL;
+
+        (void)cgroup;
+        if (fd < 0)
+                return -EBADF;
+        return peer_string(fd, no_unit_cgroup, &s);
+}
+
+SL_PUBLIC int sd_peer_get_user_unit_cgroup(int fd, char **cgroup)
+{
+        return sd_peer_get_unit_cgroup(fd, cgroup);
 }
 
 /* systemd's order: the pid, the sd_pid_* answer for it, the check, and
