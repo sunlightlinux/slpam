@@ -270,8 +270,13 @@ static FILE *fopen_in_root(const char *path)
                 return NULL;
         }
         f = fdopen(fd, "r");
-        if (f == NULL)
+        if (f == NULL) {
+                /* close() may set errno, and the caller reports fdopen()'s. */
+                int saved = errno;
+
                 close(fd);
+                errno = saved;
+        }
         return f;
 }
 
@@ -283,8 +288,12 @@ static DIR *opendir_in_root(const char *path)
         if (fd < 0)
                 return NULL;
         d = fdopendir(fd);
-        if (d == NULL)
+        if (d == NULL) {
+                int saved = errno;
+
                 close(fd);
+                errno = saved;
+        }
         return d;
 }
 
