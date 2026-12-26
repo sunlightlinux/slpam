@@ -799,12 +799,15 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
 
         if (pam_get_user(handle, &user, NULL) != PAM_SUCCESS || slpam_empty(user)) {
                 pam_syslog(handle, LOG_ERR, "no user name");
+                /* As below, at out: with `optional` the login may go on. */
+                apply_process_settings(handle, &o, NULL, true);
                 return PAM_SESSION_ERR;
         }
         /* libpam sizes the buffer and keeps the entry for the handle's life. */
         pw = pam_modutil_getpwnam(handle, user);
         if (pw == NULL) {
                 pam_syslog(handle, LOG_ERR, "no such user: %s", user);
+                apply_process_settings(handle, &o, NULL, true);
                 return PAM_USER_UNKNOWN;
         }
 

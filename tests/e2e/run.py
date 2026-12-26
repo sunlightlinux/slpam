@@ -1192,6 +1192,17 @@ class Capabilities(Case):
         r = self.login(fake_home=True, environ={"GETPW_TIMES": "0"})
         self.assertNotEqual(r.opened, PAM_SUCCESS)
 
+    def test_the_bounding_set_holds_when_the_user_is_not_found(self):
+        # The application found the user, the module's own lookup did not:
+        # a directory server that went away between the two. With
+        # `optional` the login goes on.
+        bnd, have = self.bounded(1)
+        r = self.login(options="default-capability-bounding-set=~%s" % CAP_NAMES[have[0]],
+                       fake_home=True, environ={"GETPW_TIMES": "0"})
+        self.assertNotEqual(r.opened, PAM_SUCCESS)
+        self.assertEqual(r.calls, [])
+        self.assertEqual(r.caps["CapBnd"], bnd & ~(1 << have[0]), "a failed lookup lifted the bounding set")
+
     def test_a_failure_does_not_fail_the_login(self):
         # Without root the kernel refuses both; the login goes on.
         if os.geteuid() == 0:
