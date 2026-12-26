@@ -746,6 +746,26 @@ class UserRecord(Case):
             r, got = self.again(mode, "", ["--retry", "1"], (0o077, 100), (0o022, 200), fail)
             self.assertEqual(got, (0o077, 100, 3))
 
+    def test_the_record_applies_again_when_the_stack_was_read_again(self):
+        # Setting PAM_SERVICE has libpam parse the stack anew, and the one
+        # line looks like a later one: never looser than the record then.
+        for mode, fail, creates in (("denied", False, 2), ("ok", True, 1)):
+            for options in ("", "debug"):
+                what = "mode %s options %r" % (mode, options)
+                r, got = self.again(mode, options, ["--retry", "1", "--reparse", "1"],
+                                    (0o022, 500), (0o077, 100), fail)
+                self.assertEqual(len(r.called("CreateSessionWithPIDFD")), creates)
+                self.assertEqual(got, (0o077, 100, 3), what)
+
+    def test_a_second_line_tightens_to_the_record(self):
+        # What a module between the two lines loosened, with arguments on
+        # the lines or without.
+        hard = self.login().rlimits["NOFILE"][1]
+        self.record({"umask": 0o077, "resourceLimits": {"RLIMIT_NOFILE": {"cur": 100, "max": hard}}})
+        for options in ("", "debug"):
+            r = self.login(options=options, between=["umask=022", "nofile=200"], second=options)
+            self.assertEqual((r.umask, r.rlimits["NOFILE"]), (0o077, (100, hard)), "options %r" % options)
+
     def test_the_record_decides_the_second_lines_capabilities_too(self):
         if os.geteuid() != 0:
             self.skipTest("changing capability sets needs root")

@@ -191,18 +191,22 @@ skips them when it fails; it does not fail, though, when there is no
 logind at all. Root is no exception: an ssh login to repair a machine whose
 slinit-logind is down has the bounding set of `sshd`'s line. The nice level
 adds up, so it is applied once for a handle (`slinit.nice`). The umask and
-the resource limits of the user record are applied once for each open
-(`slinit.applied`): a second line of the module must not undo what
+the resource limits of the user record are applied in full once for each
+open (`slinit.applied`): a second line of the module must not undo what
 `pam_umask` or `pam_limits` restricted between the two, and an application
 that opens the session again, after a close or a failed open, runs those
 again, so the record applies after them again. The module tells the two
 apart by the `argv` array libpam passes: one for each line, and the same
-one each time while libpam keeps the parsed stack. Lines without arguments
-all get `NULL`; when one of them runs after another in the same handle with
-no close between, only what is stricter than the settings in force is
-applied. An application that sets `PAM_SERVICE` between a failed open and
-the next one has the stack parsed anew, and there the module may take one
-line for another.
+one each time while libpam keeps the parsed stack. The line that applied
+the record and runs again is a new open. Any other line, with no close
+between, applies only what is stricter than the settings in force: it is a
+later line, or the first one again in a stack that was parsed anew because
+the application set `PAM_SERVICE` after a failed open, and the module
+cannot tell. Lines without arguments all get `NULL` and are not told apart
+either. So a second line never loosens what came between, but it does
+tighten to the record what `pam_umask` or `pam_limits` loosened after the
+first. (Should the new parse happen to put a later line's `argv` where the
+first one's was, the record applies in full there.)
 
 Class `none`, from `class=none` or `XDG_SESSION_CLASS=none`, registers
 nothing and succeeds.

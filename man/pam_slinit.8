@@ -144,8 +144,9 @@ first one opened the session.
 The user record's umask and limits are applied by the first line, whether
 or not it opened one, and again when the application opens the session
 again; its nice level once.
-A later line without arguments, after a first without any, may still make
-them stricter, never less strict.
+A later line applies them only where they are stricter than what is then in
+force, so it may undo what another module loosened in between, never what
+one restricted.
 .It
 For a
 .Ql tty

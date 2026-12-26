@@ -307,29 +307,25 @@ static int apply_record_environment(pam_handle_t *handle, const struct slpam_opt
         return PAM_SUCCESS;
 }
 
-enum record_turn {
-        RECORD_APPLY,   /* the first line of this open: the record as it is */
-        RECORD_TIGHTEN, /* perhaps not the first: only what takes away */
-        RECORD_DONE,    /* a later line of the same open: nothing */
-};
-
 /*
- * Whether this line is the one to apply the record's umask and limits. A
- * second line of the module must not undo what pam_umask or pam_limits
- * restricted after the first; an application that opens the session again,
- * after a close or a failed open, has run those once more, and the record
- * must apply after them again. libpam does not tell a module which of the
- * two it is seeing.
+ * Whether the record's umask and limits may only tighten what is in force
+ * on this line, rather than replace it. A second line of the module must
+ * not undo what pam_umask or pam_limits restricted after the first; an
+ * application that opens the session again, after a close or a failed open,
+ * has run those once more, and the record must apply after them again.
+ * libpam does not tell a module which of the two it is seeing. Where that is
+ * not certain, the stricter of the record and what is in force is wrong for
+ * neither.
  *
  * A close forgets the mark. For the rest, the mark is the argv of the line
- * that applied: libpam parses the stack once for a handle and hands a line
- * the same array each time, a line of its own to each, whatever the
+ * that applied first: libpam parses the stack once for a handle and hands a
+ * line the same array each time, a line of its own to each, whatever the
  * arguments say. A line runs at most once in an open, so that line running
- * again is a new open. All lines without arguments get NULL, though: when
- * one of those applied and one runs now, it may be either, and it takes the
- * stricter of the record and what is in force, which is wrong for neither.
+ * again is a new open. Another array is a later line, or the same one after
+ * the application set PAM_SERVICE, which has libpam parse the stack anew.
+ * All lines without arguments get NULL: that may be either too.
  */
-static enum record_turn record_turn(pam_handle_t *handle, int argc, const char **argv, bool session_open)
+static bool record_only_tightens(pam_handle_t *handle, int argc, const char **argv, bool session_open)
 {
         static const char no_arguments = 0;
         const void *line = argc > 0 && argv != NULL ? (const void *) argv : &no_arguments, *mark = NULL;
@@ -338,11 +334,9 @@ static enum record_turn record_turn(pam_handle_t *handle, int argc, const char *
                 /* An address to compare with, never read through. */
                 (void) pam_set_data(handle, SLPAM_DATA_APPLIED, (void *) (uintptr_t) line, NULL);
                 /* The session is open and the record was not there then: it is no longer the first. */
-                return session_open ? RECORD_TIGHTEN : RECORD_APPLY;
+                return session_open;
         }
-        if (mark != line)
-                return RECORD_DONE;
-        return line == &no_arguments ? RECORD_TIGHTEN : RECORD_APPLY;
+        return mark != line || line == &no_arguments;
 }
 
 /*
@@ -392,8 +386,8 @@ static void apply_record_limits(pam_handle_t *handle, const struct slpam_options
  * user must not come back with it.
  *
  * The capability sets apply on every line of this module. The record's
- * umask and limits apply once for each time the application opens the
- * session (record_turn()), and its nice level once for a handle: nice()
+ * umask and limits do too, a later line's only where they are stricter
+ * (record_only_tightens()), and its nice level once for a handle: nice()
  * adds, and a session closed and opened again has it already.
  *
  * A restrict_only record is combined with what is in force, the module's
@@ -410,11 +404,10 @@ static void apply_process_settings(pam_handle_t *handle, const struct slpam_opti
         uint64_t ambient = o->capability_ambient_set, bounding = o->capability_bounding_set;
 
         if (rec != NULL) {
-                const enum record_turn turn = record_turn(handle, argc, argv, session_open);
+                const bool tighten = record_only_tightens(handle, argc, argv, session_open);
                 const void *niced = NULL;
 
-                if (turn != RECORD_DONE)
-                        apply_record_limits(handle, o, rec, turn == RECORD_TIGHTEN || rec->restrict_only);
+                apply_record_limits(handle, o, rec, tighten || rec->restrict_only);
                 if (rec->have_nice && !session_open && pam_get_data(handle, SLPAM_DATA_NICE, &niced) != PAM_SUCCESS) {
                         (void) pam_set_data(handle, SLPAM_DATA_NICE, (void *) "nice", NULL);
                         errno = 0;
