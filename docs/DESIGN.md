@@ -286,6 +286,9 @@ capabilities are applied.
   programs included; the ambient set is raised in the login process and
   added to its inheritable set. Applied after the environment, as
   `pam_systemd` applies them; a failure is logged and the login goes on.
+  A capability the kernel will not raise, or not drop from the bounding set,
+  does not keep the others from being raised or lowered, and what the
+  bounding set leaves out goes from the inheritable and ambient sets anyway.
   `src/caps.c`, with no libcap.
 
 Options: `debug` (also `debug=yes|no`), `class=`, `type=`, `desktop=`,

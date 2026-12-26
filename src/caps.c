@@ -236,37 +236,46 @@ uint64_t slpam_caps_ambient(void)
 
 int slpam_caps_apply_ambient(uint64_t set)
 {
-        int last = last_cap(), r;
+        const uint64_t ambient = slpam_caps_ambient();
+        int last = last_cap(), e = 0, r;
         struct cap_sets s = { 0 };
+        uint64_t raise;
 
         for (int c = 0; c <= last; c++)
                 if ((set >> c & 1) && prctl(PR_CAPBSET_READ, (unsigned long) c, 0, 0, 0) != 1)
                         set &= ~(UINT64_C(1) << c);
 
-        if (set != 0) {
-                r = caps_get(&s);
-                if (r < 0)
-                        return r;
-                if ((s.inheritable & set) != set) {
-                        s.inheritable |= set;
-                        r = caps_set(&s);
-                        if (r < 0)
-                                return r;
-                }
+        /* Lowering takes no privilege, so it comes first: no refusal below can undo it. */
+        for (int c = 0; c <= last; c++)
+                if ((ambient & ~set) >> c & 1)
+                        if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_LOWER, (unsigned long) c, 0, 0) < 0 && e == 0)
+                                e = -errno;
+
+        /* SECBIT_NO_CAP_AMBIENT_RAISE refuses one that is ambient already, too. */
+        raise = set & ~ambient;
+        if (raise == 0)
+                return e;
+        r = caps_get(&s);
+        if (r < 0)
+                return e != 0 ? e : r;
+        /*
+         * Ambient needs permitted. One that is not would have the kernel
+         * refuse the whole inheritable set, the others with it.
+         */
+        if ((raise & ~s.permitted) != 0 && e == 0)
+                e = -EPERM;
+        raise &= s.permitted;
+        if ((s.inheritable & raise) != raise) {
+                s.inheritable |= raise;
+                r = caps_set(&s);
+                if (r < 0 && e == 0)
+                        e = r;
         }
-        for (int c = 0; c <= last; c++) {
-                if (set >> c & 1) {
-                        if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, (unsigned long) c, 0, 0) < 0)
-                                return -errno;
-                } else {
-                        r = prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_IS_SET, (unsigned long) c, 0, 0);
-                        if (r < 0)
-                                return -errno;
-                        if (r > 0 && prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_LOWER, (unsigned long) c, 0, 0) < 0)
-                                return -errno;
-                }
-        }
-        return 0;
+        for (int c = 0; c <= last; c++)
+                if (raise >> c & 1)
+                        if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, (unsigned long) c, 0, 0) < 0 && e == 0)
+                                e = -errno;
+        return e;
 }
 
 int slpam_caps_drop_bounding(uint64_t keep)
@@ -293,13 +302,12 @@ int slpam_caps_drop_bounding(uint64_t keep)
                         int e = errno;
 
                         /* Not having it in the first place is as good as dropping it. */
-                        if (prctl(PR_CAPBSET_READ, (unsigned long) c, 0, 0, 0) != 0) {
+                        if (prctl(PR_CAPBSET_READ, (unsigned long) c, 0, 0, 0) != 0 && r == 0)
                                 r = -e;
-                                break;
-                        }
                 }
-                s.inheritable &= ~(UINT64_C(1) << c);
         }
+        /* This takes no privilege, and takes them from the ambient set too. */
+        s.inheritable &= keep;
         /* Restores the effective set too, CAP_SETPCAP included. */
         k = caps_set(&s);
         if (k < 0 && memcmp(&s, &saved, sizeof(s)) != 0 && r == 0)

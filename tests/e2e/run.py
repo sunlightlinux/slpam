@@ -944,6 +944,49 @@ class UserRecord(Case):
             self.record({"uid": "0", "umask": 0o077})
             self.assertEqual(self.login(options=options, data=stack).caps["CapAmb"], without.caps["CapAmb"])
 
+    def test_what_a_record_takes_does_not_wait_for_a_raise(self):
+        # The kernel refuses a caller some raises: of a capability it is
+        # not permitted, or every one (SECBIT_NO_CAP_AMBIENT_RAISE). The
+        # others of the set are raised and the rest lowered all the same,
+        # in a login that fails too. without: ambient with no record.
+        if os.geteuid() != 0:
+            self.skipTest("changing capability sets needs root")
+        chown, fowner, kill, setpcap, net_raw = 0, 3, 5, 8, 13
+        base = self.login().caps["CapBnd"]
+        if not all(base >> b & 1 for b in (chown, fowner, kill, setpcap, net_raw)):
+            self.skipTest("the bounding set is reduced already")
+        ambient, bounding = "default-capability-ambient-set=", "default-capability-bounding-set="
+        refused = ["ambient=%d" % net_raw, "unpermit=%d" % chown, "unpermit=%d" % setpcap]
+        both = ["ambient=%d" % chown, "ambient=%d" % kill]
+        rows = (
+            (both + ["securebits=64"], "", {"capabilityAmbientSet": [chown]}, {chown, kill}, {chown}),
+            (both + ["securebits=64"], ambient + "0,3", {"capabilityAmbientSet": [fowner]}, {chown}, set()),
+            (refused, ambient + "0,5", {"capabilityAmbientSet": [chown]}, {kill}, set()),
+            (["ambient=%d" % kill, "unpermit=%d" % fowner], ambient + "3", {"capabilityAmbientSet": [fowner]},
+             set(), set()),
+            (["unpermit=%d" % chown], ambient + "0,5", {"capabilityAmbientSet": [kill]}, {kill}, {kill}),
+            (refused, ambient + "0,5", {"capabilityAmbientSet": [kill]}, {kill}, {kill}),
+            # The bounding set cannot be dropped without CAP_SETPCAP. What
+            # a set does not name leaves the inheritable and ambient ones.
+            (both + ["unpermit=%d" % setpcap], "", {"capabilityBoundingSet": [kill]}, {chown, kill}, {kill}),
+            (both + ["unpermit=%d" % setpcap], bounding + "5", {"capabilityBoundingSet": [chown]}, {kill}, set()),
+        )
+
+        def mask(caps):
+            return sum(1 << b for b in caps)
+
+        modes = ("ok", "denied")
+        alone = [[self.login(mode=m, options=line, data=stack) for m in modes] for stack, line, *_ in rows]
+        for (stack, line, sets, without, want), logins in zip(rows, alone):
+            self.record(dict({"uid": "0"}, **{k: [str(b) for b in v] for k, v in sets.items()}))
+            for mode, no_record in zip(modes, logins):
+                with self.subTest(mode=mode, stack=stack, line=line, record=sets):
+                    r = self.login(mode=mode, options=line, data=stack)
+                    self.assertEqual(r.opened == PAM_SUCCESS, mode == "ok")
+                    self.assertEqual("%#x" % r.caps["CapAmb"], "%#x" % mask(want), "with the record")
+                    self.assertEqual("%#x" % no_record.caps["CapAmb"], "%#x" % mask(without), "without it")
+                    self.assertEqual(r.caps["CapInh"] & ~no_record.caps["CapInh"], 0)
+
     def test_what_homed_notes_of_this_machine(self):
         # "binding" and "status" have a member for each machine, by its id.
         here, other = "0123456789abcdef0123456789abcdef", "f" * 32

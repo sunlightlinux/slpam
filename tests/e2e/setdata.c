@@ -5,7 +5,10 @@
  * the stack does to give a session resource limits: pam_set_data() with
  * the names pam_systemd reads. Each argument is NAME=VALUE. Three names stand
  * for pam_umask, pam_limits and pam_cap: umask=OCTAL, nofile=N, the soft
- * limit, and ambient=N, a capability to make inheritable and ambient.
+ * limit, and ambient=N, a capability to make inheritable and ambient. Two
+ * more make the process one the kernel refuses things: unpermit=N takes a
+ * capability out of its permitted, effective and inheritable sets, and
+ * securebits=N sets those (64 is SECBIT_NO_CAP_AMBIENT_RAISE).
  */
 
 #define _GNU_SOURCE
@@ -22,17 +25,24 @@
 #include <security/pam_modules.h>
 
 /* <linux/capability.h>'s v3 ABI, as in src/caps.c. */
-static int raise_ambient(unsigned long c)
+static int change_cap(unsigned long c, int ambient)
 {
         struct { uint32_t version; int pid; } h = { 0x20080522, 0 };
         struct { uint32_t effective, permitted, inheritable; } d[2];
+        uint32_t bit = UINT32_C(1) << c % 32;
 
         if (c > 63 || syscall(SYS_capget, &h, d) < 0)
                 return -1;
-        d[c / 32].inheritable |= UINT32_C(1) << c % 32;
+        if (ambient) {
+                d[c / 32].inheritable |= bit;
+        } else {
+                d[c / 32].effective &= ~bit;
+                d[c / 32].permitted &= ~bit;
+                d[c / 32].inheritable &= ~bit;
+        }
         if (syscall(SYS_capset, &h, d) < 0)
                 return -1;
-        return prctl(47 /* PR_CAP_AMBIENT */, 2 /* RAISE */, c, 0, 0);
+        return !ambient ? 0 : prctl(47 /* PR_CAP_AMBIENT */, 2 /* RAISE */, c, 0, 0);
 }
 
 static void cleanup(pam_handle_t *handle, void *data, int status)
@@ -66,7 +76,17 @@ PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags, int argc, co
                         continue;
                 }
                 if (strncmp(argv[i], "ambient=", 8) == 0) {
-                        if (raise_ambient(strtoul(eq + 1, NULL, 10)) < 0)
+                        if (change_cap(strtoul(eq + 1, NULL, 10), 1) < 0)
+                                return PAM_SESSION_ERR;
+                        continue;
+                }
+                if (strncmp(argv[i], "unpermit=", 9) == 0) {
+                        if (change_cap(strtoul(eq + 1, NULL, 10), 0) < 0)
+                                return PAM_SESSION_ERR;
+                        continue;
+                }
+                if (strncmp(argv[i], "securebits=", 11) == 0) {
+                        if (prctl(28 /* PR_SET_SECUREBITS */, strtoul(eq + 1, NULL, 10), 0, 0, 0) < 0)
                                 return PAM_SESSION_ERR;
                         continue;
                 }

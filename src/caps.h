@@ -75,7 +75,9 @@ uint64_t slpam_caps_ambient(void);
  * to the inheritable set (which ambient requires) and raised, and every
  * other ambient capability is lowered. Unlike systemd the inheritable set
  * is added to, not replaced, so what pam_cap put there earlier in the
- * stack survives. 0 or -errno.
+ * stack survives. One the kernel will not raise (not permitted, or
+ * SECBIT_NO_CAP_AMBIENT_RAISE) changes nothing for the others. 0 or the
+ * first failure's -errno.
  */
 int slpam_caps_apply_ambient(uint64_t set);
 
@@ -83,8 +85,9 @@ int slpam_caps_apply_ambient(uint64_t set);
  * Drops every capability not in `keep` from the bounding set, and from the
  * inheritable set, as systemd's capability_bounding_set_drop(keep, false).
  * CAP_SETPCAP is raised in the effective set for the duration if it is
- * permitted, and the process's own sets are otherwise left alone. 0 or
- * -errno.
+ * permitted, and the process's own sets are otherwise left alone. What the
+ * kernel will not drop from the bounding set still leaves the inheritable
+ * set, and with it the ambient one. 0 or the first failure's -errno.
  */
 int slpam_caps_drop_bounding(uint64_t keep);
 

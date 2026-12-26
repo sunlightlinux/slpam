@@ -140,6 +140,14 @@ reach all three outputs.
   reads as the caller's own session. It fails the login now, as over
   Varlink. A session whose reply cannot be used is released, on either
   transport, where its id can be sent back.
+- **One capability the kernel refused kept the rest of the set from being
+  applied.** A process that lacks a capability of its line's or record's
+  ambient set, or has `SECBIT_NO_CAP_AMBIENT_RAISE`, kept ambient
+  capabilities the set does not name and did not get others it does; one
+  without `CAP_SETPCAP` kept what `default-capability-bounding-set=` leaves
+  out inheritable and ambient. Now the others are raised and the rest is
+  lowered, and the refusal is logged as before. A login that starts as root
+  with every capability is not affected.
 - `area=` with a name that cannot be a directory's was logged as ignored
   but still turned off the record's `defaultArea`.
 - A user record's `matchMachineId` and `matchNotMachineId` written as a
