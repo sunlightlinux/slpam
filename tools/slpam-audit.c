@@ -24,6 +24,7 @@
 
 #define _GNU_SOURCE
 
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <getopt.h>
@@ -309,7 +310,9 @@ struct stack {
         size_t n_handlers, cap_handlers;
         struct origin *origins;         /* one for each handler */
         size_t n_origins, cap_origins;
-        bool registers;                 /* names pam_slinit.so, or a module it replaces */
+        bool login;                     /* the service's own lines name what a login goes through */
+        bool names_slinit;              /* and pam_slinit.so, a module it replaces, or a misspelling of one */
+        bool fell;                      /* they have none of this type: the stack is that of "other" */
         bool unusable;                  /* libpam gives up on the service, or the audit did on the
                                          * stack; reported where it happened */
 };
@@ -784,6 +787,56 @@ static bool replaced_by_slinit(const char *module)
         return strcmp(module, "pam_elogind.so") == 0 || strcmp(module, "pam_systemd.so") == 0;
 }
 
+/*
+ * Whether module is, but for the case and two letters at most, the one
+ * called name: "pam_slnit.so", "pam_slinit", "pam_slinit.so" and a carriage
+ * return. No module of Linux-PAM or of a distribution is that close to one
+ * of the three this is asked about.
+ */
+static bool close_to(const char *module, const char *name)
+{
+        size_t n = strlen(module), k = strlen(name);
+        unsigned row[32];
+
+        n -= n > 3 && strcasecmp(module + n - 3, ".so") == 0 ? 3 : 0;
+        if (k >= sizeof(row) / sizeof(row[0]) || n > k + 2)
+                return false;
+        for (size_t j = 0; j <= k; j++)
+                row[j] = (unsigned) j;
+        for (size_t i = 1; i <= n; i++) {
+                unsigned corner = row[0];
+
+                row[0] = (unsigned) i;
+                for (size_t j = 1; j <= k; j++) {
+                        unsigned best = corner + (tolower((unsigned char) module[i - 1]) != name[j - 1]);
+
+                        corner = row[j];
+                        if (row[j] + 1 < best)
+                                best = row[j] + 1;
+                        if (row[j - 1] + 1 < best)
+                                best = row[j - 1] + 1;
+                        row[j] = best;
+                }
+        }
+        return row[k] <= 2;
+}
+
+/* pam_slinit.so, or a module it replaces, or what was meant to be one. */
+static bool names_registrar(const char *module)
+{
+        const char *name = basename_of(module);
+
+        return close_to(name, "pam_slinit") || close_to(name, "pam_elogind") || close_to(name, "pam_systemd");
+}
+
+/* The stacks Void and Sunlight log people in through, which the services there include. */
+static bool login_include(const char *name)
+{
+        name = basename_of(name);
+        return strcmp(name, "system-login") == 0 || strcmp(name, "system-local-login") == 0 ||
+               strcmp(name, "system-remote-login") == 0;
+}
+
 /* Modules that say something of the user or the service, and may as well say no. */
 static bool is_gate(const char *name)
 {
@@ -941,6 +994,8 @@ static bool load_file(const char *name, const struct loading *l, const char *fro
                         char *found = NULL;
 
                         target = pam_strtok(NULL, &next);
+                        if (target != NULL && login_include(target))
+                                out->login = true;
                         if (typo)
                                 report(path, first, l->service, WARNING,
                                        "libpam knows no type '%s', and takes this for a line of type %s",
@@ -1001,6 +1056,8 @@ static bool load_file(const char *name, const struct loading *l, const char *fro
                         ok = false;
                         continue;
                 }
+                if (module != NULL && names_registrar(module))
+                        out->login = out->names_slinit = true;
                 if (typo || module == NULL) {
                         h.kind = HANDLER_MUST_FAIL;
                         h.answer = ANSWER_PERM_DENIED;
@@ -1059,8 +1116,6 @@ static bool load_file(const char *name, const struct loading *l, const char *fro
                 slinit = strcmp(basename_of(module), "pam_slinit.so") == 0;
                 if (out->n_origins > 0)
                         out->origins[out->n_origins - 1].slinit = slinit;
-                if (slinit || replaced_by_slinit(basename_of(module)))
-                        out->registers = true;
                 /* "-session optional pam_systemd.so" on a system without it: a no-op. */
                 if (!dash || !absent)
                         add_line(out, path, first, dash, control, module, args, nargs);
@@ -1086,16 +1141,22 @@ static void load(const char *type, const char *service, struct stack *out)
 {
         struct loading l = { .type = type, .service = service, .out = out, .any = true };
 
+        bool login, names_slinit;
+
         if (!load_file(service, &l, NULL, 0))
                 out->unusable = true;
+        login = out->login;
+        names_slinit = out->names_slinit;
         /*
          * "other"'s stack for a type the service's own file does not
          * define (pam_dispatch.c): a service with only an auth line gets
          * other's session stack, pam_slinit.so and all.
          */
-        if (out->n_handlers == 0 && !out->unusable && strcmp(service, "other") != 0 &&
-            !load_file("other", &l, NULL, 0))
+        out->fell = out->n_handlers == 0 && !out->unusable && strcmp(service, "other") != 0;
+        if (out->fell && !load_file("other", &l, NULL, 0))
                 out->unusable = true;
+        out->login = login;
+        out->names_slinit = names_slinit;
 }
 
 /* The value of the last key=... argument: modules apply them in order, so the last wins. */
@@ -1215,25 +1276,222 @@ static bool refuses_without(const struct stack *s, size_t which)
                STACK_REFUSES;
 }
 
+/* --- services, and files that only services include ----------------------- */
+
+/* What a file has lines of, and a service is asked for. */
+#define HAS_AUTH 1U
+#define HAS_ACCOUNT 2U
+#define HAS_SESSION 4U
+#define HAS_PASSWORD 8U
+#define HAS_LOGIN (HAS_AUTH | HAS_ACCOUNT | HAS_SESSION)
+#define HAS_ALL (HAS_LOGIN | HAS_PASSWORD)
+
+static unsigned type_bit(const char *type)
+{
+        return strcasecmp(type, "auth") == 0 ? HAS_AUTH :
+               strcasecmp(type, "account") == 0 ? HAS_ACCOUNT :
+               strcasecmp(type, "session") == 0 ? HAS_SESSION :
+               strcasecmp(type, "password") == 0 ? HAS_PASSWORD : 0;
+}
+
+/*
+ * The services people log in, or change user, through. One of these that
+ * lets nobody in is an error whatever its file says: a file with a
+ * mistake in it is no evidence of what it is for.
+ */
+static const struct login_service {
+        const char *name;
+        unsigned unasked;       /* the types its program can do without */
+} login_services[] = {
+        { "login", 0 }, { "remote", 0 }, { "su", 0 }, { "su-l", 0 }, { "sudo", 0 }, { "sudo-i", 0 }, { "doas", 0 },
+        { "sshd", HAS_AUTH },   /* a key needs none */
+        { "runuser", HAS_AUTH | HAS_ACCOUNT }, { "runuser-l", HAS_AUTH | HAS_ACCOUNT },
+        { "greetd", 0 }, { "sddm", 0 }, { "sddm-autologin", 0 }, { "sddm-greeter", 0 }, { "gdm-password", 0 },
+        { "gdm-autologin", 0 }, { "gdm-launch-environment", 0 }, { "lightdm", 0 }, { "lightdm-autologin", 0 },
+        { "lightdm-greeter", 0 }, { "xdm", 0 }, { "lxdm", 0 }, { "slim", 0 }, { "ly", 0 }, { "emptty", 0 },
+        { "cockpit", 0 },
+};
+
+static const struct login_service *login_service(const char *service)
+{
+        for (size_t i = 0; i < sizeof(login_services) / sizeof(login_services[0]); i++)
+                if (strcmp(service, login_services[i].name) == 0)
+                        return &login_services[i];
+        return NULL;
+}
+
+/* A file in pam.d, or one that such a file includes. */
+struct node {
+        char *name;
+        unsigned has;           /* HAS_: types it has lines of */
+        unsigned reached;       /* HAS_: types some service reads it for */
+        bool listed;            /* in a pam.d directory, under a name that is not a leftover's */
+        bool included;
+        bool fragment;          /* only ever a part of others */
+};
+
+/* File `from` includes file `to` for these types. */
+struct edge {
+        size_t from, to;
+        unsigned types;
+};
+
+static struct node *nodes;
+static struct edge *edges;
+static size_t n_nodes, cap_nodes, n_edges, cap_edges;
+
+/* The node of a name, made when there is none; n_nodes when out of memory. */
+static size_t node_of(const char *name)
+{
+        /* The same file by its path. */
+        for (size_t i = 0; name[0] == '/' && i < libpam.n_conf; i++) {
+                size_t n = strlen(libpam.conf[i]);
+
+                if (strncmp(name, libpam.conf[i], n) == 0 && name[n] == '/' && name[n + 1] != '\0') {
+                        name += n + 1;
+                        break;
+                }
+        }
+        for (size_t i = 0; i < n_nodes; i++)
+                if (strcmp(nodes[i].name, name) == 0)
+                        return i;
+        if (!grow(&nodes, &cap_nodes, n_nodes, sizeof(*nodes)))
+                return n_nodes;
+        nodes[n_nodes] = (struct node) { .name = xstrdup(name) };
+        return n_nodes++;
+}
+
+/* What file i has lines of, and what it includes. */
+static void read_includes(size_t i)
+{
+        char buf[PAM_BUF_SIZE], *path;
+        int phys = 0, first = 0, split = 0;
+        struct stat st;
+        FILE *f;
+
+        path = service_path(nodes[i].name, &st);
+        f = path != NULL && !reads_empty(&st) ? fopen_in_root(path) : NULL;
+        free(path);
+        if (f == NULL)
+                return;
+        while (pam_assemble_line(f, buf, sizeof(buf), &phys, &first, &split) > 0) {
+                char *next = NULL, *t = pam_strtok(buf, &next), *control, *target;
+                unsigned types;
+                size_t to;
+
+                if (t == NULL)
+                        continue;
+                t += t[0] == '-';
+                types = type_bit(t);
+                nodes[i].has |= types;
+                if (libpam.at_include && strcasecmp(t, "@include") == 0)
+                        types = HAS_ALL;
+                else if (types == 0 || (control = pam_strtok(NULL, &next)) == NULL ||
+                         (strcasecmp(control, "include") != 0 && strcasecmp(control, "substack") != 0))
+                        continue;
+                target = pam_strtok(NULL, &next);
+                if (target == NULL || (to = node_of(target)) == n_nodes || to == i ||
+                    !grow(&edges, &cap_edges, n_edges, sizeof(*edges)))
+                        continue;
+                nodes[to].included = true;
+                edges[n_edges++] = (struct edge) { i, to, types };
+        }
+        fclose(f);
+}
+
+/* libpam lower-cases the name an application gives, and no file's. */
+static bool never_opened(const char *name)
+{
+        for (; *name != '\0'; name++)
+                if (*name >= 'A' && *name <= 'Z')
+                        return true;
+        return false;
+}
+
+/*
+ * Which files are not services. libpam opens whatever name an application
+ * passes, so nothing says it for certain. A file is taken for a part of
+ * others when another includes it, no login service has its name, and it
+ * has no line of one of the types a login asks for: a service would leave
+ * those to "other". It is judged in the stacks it is a part of, and
+ * nowhere else, as long as those take in all of it.
+ */
+static void find_fragments(char *const *names, size_t n)
+{
+        bool more = true;
+
+        for (size_t i = 0; i < n; i++) {
+                size_t k = node_of(names[i]);
+
+                if (k < n_nodes)
+                        nodes[k].listed = true;
+        }
+        /* node_of() adds what they include to the end. */
+        for (size_t i = 0; i < n_nodes; i++)
+                read_includes(i);
+        for (size_t i = 0; i < n_nodes; i++) {
+                struct node *f = &nodes[i];
+
+                f->fragment = f->included && login_service(f->name) == NULL && strcmp(f->name, "other") != 0 &&
+                              ((f->has & HAS_LOGIN) != HAS_LOGIN || never_opened(f->name));
+                f->reached = f->listed && !f->fragment && !never_opened(f->name) ? HAS_ALL : 0;
+        }
+        while (more) {
+                more = false;
+                for (size_t i = 0; i < n_edges; i++) {
+                        unsigned types = edges[i].types & nodes[edges[i].from].reached;
+
+                        more = more || (types & ~nodes[edges[i].to].reached) != 0;
+                        nodes[edges[i].to].reached |= types;
+                }
+        }
+        /* Files that include each other and are in no service, or are read for some of their lines only. */
+        for (size_t i = 0; i < n_nodes; i++)
+                nodes[i].fragment = nodes[i].fragment && nodes[i].reached != 0 &&
+                                    (nodes[i].has & HAS_LOGIN & ~nodes[i].reached) == 0;
+}
+
+static void forget_nodes(void)
+{
+        for (size_t i = 0; i < n_nodes; i++)
+                free(nodes[i].name);
+        free(nodes);
+        free(edges);
+}
+
+/* How long `name` is without "-fingerprint" or "-smartcard" at its end; 0 for a name without. */
+static size_t method_of(const char *name)
+{
+        return ends_with(name, "-fingerprint") ? strlen(name) - strlen("-fingerprint") :
+               ends_with(name, "-smartcard") ? strlen(name) - strlen("-smartcard") : 0;
+}
+
 /*
  * A service for one way of proving who one is, which a display manager or
  * a screen locker runs beside the one that asks for a password:
- * gdm-fingerprint, gdm-smartcard, kde-fingerprint. Installed whether or
- * not the hardware's module is; without it that way is not offered and
- * the others work.
+ * gdm-fingerprint and gdm-smartcard beside gdm-password, kde-fingerprint
+ * beside kde. Installed whether or not the hardware's module is; without
+ * it that way is not offered and the others work. So there has to be
+ * another. fingerprint-auth and smartcard-auth are what authselect has
+ * them include.
  */
 static bool optional_method(const char *service)
 {
-        for (const char *p = service; *p != '\0';) {
-                size_t n = strcspn(p, "-");
+        size_t n = method_of(service);
 
-                if ((n == 11 && strncmp(p, "fingerprint", n) == 0) || (n == 9 && strncmp(p, "smartcard", n) == 0))
+        if (strcmp(service, "fingerprint-auth") == 0 || strcmp(service, "smartcard-auth") == 0)
+                return true;
+        for (size_t i = 0; n > 0 && i < n_nodes; i++) {
+                const char *other = nodes[i].name;
+
+                if (nodes[i].listed && strncmp(other, service, n) == 0 && (other[n] == '\0' || other[n] == '-') &&
+                    method_of(other) == 0)
                         return true;
-                p += n;
-                p += strspn(p, "-");
         }
         return false;
 }
+
+/* --- the verdict on a service's stacks ----------------------------------- */
 
 /*
  * What a stack does to a login. An error when it refuses one in which
@@ -1245,8 +1503,8 @@ static bool optional_method(const char *service)
  * when success does and failure does not.
  *
  * `level` is what a stack that refuses the login comes to over a module
- * that is not there or a way its controls go. A line libpam cannot use is a mistake in any
- * service.
+ * that is not there or a way its controls go. A line libpam cannot use is
+ * a mistake in any service.
  */
 static void judge(const struct stack *s, const char *type, const char *service, enum level level)
 {
@@ -1391,6 +1649,29 @@ static void check_change(struct stack *session)
         free(after.handlers);
 }
 
+/*
+ * A service whose own lines leave out a type its program asks for: libpam
+ * takes the stack of "other", and with none of that either, refuses. Said
+ * of the services people log in through; many others never ask.
+ */
+static void judge_absent(const struct stack *s, const char *type, const char *service, const char *path)
+{
+        const struct login_service *known = login_service(service);
+        enum level level = known != NULL ? ERROR : WARNING;
+
+        if (!s->fell || s->unusable || path == NULL)
+                return;
+        if (known != NULL && (known->unasked & type_bit(type)))
+                level = WARNING;
+        if (s->n_handlers == 0)
+                report(path, 0, service, level, "no %s line, and none in 'other' to use in its place: libpam "
+                                                "refuses the login", type);
+        else if (run_stack(s, strcmp(type, "auth") == 0,
+                           (struct pam_run) { .any_installed = true, .any_broken = true }, NULL) == STACK_REFUSES)
+                report(path, 0, service, level, "no %s line: libpam uses those of 'other', which refuse every login",
+                       type);
+}
+
 /* --- the checks ---------------------------------------------------------- */
 
 /* The sshd PAM service opens its sessions through pam_slinit.so. */
@@ -1440,13 +1721,35 @@ static void check_user_env(const struct stack *auth, const struct stack *session
                                "XDG_VTNR, XDG_SESSION_CLASS and XDG_SESSION_EXTRA_DEVICE_ACCESS", who);
 }
 
+/* Whether path, the first file of that name, is in front of one a package installed. */
+static bool hides_another(const char *path, const char *service)
+{
+        for (size_t i = 1; i < libpam.n_conf; i++) {
+                char *vendor;
+                struct stat st;
+                bool r;
+
+                if (asprintf(&vendor, "%s%s/%s", strcmp(root, "/") == 0 ? "" : root, libpam.conf[i], service) < 0) {
+                        oom = true;
+                        return false;
+                }
+                r = strcmp(vendor, path) != 0 && stat_in_root(vendor, &st) == 0 && S_ISREG(st.st_mode);
+                free(vendor);
+                if (r)
+                        return true;
+        }
+        return false;
+}
+
 static void audit_service(const char *service, unsigned *checked, unsigned *candidates)
 {
         struct stack session = { 0 }, auth = { 0 }, account = { 0 };
         const struct pamline *slinit = NULL;
+        bool has_area, login;
         enum level level;
+        struct stat st;
         const char *area;
-        bool has_area;
+        char *path;
         size_t at = 0;
 
         load("session", service, &session);
@@ -1454,15 +1757,30 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
         /* Read for what fails the login; nothing else is asked of it. */
         load("account", service, &account);
         /*
-         * Refused logins are an error where pam_slinit.so, or the module it
-         * replaces, would have opened the session: those are the logins this
-         * program is about. What else has a file in pam.d may well be for a
-         * package that is not installed.
+         * Refused logins are an error in a service people log in through:
+         * one known by its name, one that goes through system-login, and one
+         * that registers a session, or tries to. What else has a file in
+         * pam.d may well be for a package that is not installed.
          */
-        level = session.registers ? ERROR : WARNING;
+        login = login_service(service) != NULL || strcmp(service, "other") == 0 || session.login || auth.login ||
+                account.login;
+        level = login ? ERROR : WARNING;
         judge(&session, "session", service, level);
         judge(&account, "account", service, level);
         judge(&auth, "auth", service, optional_method(service) ? WARNING : level);
+        path = service_path(service, &st);
+        if (path != NULL && reads_empty(&st) && strcmp(service, "other") != 0 && hides_another(path, service))
+                report(path, 0, service, WARNING,
+                       "not a file with lines: libpam reads nothing here, nor the file of this name that a package "
+                       "installed, and uses 'other' for everything");
+        if (login_service(service) != NULL || session.names_slinit || auth.names_slinit) {
+                judge_absent(&session, "session", service, path);
+                judge_absent(&account, "account", service, path);
+                /* The user manager asks for no proof of who one is. */
+                if (strcmp(service, "systemd-user") != 0)
+                        judge_absent(&auth, "auth", service, path);
+        }
+        free(path);
         stack_free(&account);
         if (migrating)
                 check_change(&session);
@@ -2380,11 +2698,13 @@ static void usage(FILE *f)
               "                  findings go to standard error\n"
               "  -h, --help      this text\n"
               "\n"
-              "A module that is not installed is an error where the stack then refuses\n"
-              "the login. It is a warning where that depends on what other modules\n"
-              "return, in a service that opens no session through pam_slinit.so (or\n"
-              "pam_elogind.so, pam_systemd.so), and in the auth stack of a fingerprint\n"
-              "or smartcard service such as gdm-fingerprint.\n"
+              "A stack that refuses the login is an error in every service people log\n"
+              "in through: login, sshd, su, sudo, doas and the display managers by\n"
+              "name, 'other', and any that includes system-login or names\n"
+              "pam_slinit.so, pam_elogind.so or pam_systemd.so. Over a module that is\n"
+              "missing it is a warning in other services, in the auth stack of\n"
+              "NAME-fingerprint and NAME-smartcard beside another NAME service, and\n"
+              "where it depends on what other modules return.\n"
               "\n"
               "Exit status: 0 nothing wrong, 1 something to fix, 2 nothing to audit\n"
               "or a usage error.\n"
@@ -2403,7 +2723,7 @@ int main(int argc, char **argv)
                 { 0 },
         };
         bool strict = false, quiet = false;
-        size_t n_services, counts[3] = { 0 };
+        size_t n_services, audited = 0, counts[3] = { 0 };
         struct stat st;
         unsigned checked = 0, candidates = 0, changed = 0, files = 0, by_hand = 0;
         FILE *out = stdout;
@@ -2460,8 +2780,23 @@ int main(int argc, char **argv)
                         strcmp(root, "/") == 0 ? "" : root);
                 return 2;
         }
-        for (size_t i = 0; i < n_services; i++)
-                audit_service(names[i], &checked, &candidates);
+        find_fragments(names, n_services);
+        for (size_t i = 0; i < n_services; i++) {
+                size_t k = node_of(names[i]);
+
+                if (k < n_nodes && nodes[k].fragment)
+                        continue;
+                audited++;
+                if (!never_opened(names[i])) {
+                        audit_service(names[i], &checked, &candidates);
+                        continue;
+                }
+                sshd = service_path(names[i], &st);
+                if (sshd != NULL)
+                        report(sshd, 0, NULL, WARNING, "libpam looks for services in lower case, and never opens "
+                                                       "this file as one: it was not checked");
+                free(sshd);
+        }
 
         if (asprintf(&sshd, "%s/etc/ssh/sshd_config", strcmp(root, "/") == 0 ? "" : root) >= 0) {
                 sshd_file(sshd, 0);
@@ -2526,10 +2861,10 @@ int main(int argc, char **argv)
                                 strcmp(root, "/") == 0 ? "" : " --root ", strcmp(root, "/") == 0 ? "" : root);
         }
         if (json)
-                json_findings(stdout, quiet, n_services, checked, counts);
+                json_findings(stdout, quiet, audited, checked, counts);
         else if (!quiet) {
                 printf("slpam-audit: %zu service%s, %u with pam_slinit.so: %zu error%s, %zu warning%s, "
-                       "%zu note%s\n", n_services, n_services == 1 ? "" : "s", checked,
+                       "%zu note%s\n", audited, audited == 1 ? "" : "s", checked,
                        counts[ERROR], counts[ERROR] == 1 ? "" : "s", counts[WARNING],
                        counts[WARNING] == 1 ? "" : "s", counts[NOTE], counts[NOTE] == 1 ? "" : "s");
                 if (checked == 0 && candidates > 0)
@@ -2546,6 +2881,7 @@ int main(int argc, char **argv)
         for (size_t i = 0; i < n_services; i++)
                 free(names[i]);
         free(names);
+        forget_nodes();
         forget_modules();
         forget_libpam();
         if (oom) {

@@ -68,8 +68,9 @@ is not.
 
 `trees.sh`, which `run.sh` calls, is for where libpam looks. Each case is a
 whole system to chroot to, with a libpam, its modules and its `pam.d`
-directories: files in the vendor directory, modules that cannot be loaded
-or lack the function, `@include`. `slpam-audit --root` reads the
+directories: what `other` does for a type a service leaves out, files in
+the vendor directory or masked, modules that cannot be loaded or lack the
+function, `@include`, names with a typo. `slpam-audit --root` reads the
 same tree, and must report an error exactly when libpam lets nobody in; the
 cases that differ on purpose say so, and are in slpam-audit(8). `VOID=DIR`
 takes libpam, its modules and the C library from a copy of Void's

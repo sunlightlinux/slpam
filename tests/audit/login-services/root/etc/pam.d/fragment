@@ -1,0 +1,2 @@
+session [default=1] pam_nothere.so
+session optional pam_nothere.so

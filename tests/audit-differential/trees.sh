@@ -88,10 +88,90 @@ strict() {
 fresh baseline; w /etc/pam.d/svc "$LOGIN
 $SESSION"; check in
 
+# --- a login service is one whatever its file says ---
+fresh typo-in-pam_slinit; w /etc/pam.d/sshd "$LOGIN
+session required pam_slnit.so
+session required pam_permit.so"; check out sshd
+fresh typo-in-an-unknown-service; w /etc/pam.d/svc "$LOGIN
+session required pam_slnit.so
+session required pam_permit.so"; check out
+fresh typo-in-a-type; w /etc/pam.d/sshd "auth required pam_nothere.so
+account required pam_permit.so
+session required pam_permit.so
+sesion optional pam_slinit.so"; check out sshd
+fresh no-pam_slinit-line; w /etc/pam.d/sshd "auth required pam_nothere.so
+account required pam_permit.so
+session required pam_permit.so"; check out sshd
+fresh typo-in-an-auth-module; w /etc/pam.d/login "auth required pam_unlx.so
+account required pam_permit.so
+session required pam_permit.so"; check out login
+fresh through-system-login; w /etc/pam.d/kiosk "auth include system-login
+account include system-login
+session required pam_permit.so"; w /etc/pam.d/system-login "auth required pam_unlx.so
+$LOGIN
+$SESSION"; check out kiosk
+fresh no-login-service; w /etc/pam.d/svc "auth required pam_nothere.so
+account required pam_permit.so
+session required pam_permit.so"; warns 'pam_nothere.so is not installed: libpam refuses every login'
+fresh not-a-method; w /etc/pam.d/login-smartcard-fallback "auth required pam_unlx.so
+account required pam_permit.so
+$SESSION"; w /etc/pam.d/login "$LOGIN
+$SESSION"; check out login-smartcard-fallback
+fresh the-only-method; w /etc/pam.d/gdm-smartcard "auth required pam_nothere.so
+account required pam_permit.so
+$SESSION"; check out gdm-smartcard
+fresh one-more-method; w /etc/pam.d/gdm-smartcard "auth required pam_nothere.so
+account required pam_permit.so
+$SESSION"; w /etc/pam.d/gdm-password "$LOGIN
+$SESSION"; warns 'pam_nothere.so is not installed: libpam refuses every login' gdm-smartcard
+
+# --- fragments ---
+fresh fragment-pam_slinit-missing; gone "$M/pam_slinit.so"; w /etc/pam.d/svc "$LOGIN
+session optional pam_permit.so
+session include frag"; w /etc/pam.d/frag "-session optional pam_slinit.so"
+look frag; [ -z "$errors" ] || differs "slpam-audit judges the fragment by itself"; check in
+fresh fragment-jumped-into; w /etc/pam.d/svc "$LOGIN
+session [success=1 default=ignore] pam_permit.so
+session include frag
+session required pam_permit.so"; w /etc/pam.d/frag "session [default=1] pam_nothere.so
+session optional pam_slinit.so"
+look frag; [ -z "$errors" ] || differs "slpam-audit judges the fragment by itself"; check in
+fresh fragment-broken; w /etc/pam.d/svc "$LOGIN
+session include frag"; w /etc/pam.d/frag "session required pam_nothere.so
+$SESSION"; check out
+fresh service-that-is-included; w /etc/pam.d/svc "$LOGIN
+$SESSION
+session required pam_nothere.so"; w /etc/pam.d/svc2 "auth include svc
+account include svc
+session required pam_permit.so"; check out
+fresh login-that-is-included; w /etc/pam.d/su "auth required pam_nothere.so
+session required pam_permit.so"; w /etc/pam.d/svc "auth sufficient pam_permit.so
+auth include su
+account required pam_permit.so
+$SESSION"; check out su
+
 # --- @include, which only Debian's libpam knows ---
 fresh at-include; w /etc/pam.d/svc "@include common
 account required pam_permit.so
 $SESSION"; w /etc/pam.d/common "auth required pam_permit.so"; check any
+fresh at-include-first-of-sshd; w /etc/pam.d/sshd "@include common
+session required pam_permit.so"; w /etc/pam.d/common "$LOGIN"; check any sshd
+
+# --- a type a service has no lines of ---
+fresh no-session-line-other-denies; w /etc/pam.d/login "auth include system-login
+account include system-login"; w /etc/pam.d/system-login "$LOGIN
+$SESSION"; check out login
+fresh no-session-line-no-other; w /etc/pam.d/login "$LOGIN"; gone /etc/pam.d/other; check out login
+fresh no-session-line-other-permits; w /etc/pam.d/login "$LOGIN"; w /etc/pam.d/other "$SESSION"; check in login
+fresh session-include-empty; w /etc/pam.d/login "$LOGIN
+session include empty"; w /etc/pam.d/empty "# nothing"; gone /etc/pam.d/other; check out login
+fresh no-auth-line; w /etc/pam.d/svc "account required pam_permit.so
+$SESSION"; gone /etc/pam.d/other; warns 'no auth line'
+fresh no-auth-line-login; w /etc/pam.d/login "account required pam_permit.so
+$SESSION"; check out login
+fresh no-account-line-login; w /etc/pam.d/login "auth required pam_permit.so
+$SESSION"; check out login
+
 # --- modules that are there and cannot be used ---
 usable() { fresh "$1"; w /etc/pam.d/svc "$LOGIN
 session required $2
@@ -175,8 +255,22 @@ account required pam_permit.so
 $SESSION"; w /usr/lib/pam.d/sys "auth required pam_permit.so"; check in
 fresh etc-before-usr-lib; w /usr/lib/pam.d/svc "auth required pam_nothere.so"; w /etc/pam.d/svc "$LOGIN
 $SESSION"; check in
+fresh masked-by-dev-null; w /usr/lib/pam.d/svc "$LOGIN
+$SESSION"; mkdir -p "$c/dev"; mknod "$c/dev/null" c 1 3 2>/dev/null; ln -s /dev/null "$c/etc/pam.d/svc"
+if [ -c "$c/dev/null" ]; then warns 'reads nothing here'; else echo "skipped $name: no mknod"; rm -rf "$c"; fi
+fresh masked-by-a-directory; w /usr/lib/pam.d/svc "$LOGIN
+$SESSION"; mkdir "$c/etc/pam.d/svc"; warns 'reads nothing here'
+fresh login-masked; w /usr/lib/pam.d/login "$LOGIN
+$SESSION"; mkdir "$c/etc/pam.d/login"; check out login
 fresh dangling-link-in-etc; w /usr/lib/pam.d/svc "$LOGIN
 $SESSION"; ln -s /nonexistent "$c/etc/pam.d/svc"; check in
+fresh upper-case; w /etc/pam.d/Svc "$LOGIN
+$SESSION"; warns 'in lower case' Svc
+fresh upper-case-beside; w /etc/pam.d/SVC "auth required pam_nothere.so
+$SESSION"; w /etc/pam.d/svc "$LOGIN
+$SESSION"; look SVC
+if [ "$says" != in ] || [ -n "$errors" ]; then differs "slpam-audit judges the file no one opens"; fi; rm -rf "$c"
+
 # --- includes in includes ---
 nested() {
 	fresh "$1-$2-deep"; w /etc/pam.d/svc "auth $1 n1

@@ -43,9 +43,12 @@ Where the configuration comes from:
 - `stack-outcomes`: missing modules where what comes of them depends on the
   rest of the stack. `../audit-differential/` asks libpam about these and
   many more.
+- `login-services`: which refused logins are an error: services that are
+  known by their name with a typo, DOS line ends or a type left out; a
+  second way to log in, with and without a first; a fragment.
 - `where-libpam-looks`: a system whose `/etc/os-release` is not Debian's:
-  `@include`, `/usr/share/pam.d`, a module that cannot be loaded, a
-  `success=1` that lands on `pam_deny.so`.
+  `@include`, `/usr/share/pam.d`, a file with an upper-case name, one
+  behind a directory, a module that cannot be loaded.
 - `leftovers`: what package managers leave in `pam.d`, each of them broken,
   and one that a service does include.
 - Everything else is written for the one thing it checks; the case's name

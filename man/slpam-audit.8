@@ -345,6 +345,14 @@ libpam takes it as part of the last word, and looks for a module called
 .Pa pam_permit.so
 and a carriage return.
 .It
+.Sy error ,
+or
+.Sy warning
+.Pq see below :
+a type the service's file has no line of, where
+.Pa other ,
+whose lines libpam then uses, refuses every login or has none either.
+.It
 .Sy warning :
 a stack in which a login every module agrees to is refused, and one some
 module refuses is not: a
@@ -373,28 +381,104 @@ control ignores, or that stands in a stack
 .Nm pam_deny.so
 refuses anyway.
 .Pp
-What would be an error over a module that is not installed, or in a stack
-that lets no login through, is a
-.Sy warning
-.Bl -bullet
-.It
-in a service whose session stack names none of
+.Em Which services .
+In the services people log in or change user through, a stack that refuses
+the login is always an error.
+They are
+.Pa login , remote , sshd , su , su-l , sudo , sudo-i , doas , runuser ,
+.Pa runuser-l , greetd , sddm , sddm-autologin , sddm-greeter , gdm-password ,
+.Pa gdm-autologin , gdm-launch-environment , lightdm , lightdm-autologin ,
+.Pa lightdm-greeter , xdm , lxdm , slim , ly , emptty
+and
+.Pa cockpit ,
+by name; the service
+.Pa other ;
+and any other whose lines include
+.Pa system-login ,
+.Pa system-local-login
+or
+.Pa system-remote-login ,
+or name
 .Nm pam_slinit.so ,
 .Nm pam_elogind.so
-and
-.Nm pam_systemd.so :
-no login this program is about goes through it; and
-.It
-in the auth stack of a service for a fingerprint or a smartcard, one with
-.Ql fingerprint
 or
-.Ql smartcard
-as a word of its name, such as
-.Pa gdm-fingerprint .
-A display manager installs it beside the service that asks for a password,
-whether or not the module it needs is there, and without it does not
-offer that way to log in.
+.Nm pam_systemd.so
+in their auth, account or session stack, also with a typo of up to two
+letters.
+.Pp
+It is a
+.Sy warning ,
+when it is over a module that cannot be used or the way the controls lead,
+.Bl -bullet
+.It
+in any other service: much of what has a file in
+.Pa pam.d
+is for a package that is not installed; and
+.It
+in the auth stack of a service for a second way to prove who one is, such as
+.Pa gdm-fingerprint
+or
+.Pa gdm-smartcard :
+a name that ends in
+.Ql -fingerprint
+or
+.Ql -smartcard ,
+beside another service with the same beginning; and
+.Pa fingerprint-auth
+and
+.Pa smartcard-auth .
+A display manager installs them whether or not the module they need is
+there, and without it does not offer that way to log in.
 .El
+.Pp
+A type with no line is looked at in the services known by name, where it is
+an error, and in those that name
+.Nm pam_slinit.so
+or a module it replaces in their session or auth stack, where it is a
+warning.
+It is a warning too where the program can do without the type:
+.Cm auth
+in
+.Pa sshd ,
+since a key needs none, and
+.Cm auth
+and
+.Cm account
+in
+.Pa runuser .
+Nothing is said of
+.Cm auth
+in
+.Pa systemd-user ,
+which asks for no proof of who one is.
+.Pp
+.Em Files that are no service .
+Any file in
+.Pa pam.d
+may be a service, since libpam opens the name an application gives.
+One is taken for a part of others when another file includes it, it is
+none of the services above, and it has no line of one of the types
+.Cm auth ,
+.Cm account
+and
+.Cm session .
+It is then checked in the stacks that include it and not by itself.
+So a fragment with all three types is judged as a service too, and a
+service that another includes and that leaves a type to
+.Pa other
+is not.
+.Pp
+libpam looks for a service in lower case.
+A file with an upper-case letter in its name is never opened as one, which
+is a
+.Sy warning .
+So is a directory, or a link to
+.Pa /dev/null ,
+in
+.Pa /etc/pam.d
+in front of a file a package installed: libpam reads nothing from it and
+uses
+.Pa other .
 .Pp
 .Nm pam_setcred
 goes through the auth stack a second time, and there Linux-PAM takes a
