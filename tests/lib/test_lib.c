@@ -360,10 +360,29 @@ static void test_pid(void)
         CHECK_EQ(sd_pid_get_cgroup(OTHER_GONE, &s), -ESRCH);
         CHECK_EQ(sd_pid_get_cgroup(0, NULL), -EINVAL);
 
+        /* A zombie whose cgroup was removed: the kernel marks the path,
+         * and the mark is not part of a name. */
+        char rel[64];
+
+        snprintf(rel, sizeof(rel), "/proc/%d/cgroup", OTHER_NOREC);
+        fx(rel, "0::/c1 (deleted)\n");
+        CHECK_EQ(sd_pid_get_session(OTHER_NOREC, &s), 0);
+        CHECK_STR(s, "c1");
+        free(s), s = NULL;
+        CHECK_EQ(sd_pid_get_owner_uid(OTHER_NOREC, &u), 0);
+        CHECK_EQ(u, 1000);
+        CHECK_EQ(sd_pid_get_cgroup(OTHER_NOREC, &s), 0);
+        CHECK_STR(s, "/c1");
+        free(s), s = NULL;
+        /* Once, and only at the end. */
+        fx(rel, "0::/a (deleted)/b (deleted) (deleted)\n");
+        CHECK_EQ(sd_pid_get_cgroup(OTHER_NOREC, &s), 0);
+        CHECK_STR(s, "/a (deleted)/b (deleted)");
+        free(s), s = NULL;
+
         /* PID 1 below the root: paths are taken relative to its cgroup,
          * less a trailing "/elogind". */
         fx("/proc/1/cgroup", "0::/init/elogind\n");
-        char rel[64];
 
         snprintf(rel, sizeof(rel), "/proc/%d/cgroup", OTHER_NOREC);
         fx(rel, "0::/init/c1/x\n");

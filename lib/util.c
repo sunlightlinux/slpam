@@ -651,8 +651,14 @@ int sl_pid_cgroup(pid_t pid, char **ret)
         for (line = strtok_r(buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
                 if (strncmp(line, "0::", 3) != 0)
                         continue;
-                const char *p = line + 3;
+                static const char gone[] = " (deleted)";
+                char *p = line + 3;
+                size_t n = strlen(p), gl = sizeof(gone) - 1;
 
+                /* The kernel's mark on a zombie whose cgroup has been
+                 * removed; the rest is still the cgroup it was in. */
+                if (n > gl && strcmp(p + n - gl, gone) == 0)
+                        p[n - gl] = '\0';
                 r = sl_strdup_to(ret, p);
                 free(buf);
                 return r;
