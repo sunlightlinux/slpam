@@ -29,6 +29,8 @@ Where the configuration comes from:
   cannot store.
 - `unreadable.sh`: a PAM file, `sshd_config`, an included file and its
   directory that the audit may not read; also not something git can store.
+- `migrate-no-module.sh`: `--migrate` where `pam_slinit.so` is not
+  installed.
 - `json.sh` runs `--json` on every fixture above: valid JSON, the text
   run's counts and exit status, and a file name that is not UTF-8.
 - `bad-session-args`: a `class=`, `type=` and `desktop=` the daemon

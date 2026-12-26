@@ -165,6 +165,7 @@ test-audit: $(AUDIT)
 	tests/audit/migrate-apply.sh $(AUDIT)
 	tests/audit/userdb-perms.sh $(AUDIT)
 	tests/audit/unreadable.sh $(AUDIT)
+	tests/audit/migrate-no-module.sh $(AUDIT)
 	tests/audit/json.sh $(AUDIT)
 
 # The rules that decide what a session is registered as, without PAM or a
@@ -228,6 +229,7 @@ test-san: $(TEST_SAN) $(TEST_JSON_SAN) $(TEST_VARLINK_SAN) $(AUDIT_SAN)
 	tests/audit/migrate-apply.sh $(AUDIT_SAN)
 	tests/audit/userdb-perms.sh $(AUDIT_SAN)
 	tests/audit/unreadable.sh $(AUDIT_SAN)
+	tests/audit/migrate-no-module.sh $(AUDIT_SAN)
 	tests/audit/json.sh $(AUDIT_SAN)
 
 # slpam-audit parses files an administrator wrote, with includes and

@@ -20,18 +20,19 @@ socket path read out of the bus address, and the line rewrite behind
 calls byte for byte (escaping, enum spellings, what is left out), and a
 reply case for every rule the header gives.
 
-`make test-audit` runs five scripts against `tools/slpam-audit`:
+`make test-audit` runs six scripts against `tools/slpam-audit`:
 `tests/audit/run.sh` runs it over the fixture trees in `tests/audit/` and
 compares its output and exit code with what each case expects;
 `migrate-apply.sh` applies `--migrate`'s diff with patch(1) and checks
 the result and that a second run finds nothing; `userdb-perms.sh` makes a
 user record writable by others, which git cannot store, and expects it
 reported; `unreadable.sh` takes the read permission from a PAM file, an
-`sshd_config`, an included file and its directory; `json.sh` runs `--json` on every fixture and checks it against
+`sshd_config`, an included file and its directory; `migrate-no-module.sh` runs `--migrate` on a system
+without `pam_slinit.so`; `json.sh` runs `--json` on every fixture and checks it against
 the text run. [tests/audit/README.md](../tests/audit/README.md)
 describes the layout.
 
-`make test-san` runs the three unit programs and the five `slpam-audit`
+`make test-san` runs the three unit programs and the six `slpam-audit`
 scripts again, built with ASan and UBSan.
 
 `tests/audit-differential/run.sh` checks how `slpam-audit` reads

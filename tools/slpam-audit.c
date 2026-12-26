@@ -664,6 +664,7 @@ struct target {
         char *path;     /* the file, resolved: what patch(1) will open */
         int lineno;
         char *module;
+        bool locks_out; /* its control fails the login when the module is missing */
 };
 
 static bool migrating;
@@ -723,7 +724,8 @@ static void add_target(const struct pamline *l)
                 free(path);
                 return;
         }
-        targets[n_targets++] = (struct target) { path, l->lineno, xstrdup(l->module) };
+        targets[n_targets++] = (struct target) { path, l->lineno, xstrdup(l->module),
+                                                 control_fails(l->control, "module_unknown") };
 }
 
 /* --- the checks ---------------------------------------------------------- */
@@ -1768,8 +1770,30 @@ int main(int argc, char **argv)
                 fputc('\n', out);
         }
         if (migrating) {
+                bool refused = false;
+
+                /* A patch that would leave no one able to log in is not printed. */
+                if (n_targets > 0 && module_installed("pam_slinit.so") == 0) {
+                        for (size_t i = 0; i < n_targets; i++)
+                                refused = refused || targets[i].locks_out;
+                        fprintf(stderr, "slpam-audit: pam_slinit.so is not installed; %s\n",
+                                refused ? "a line that needs it would fail every login, so no diff is "
+                                          "printed: install it first" :
+                                          "install it before applying the diff, or logins get no session");
+                }
+                if (refused) {
+                        for (size_t i = 0; i < n_targets; i++) {
+                                free(targets[i].path);
+                                free(targets[i].module);
+                        }
+                        free(targets);
+                        targets = NULL;
+                        n_targets = 0;
+                }
                 by_hand = migrate(&changed, &files);
-                if (changed == 0 && by_hand == 0)
+                if (refused)
+                        by_hand = 1;
+                else if (changed == 0 && by_hand == 0)
                         fprintf(stderr, "slpam-audit: nothing to migrate: no session stack names "
                                 "pam_elogind.so or pam_systemd.so\n");
                 else if (changed > 0)

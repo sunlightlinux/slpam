@@ -124,6 +124,17 @@ refuses to change a link.
 A
 .Ql -session
 line whose module is not installed is left alone: it registers nothing.
+When
+.Nm pam_slinit.so
+is not installed under the root and one of the lines to change would then
+fail the login
+.Po
+.Cm required
+and the like
+.Pc ,
+no diff is printed and the exit status is 1; under
+.Cm optional
+the diff is printed with a note to install the module first.
 A line whose module is on a continuation line is not rewritten; it is
 named on standard error, to be changed by hand.
 .Pp
