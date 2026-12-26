@@ -513,6 +513,20 @@ with its leader.
   the OSC `start` sequence. This module logs it and carries on: a marker
   for the terminal's benefit is not worth a refused login.
 
+- **No login daemon.** `pam_systemd` returns success without a session
+  when `/run/systemd/seats` is not there, that is, when logind is not
+  running. This module returns `PAM_SESSION_ERR`: a stack that can do
+  without a session says so, with `-session optional`, and one that
+  cannot must not be told there is one.
+- **How long a call may take.** `pam_systemd` waits up to two minutes for
+  `CreateSession`; this module 25 seconds for each call
+  (`SLPAM_CALL_TIMEOUT_MS`), D-Bus's own default.
+- **PAM data.** What the module keeps between open and close is under
+  `slinit.` names, not `systemd.session-fd` and the like, which are
+  `pam_systemd`'s own. It reads the `systemd.` limits and
+  `systemd-user-record-<user>`, which are meant for it, but does not leave
+  a record it loaded under that name for later modules, as `pam_systemd`
+  does: Sunlight has none that reads it.
 - **Release.** `pam_systemd` no longer reads `existing` and releases
   whatever `XDG_SESSION_ID` names. This module releases only a session it
   created: slinit-logind lets root release any session, and matches an
