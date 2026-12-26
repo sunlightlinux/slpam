@@ -93,7 +93,8 @@ that start `slinit.` so that a stack loading both this module and
 | `slinit.session-id` | The id of a session *this handle created* (never an existing one) | `release_created()`, at close or on a failed open |
 | `slinit.session-varlink` | Set when that session was created over Varlink, so it is released over Varlink | `release_created()`, with the id |
 | `slinit.inhibit-fd` | The inhibitor lock | Replacing the entry closes it |
-| `slinit.applied` | Set when the user record's umask, nice level and resource limits were applied, which must not happen twice | Nothing to clean up |
+| `slinit.applied` | Which line of the stack applied the user record's umask and resource limits (its `argv`, compared and never read), so that a second line does not and a second open does | At close |
+| `slinit.nice` | Set when the user record's nice level was applied, which must not happen twice | Nothing to clean up |
 | `slinit.osc-context-fd` | An `O_PATH` fd of the terminal the start marker went to | `slpam_marker_close()`, or PAM at `pam_end` |
 | `slinit.osc-context-id` | The 128-bit id that marker carried | `slpam_marker_close()`, or PAM at `pam_end` |
 | `slinit.session-fd` | An old logind's session FIFO (elogind, logind before v258), kept because closing it ends the session | `close_session_fifo()`, after the release at close or on a failed open; never at `pam_end` |

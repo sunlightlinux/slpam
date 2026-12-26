@@ -684,6 +684,55 @@ class UserRecord(Case):
             self.assertEqual((r.umask, r.rlimits["NOFILE"]), (0o077, (100, hard)),
                              "the second line, with the daemon's answer %s" % mode)
 
+    def test_a_second_line_with_the_same_arguments_is_not_a_new_open(self):
+        # Told apart from the first line running again by what libpam
+        # passes, not by what the arguments say.
+        hard = self.login().rlimits["NOFILE"][1]
+        self.record({"umask": 0o022, "resourceLimits": {"RLIMIT_NOFILE": {"cur": 200, "max": hard}}})
+        for mode in ("ok", "busy", "denied"):
+            r = self.login(mode=mode, options="debug", between=["umask=077", "nofile=100"], second="debug")
+            self.assertEqual((r.umask, r.rlimits["NOFILE"]), (0o077, (100, hard)),
+                             "the second line, with the daemon's answer %s" % mode)
+
+    def again(self, mode, options, args, stack, record, fail=False):
+        """The umask, soft NOFILE and nice steps of a login opened twice.
+
+        stack is what pam_umask and pam_limits, ahead of the module, set at
+        each open; record is the user record's. fail: a module after this
+        one fails the open, with the session there.
+        """
+        if not hasattr(self, "base"):
+            self.base = self.login()  # before there is a record
+        hard = self.base.rlimits["NOFILE"][1]
+        self.record({"umask": record[0], "niceLevel": 3,
+                     "resourceLimits": {"RLIMIT_NOFILE": {"cur": record[1], "max": hard}}})
+        r = self.login(mode=mode, options=options, args=args,
+                       data=["umask=%03o" % stack[0], "nofile=%d" % stack[1]],
+                       between=["fail"] if fail else ())
+        return r, (r.umask, r.rlimits["NOFILE"][0], r.nice - self.base.nice)
+
+    def test_the_record_applies_again_after_a_close(self):
+        for options in ("", "debug"):
+            for stack, record in (((0o022, 500), (0o077, 100)), ((0o077, 100), (0o022, 200))):
+                r, got = self.again("ok", options, ["--reopen", "1"], stack, record)
+                self.assertEqual((r.opened, len(r.called("CreateSessionWithPIDFD"))), (PAM_SUCCESS, 2))
+                self.assertEqual(got, record + (3,), "the second open, options %r" % options)
+
+    def test_the_record_applies_again_after_a_failed_open(self):
+        for mode, fail, creates in (("denied", False, 2), ("ok", True, 1)):
+            for options in ("", "debug"):
+                r, got = self.again(mode, options, ["--retry", "1"], (0o022, 500), (0o077, 100), fail)
+                self.assertNotEqual(r.opened, PAM_SUCCESS)
+                self.assertEqual(len(r.called("CreateSessionWithPIDFD")), creates)
+                self.assertEqual(got, (0o077, 100, 3), "the second open, mode %s options %r" % (mode, options))
+            # A record that allows more than the stack: a line with
+            # arguments is known to run again and applies it in full. One
+            # without could be a second such line, and only takes away.
+            r, got = self.again(mode, "debug", ["--retry", "1"], (0o077, 100), (0o022, 200), fail)
+            self.assertEqual(got, (0o022, 200, 3))
+            r, got = self.again(mode, "", ["--retry", "1"], (0o077, 100), (0o022, 200), fail)
+            self.assertEqual(got, (0o077, 100, 3))
+
     def test_the_record_decides_the_second_lines_capabilities_too(self):
         if os.geteuid() != 0:
             self.skipTest("changing capability sets needs root")

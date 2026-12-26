@@ -285,6 +285,78 @@ static int apply_record_environment(pam_handle_t *handle, const struct slpam_opt
         return PAM_SUCCESS;
 }
 
+enum record_turn {
+        RECORD_APPLY,   /* the first line of this open: the record as it is */
+        RECORD_TIGHTEN, /* perhaps not the first: only what takes away */
+        RECORD_DONE,    /* a later line of the same open: nothing */
+};
+
+/*
+ * Whether this line is the one to apply the record's umask and limits. A
+ * second line of the module must not undo what pam_umask or pam_limits
+ * restricted after the first; an application that opens the session again,
+ * after a close or a failed open, has run those once more, and the record
+ * must apply after them again. libpam does not tell a module which of the
+ * two it is seeing.
+ *
+ * A close forgets the mark. For the rest, the mark is the argv of the line
+ * that applied: libpam parses the stack once for a handle and hands a line
+ * the same array each time, a line of its own to each, whatever the
+ * arguments say. A line runs at most once in an open, so that line running
+ * again is a new open. All lines without arguments get NULL, though: when
+ * one of those applied and one runs now, it may be either, and it takes the
+ * stricter of the record and what is in force, which is wrong for neither.
+ */
+static enum record_turn record_turn(pam_handle_t *handle, int argc, const char **argv, bool session_open)
+{
+        static const char no_arguments = 0;
+        const void *line = argc > 0 && argv != NULL ? (const void *) argv : &no_arguments, *mark = NULL;
+
+        if (pam_get_data(handle, SLPAM_DATA_APPLIED, &mark) != PAM_SUCCESS || mark == NULL) {
+                /* An address to compare with, never read through. */
+                (void) pam_set_data(handle, SLPAM_DATA_APPLIED, (void *) (uintptr_t) line, NULL);
+                /* The session is open and the record was not there then: it is no longer the first. */
+                return session_open ? RECORD_TIGHTEN : RECORD_APPLY;
+        }
+        if (mark != line)
+                return RECORD_DONE;
+        return line == &no_arguments ? RECORD_TIGHTEN : RECORD_APPLY;
+}
+
+/* The record's umask and resource limits; tighten: never more than is allowed now. */
+static void apply_record_limits(pam_handle_t *handle, const struct slpam_options *o,
+                                const struct slpam_user_record *rec, bool tighten)
+{
+        if (rec->have_umask) {
+                mode_t mask = rec->umask & 07777, old = umask(mask);
+
+                if (tighten)
+                        umask(mask |= old);
+                if (o->debug)
+                        pam_syslog(handle, LOG_DEBUG, "umask %04o from the user record", (unsigned) mask);
+        }
+        for (int i = 0; i < SLPAM_RLIMIT_COUNT; i++) {
+                struct rlimit want = rec->rlimit[i], now;
+                int e;
+
+                if (!rec->have_rlimit[i])
+                        continue;
+                /* RLIM_INFINITY is the largest rlim_t. */
+                if (tighten && getrlimit(slpam_rlimit_resource(i), &now) == 0) {
+                        if (now.rlim_max < want.rlim_max)
+                                want.rlim_max = now.rlim_max;
+                        if (now.rlim_cur < want.rlim_cur)
+                                want.rlim_cur = now.rlim_cur;
+                }
+                e = setrlimit_closest(slpam_rlimit_resource(i), &want);
+                if (e < 0)
+                        pam_syslog(handle, LOG_ERR, "cannot set %s, ignoring: %s", slpam_rlimit_name(i),
+                                   strerror(-e));
+                else if (o->debug)
+                        pam_syslog(handle, LOG_DEBUG, "%s from the user record", slpam_rlimit_name(i));
+        }
+}
+
 /*
  * The other half, the process itself: umask, the nice level, the resource
  * limits, then the capability sets, the record's over the module's
@@ -293,30 +365,28 @@ static int apply_record_environment(pam_handle_t *handle, const struct slpam_opt
  * control, such a login goes on, and what the administrator took from the
  * user must not come back with it.
  *
- * The capability sets apply on every line of this module, the rest of the
- * record on the first that has the record, whether or not it opened a
- * session: nice() adds, and what pam_umask or pam_limits restricted since
- * must stay so. caps_only is for a line that finds the session opened by
- * one before it.
+ * The capability sets apply on every line of this module. The record's
+ * umask and limits apply once for each time the application opens the
+ * session (record_turn()), and its nice level once for a handle: nice()
+ * adds, and a session closed and opened again has it already.
+ *
+ * argv is what libpam gave this line; session_open is for a line that finds
+ * the session opened before it.
  */
 static void apply_process_settings(pam_handle_t *handle, const struct slpam_options *o,
-                                   const struct slpam_user_record *rec, bool caps_only)
+                                   const struct slpam_user_record *rec, int argc, const char **argv,
+                                   bool session_open)
 {
         uint64_t ambient = o->capability_ambient_set, bounding = o->capability_bounding_set;
-        const void *applied = NULL;
 
         if (rec != NULL) {
-                if (pam_get_data(handle, SLPAM_DATA_APPLIED, &applied) == PAM_SUCCESS && applied != NULL)
-                        caps_only = true;
-                if (!caps_only)
-                        (void) pam_set_data(handle, SLPAM_DATA_APPLIED, (void *) "applied", NULL);
-                if (rec->have_umask && !caps_only) {
-                        umask(rec->umask & 07777);
-                        if (o->debug)
-                                pam_syslog(handle, LOG_DEBUG, "umask %04o from the user record",
-                                           (unsigned) rec->umask);
-                }
-                if (rec->have_nice && !caps_only) {
+                const enum record_turn turn = record_turn(handle, argc, argv, session_open);
+                const void *niced = NULL;
+
+                if (turn != RECORD_DONE)
+                        apply_record_limits(handle, o, rec, turn == RECORD_TIGHTEN);
+                if (rec->have_nice && !session_open && pam_get_data(handle, SLPAM_DATA_NICE, &niced) != PAM_SUCCESS) {
+                        (void) pam_set_data(handle, SLPAM_DATA_NICE, (void *) "nice", NULL);
                         errno = 0;
                         if (nice(rec->nice_level) == -1 && errno != 0)
                                 pam_syslog(handle, LOG_WARNING, "cannot set the nice level to %d, ignoring: %s",
@@ -324,18 +394,6 @@ static void apply_process_settings(pam_handle_t *handle, const struct slpam_opti
                         else if (o->debug)
                                 pam_syslog(handle, LOG_DEBUG, "nice level %d from the user record",
                                            rec->nice_level);
-                }
-                for (int i = 0; i < SLPAM_RLIMIT_COUNT && !caps_only; i++) {
-                        int e;
-
-                        if (!rec->have_rlimit[i])
-                                continue;
-                        e = setrlimit_closest(slpam_rlimit_resource(i), &rec->rlimit[i]);
-                        if (e < 0)
-                                pam_syslog(handle, LOG_ERR, "cannot set %s, ignoring: %s", slpam_rlimit_name(i),
-                                           strerror(-e));
-                        else if (o->debug)
-                                pam_syslog(handle, LOG_DEBUG, "%s from the user record", slpam_rlimit_name(i));
                 }
                 if (rec->capability_ambient_set != SLPAM_CAPS_UNSET)
                         ambient = rec->capability_ambient_set;
@@ -759,7 +817,7 @@ static void acquire_inhibit_lock(pam_handle_t *handle, const struct slpam_option
  * apply, or the record's where it has them, whether or not a line before
  * it opened the session. False when no session is open.
  */
-static bool open_again(pam_handle_t *handle, const struct slpam_options *o)
+static bool open_again(pam_handle_t *handle, const struct slpam_options *o, int argc, const char **argv)
 {
         struct slpam_user_record record = { 0 };
         const struct passwd *pw = NULL;
@@ -774,7 +832,7 @@ static bool open_again(pam_handle_t *handle, const struct slpam_options *o)
         if (pam_get_user(handle, &user, NULL) == PAM_SUCCESS && !slpam_empty(user))
                 pw = pam_modutil_getpwnam(handle, user);
         have_record = pw != NULL && load_user_record(handle, o, user, pw, &record);
-        apply_process_settings(handle, o, have_record ? &record : NULL, true);
+        apply_process_settings(handle, o, have_record ? &record : NULL, argc, argv, true);
         slpam_user_record_free(&record);
         return true;
 }
@@ -794,20 +852,20 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
 
         parse_args(handle, argc, argv, &o);
 
-        if (open_again(handle, &o))
+        if (open_again(handle, &o, argc, argv))
                 return PAM_SUCCESS;
 
         if (pam_get_user(handle, &user, NULL) != PAM_SUCCESS || slpam_empty(user)) {
                 pam_syslog(handle, LOG_ERR, "no user name");
                 /* As below, at out: with `optional` the login may go on. */
-                apply_process_settings(handle, &o, NULL, true);
+                apply_process_settings(handle, &o, NULL, argc, argv, false);
                 return PAM_SESSION_ERR;
         }
         /* libpam sizes the buffer and keeps the entry for the handle's life. */
         pw = pam_modutil_getpwnam(handle, user);
         if (pw == NULL) {
                 pam_syslog(handle, LOG_ERR, "no such user: %s", user);
-                apply_process_settings(handle, &o, NULL, true);
+                apply_process_settings(handle, &o, NULL, argc, argv, false);
                 return PAM_USER_UNKNOWN;
         }
 
@@ -952,7 +1010,7 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
                 r = apply_record_environment(handle, &o, have_record ? &record : NULL);
         }
         if (r == PAM_SUCCESS) {
-                apply_process_settings(handle, &o, have_record ? &record : NULL, false);
+                apply_process_settings(handle, &o, have_record ? &record : NULL, argc, argv, false);
                 if (on_tty)
                         slpam_marker_open(handle, &o, pw, session_id);
         }
@@ -995,7 +1053,7 @@ out:
                  */
                 if (!record_tried)
                         (void) apply_record_environment(handle, &o, have_record ? &record : NULL);
-                apply_process_settings(handle, &o, have_record ? &record : NULL, false);
+                apply_process_settings(handle, &o, have_record ? &record : NULL, argc, argv, false);
         }
         free(area);
         free(extra);
@@ -1020,6 +1078,8 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_close_session(pam_handle_t *handle, int flags
         (void) flags;
         parse_args(handle, argc, argv, &o);
 
+        /* The next open on this handle is a new one: the user record applies to it. */
+        (void) pam_set_data(handle, SLPAM_DATA_APPLIED, NULL, NULL);
         slpam_marker_close(handle, &o);
         /* Replacing the entry runs its cleanup, which closes the lock. */
         (void) pam_set_data(handle, SLPAM_DATA_INHIBIT_FD, NULL, NULL);

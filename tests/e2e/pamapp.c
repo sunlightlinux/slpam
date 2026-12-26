@@ -9,7 +9,7 @@
  *   pamapp USER CONFDIR REPORT [--tty T] [--rhost H] [--ruser U]
  *          [--display D] [--env K=V]... [--cycles N] [--flags F] [--opens N]
  *          [--leave 1] [--child R] [--linger 1] [--pause 1] [--setcred 1]
- *          [--endchild 1] [--service S]
+ *          [--endchild 1] [--service S] [--reopen 1] [--retry N]
  *
  * --service is the PAM service to start, instead of "svc".
  * --flags is passed to pam_open_session (PAM_SILENT is 0x8000); --opens
@@ -27,7 +27,10 @@
  * user's shell, which ends the handle with PAM_DATA_SILENT as login's and
  * su's do. This one has first closed every fd above stdio and opened others
  * of its own, which those do not do, but an application may; "endchild N"
- * is how many of its own it lost by that.
+ * is how many of its own it lost by that. --reopen 1 closes the session
+ * after the open and opens it again on the same handle, before anything is
+ * reported; --retry N calls pam_open_session() up to N times more while it
+ * fails.
  *
  * Arguments are passed through byte for byte, so a test can hand the
  * module a string that is not UTF-8.
@@ -156,7 +159,7 @@ struct args {
         const char *user, *confdir, *tty, *rhost, *ruser, *display, *child, *service;
         int leave, linger, pause, setcred, endchild;
         const char *env[32];
-        int n_env, cycles, flags, opens;
+        int n_env, cycles, flags, opens, reopen, retry;
 };
 
 static int one_login(const struct args *a, int verbose)
@@ -187,6 +190,13 @@ static int one_login(const struct args *a, int verbose)
         r = pam_open_session(h, a->flags);
         for (int i = 1; r == PAM_SUCCESS && i < a->opens; i++)
                 r = pam_open_session(h, a->flags);
+        for (int i = 0; r != PAM_SUCCESS && i < a->retry; i++)
+                r = pam_open_session(h, a->flags);
+        if (r == PAM_SUCCESS && a->reopen) {
+                r = pam_close_session(h, 0);
+                if (r == PAM_SUCCESS)
+                        r = pam_open_session(h, a->flags);
+        }
         opened = open_fds();
         if (verbose) {
                 char **env = pam_getenvlist(h);
@@ -299,6 +309,10 @@ int main(int argc, char **argv)
                         a.leave = atoi(argv[i + 1]);
                 else if (strcmp(argv[i], "--opens") == 0)
                         a.opens = atoi(argv[i + 1]);
+                else if (strcmp(argv[i], "--reopen") == 0)
+                        a.reopen = atoi(argv[i + 1]);
+                else if (strcmp(argv[i], "--retry") == 0)
+                        a.retry = atoi(argv[i + 1]);
                 else if (strcmp(argv[i], "--cycles") == 0)
                         a.cycles = atoi(argv[i + 1]);
                 else

@@ -189,11 +189,20 @@ away must not depend on slinit-logind being there, nor on the user, who
 owns the directory an area's runtime directory is made in. `pam_systemd`
 skips them when it fails; it does not fail, though, when there is no
 logind at all. Root is no exception: an ssh login to repair a machine whose
-slinit-logind is down has the bounding set of `sshd`'s line. The umask,
-the nice level and the resource limits of the user record are applied once
-for a handle (`slinit.applied`): the nice level adds up, and a second line
-of the module must not undo what `pam_umask` or `pam_limits` restricted
-between the two.
+slinit-logind is down has the bounding set of `sshd`'s line. The nice level
+adds up, so it is applied once for a handle (`slinit.nice`). The umask and
+the resource limits of the user record are applied once for each open
+(`slinit.applied`): a second line of the module must not undo what
+`pam_umask` or `pam_limits` restricted between the two, and an application
+that opens the session again, after a close or a failed open, runs those
+again, so the record applies after them again. The module tells the two
+apart by the `argv` array libpam passes: one for each line, and the same
+one each time while libpam keeps the parsed stack. Lines without arguments
+all get `NULL`; when one of them runs after another in the same handle with
+no close between, only what is stricter than the settings in force is
+applied. An application that sets `PAM_SERVICE` between a failed open and
+the next one has the stack parsed anew, and there the module may take one
+line for another.
 
 Class `none`, from `class=none` or `XDG_SESSION_CLASS=none`, registers
 nothing and succeeds.

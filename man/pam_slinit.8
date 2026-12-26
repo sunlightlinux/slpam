@@ -140,8 +140,11 @@ Capability sets given with the two
 arguments are applied to this process, for the session to inherit.
 They are all that a second line of this module in a stack adds when the
 first one opened the session.
-The user record's umask, nice level and limits are applied once, by the
-first line, whether or not it opened one.
+The user record's umask and limits are applied by the first line, whether
+or not it opened one, and again when the application opens the session
+again; its nice level once.
+A later line without arguments, after a first without any, may still make
+them stricter, never less strict.
 .It
 For a
 .Ql tty
