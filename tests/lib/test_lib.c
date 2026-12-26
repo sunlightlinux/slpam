@@ -1128,6 +1128,17 @@ static void test_notify(void)
         CHECK_EQ(sd_pid_notify(1, 0, "MAINPID=1"), 1);
         CHECK(recv_dgram(fd, buf, sizeof(buf), NULL, NULL) > 0);
         CHECK_STR(buf, "MAINPID=1");
+        /* The same with a descriptor: only the credentials are given up. */
+        CHECK_EQ(pipe(p), 0);
+        n = 0;
+        CHECK_EQ(sd_pid_notify_with_fds(1, 0, "FDSTORE=1", &p[0], 1), 1);
+        CHECK(recv_dgram(fd, buf, sizeof(buf), fds, &n) > 0);
+        CHECK_STR(buf, "FDSTORE=1");
+        CHECK_EQ(n, 1);
+        if (n == 1)
+                close(fds[0]);
+        close(p[0]);
+        close(p[1]);
         CHECK_EQ(sd_pid_notifyf(0, 0, "X=%d", 1), 1);
         CHECK(recv_dgram(fd, buf, sizeof(buf), NULL, NULL) > 0);
 

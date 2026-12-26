@@ -504,10 +504,12 @@ SL_PUBLIC int sd_pid_notify_with_fds(pid_t pid, int unset_environment, const cha
                 r = 1;
                 goto out;
         }
-        /* Not allowed to claim that pid: send as ourselves instead. */
-        if (creds && (errno == EPERM || errno == ESRCH) && n_fds == 0) {
-                mh.msg_control = NULL;
-                mh.msg_controllen = 0;
+        /* Not allowed to claim that pid: send as ourselves instead. The
+         * descriptors come first in the control data and stay. */
+        if (creds && (errno == EPERM || errno == ESRCH)) {
+                mh.msg_controllen -= CMSG_SPACE(sizeof(struct ucred));
+                if (mh.msg_controllen == 0)
+                        mh.msg_control = NULL;
                 if (sendmsg(fd, &mh, MSG_NOSIGNAL) >= 0) {
                         r = 1;
                         goto out;
