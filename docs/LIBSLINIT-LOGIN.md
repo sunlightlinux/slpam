@@ -172,6 +172,19 @@ On purpose, and invisible to a program that uses the calls as documented:
 - **No path can be redirected at run time.** The test build reads its
   files under a fixture root; in the shipped library that root is a
   compile-time empty string.
+- **`NOTIFY_SOCKET` may be an `AF_VSOCK` address**, as in systemd since
+  253 and sd_notify(3): `vsock:CID:PORT`, by which a virtual machine
+  tells its host that it is up. The CID is a number, `hypervisor`,
+  `local` or `host`, and is required. The message goes as a datagram, or
+  where there are none (QEMU) over a connection of packets or a stream;
+  `vsock-dgram:`, `vsock-seqpacket:` and `vsock-stream:` insist on one.
+  It is sent from a port below 1024 when the caller may bind one. Only
+  the text travels: descriptors and another process's pid are dropped, and
+  the call still answers 1, as systemd's does. On a connection the call
+  returns once the host has read the message and closed; a host that has
+  not after 10 seconds is `-ETIMEDOUT`, where systemd waits on, and one
+  that sends something back is `-EPROTO`. An address of no kind known is
+  `-EINVAL`, libelogind's error, where systemd now says `-EPROTO`.
 - **`LISTEN_PIDFDID` is checked**, and unset with the other `LISTEN_*`
   variables, as in systemd since 259. slinit sets it next to
   `LISTEN_PID` where the kernel has pidfs (Linux 6.9). When it names
@@ -236,7 +249,7 @@ either, which is right while slinit-logind grants no extra devices.
 
 | Command | What it shows |
 |---|---|
-| `make test-lib` | Every call against a fixture `/run/systemd` and `/proc`, real sockets for notify, a captured syslog, a real child process for the pidfd calls (alive, killed between the answer and the check, reaped); plain and under ASan and UBSan (`tests/lib/test_lib.c`) |
+| `make test-lib` | Every call against a fixture `/run/systemd` and `/proc`, real sockets for notify, a captured syslog, a real child process for the pidfd calls (alive, killed between the answer and the check, reaped); plain and under ASan and UBSan (`tests/lib/test_lib.c`). The vsock notifications need the kernel's loopback (module `vsock_loopback`) and a container that allows `AF_VSOCK`: Docker's default seccomp profile does not, and the program says that it skipped them |
 | `make check-lib` | The library exports exactly the symbols and versions of `lib/libslinit-login.sym`, nothing else, has its soname, and needs only libc |
 | `tests/lib/differential.sh LIBELOGIND` | The libelogind 252 calls only (libelogind has none of the newer ones to compare): the same questions to libelogind and to this library on a fixture tree mounted over `/run/systemd`, then the journal and sd-daemon calls by what reaches `/dev/log` and `NOTIFY_SOCKET`; every line compared. Needs unprivileged user namespaces |
 | `tests/lib/differential -p LIB` | Every `sd_pid_*` question about every process in `/proc`, for comparing two libraries on a live system |

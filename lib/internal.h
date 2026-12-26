@@ -13,7 +13,10 @@
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
+#include <sys/socket.h>
 #include <sys/types.h>
+#include <sys/un.h>
 
 #define SL_PUBLIC __attribute__((visibility("default")))
 
@@ -32,6 +35,8 @@ extern const char *sl_fdinfo_dir;
 /* Called by the sd_pidfd_* calls between answering for the pid and
  * checking that the pidfd still refers to it, when set. */
 extern void (*sl_pidfd_hook)(pid_t pid);
+/* How long a notification waits for a vsock peer, in microseconds. */
+extern uint64_t sl_vsock_timeout;
 #else
 #define sl_root ""
 #define sl_fdinfo_dir "/proc/self/fdinfo"
@@ -90,6 +95,39 @@ int sl_pid_cgroup(pid_t pid, char **ret);
  * without the file, or -ENOSYS when /proc is not procfs; -errno. The
  * path is taken as given, not under sl_root. */
 int sl_proc_field(const char *path, const char *key, char **ret);
+
+/* The kernel's struct sockaddr_vm, whose header musl systems need not
+ * have installed. */
+struct sl_sockaddr_vm {
+        sa_family_t family;
+        uint16_t reserved;
+        uint32_t port, cid;
+        uint8_t flags, zero[3];
+};
+
+#define SL_CID_HYPERVISOR 0U
+#define SL_CID_LOCAL      1U
+#define SL_CID_HOST       2U
+#define SL_VSOCK_ANY      UINT32_MAX /* any CID, any port */
+
+struct sl_notify_addr {
+        union {
+                struct sockaddr sa;
+                struct sockaddr_un un;
+                struct sl_sockaddr_vm vm;
+        } u;
+        socklen_t len;
+        int type; /* the SOCK_* the address asks for, 0 when it does not */
+};
+
+/*
+ * The address a NOTIFY_SOCKET names, opening nothing: "/path", "@name" for
+ * an abstract socket, or vsock:CID:PORT, where vsock-stream, vsock-dgram
+ * and vsock-seqpacket ask for that type. -EINVAL for anything else and for
+ * a vsock address without a CID; -ERANGE for a CID or port beyond 32 bits;
+ * -ENAMETOOLONG for a path that does not fit.
+ */
+int sl_notify_address(const char *s, struct sl_notify_addr *ret);
 
 /* Sets *ret to a malloc'd copy of s; -ENOMEM. */
 int sl_strdup_to(char **ret, const char *s);

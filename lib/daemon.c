@@ -467,36 +467,239 @@ SL_PUBLIC int sd_is_mq(int fd, const char *path)
  * was sent before. Unprivileged, the kernel caps it (net.core.wmem_max). */
 #define NOTIFY_SNDBUF (8 * 1024 * 1024)
 
-/* The address NOTIFY_SOCKET names: a path, or "@name" for an abstract
- * socket. 0 and nothing when it is unset. */
-static int notify_address(struct sockaddr_un *sa, socklen_t *len)
-{
-        const char *e = secure_getenv("NOTIFY_SOCKET");
-        size_t l;
+/* How long a vsock peer may take to read a message and close, or to make
+ * room for one. systemd waits for as long as it takes; a host that never
+ * closes would then hold up the guest's service for good. */
+#ifdef SLLOGIN_TESTING
+uint64_t sl_vsock_timeout = 10 * 1000000ULL;
+#else
+#define sl_vsock_timeout (10 * 1000000ULL)
+#endif
 
-        if (!e)
-                return 0;
-        l = strlen(e);
+static int vsock_number(const char *s, uint32_t *ret)
+{
+        unsigned long long v;
+        int r = sl_atou64_sd(s, &v);
+
+        if (r < 0)
+                return r;
+        if (v > UINT32_MAX)
+                return -ERANGE;
+        *ret = (uint32_t)v;
+        return 0;
+}
+
+static int vsock_address(const char *s, int type, struct sl_notify_addr *ret)
+{
+        static const struct {
+                const char *name;
+                uint32_t cid;
+        } names[] = {
+                { "hypervisor", SL_CID_HYPERVISOR },
+                { "local", SL_CID_LOCAL },
+                { "host", SL_CID_HOST },
+        };
+        const char *colon = strchr(s, ':');
+        uint32_t cid = SL_VSOCK_ANY, port;
+        char word[32];
+        size_t l;
+        int r;
+
+        if (!colon)
+                return -EINVAL;
+        r = vsock_number(colon + 1, &port);
+        if (r < 0)
+                return r;
+        if (port == SL_VSOCK_ANY)
+                return -EINVAL;
+        l = (size_t)(colon - s);
+        if (l == 0 || l >= sizeof(word))
+                return -EINVAL;
+        memcpy(word, s, l);
+        word[l] = '\0';
+        for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+                if (strcmp(word, names[i].name) == 0)
+                        cid = names[i].cid;
+        if (cid == SL_VSOCK_ANY && strcmp(word, "any") != 0 && strcmp(word, "-1") != 0) {
+                r = vsock_number(word, &cid);
+                if (r < 0)
+                        return r;
+        }
+        /* An address to listen on, not one to send to. */
+        if (cid == SL_VSOCK_ANY)
+                return -EINVAL;
+        memset(ret, 0, sizeof(*ret));
+        ret->u.vm.family = AF_VSOCK;
+        ret->u.vm.cid = cid;
+        ret->u.vm.port = port;
+        ret->len = sizeof(ret->u.vm);
+        ret->type = type;
+        return 0;
+}
+
+int sl_notify_address(const char *e, struct sl_notify_addr *ret)
+{
+        static const struct {
+                const char *prefix;
+                int type;
+        } vsock[] = {
+                { "vsock:", 0 },
+                { "vsock-stream:", SOCK_STREAM },
+                { "vsock-dgram:", SOCK_DGRAM },
+                { "vsock-seqpacket:", SOCK_SEQPACKET },
+        };
+        size_t l = strlen(e);
+
+        for (size_t i = 0; i < sizeof(vsock) / sizeof(vsock[0]); i++) {
+                size_t pl = strlen(vsock[i].prefix);
+
+                if (strncmp(e, vsock[i].prefix, pl) == 0)
+                        return vsock_address(e + pl, vsock[i].type, ret);
+        }
         if ((e[0] != '/' && e[0] != '@') || l < 2)
                 return -EINVAL;
-        if (l >= sizeof(sa->sun_path))
+        if (l >= sizeof(ret->u.un.sun_path))
                 return e[0] == '@' ? -EINVAL : -ENAMETOOLONG;
-        memset(sa, 0, sizeof(*sa));
-        sa->sun_family = AF_UNIX;
-        memcpy(sa->sun_path, e, l);
-        if (e[0] == '@') {
-                sa->sun_path[0] = '\0';
-                *len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + l);
-        } else
-                *len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + l + 1);
-        return 1;
+        memset(ret, 0, sizeof(*ret));
+        ret->u.un.sun_family = AF_UNIX;
+        memcpy(ret->u.un.sun_path, e, l);
+        ret->len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + l);
+        if (e[0] == '@')
+                ret->u.un.sun_path[0] = '\0';
+        else
+                ret->len++;
+        return 0;
+}
+
+/*
+ * Waits for events (or an error or hangup) on fd: 1, 0 once timeout
+ * microseconds have passed (UINT64_MAX: never), -errno. An interrupted
+ * poll waits only for what is left.
+ */
+static int wait_fd(int fd, short events, uint64_t timeout, short *revents)
+{
+        struct pollfd p = { .fd = fd, .events = events };
+        uint64_t deadline = UINT64_MAX;
+        struct timespec now;
+
+        if (timeout != UINT64_MAX && clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
+                uint64_t t = (uint64_t) now.tv_sec * 1000000 + (uint64_t) now.tv_nsec / 1000;
+
+                deadline = timeout > UINT64_MAX - 1 - t ? UINT64_MAX - 1 : t + timeout;
+        }
+        for (;;) {
+                uint64_t left = timeout;
+                int ms, n;
+
+                if (deadline != UINT64_MAX && clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
+                        uint64_t t = (uint64_t) now.tv_sec * 1000000 + (uint64_t) now.tv_nsec / 1000;
+
+                        left = deadline > t ? deadline - t : 0;
+                }
+                /* Rounded up to whole milliseconds; capped where poll's int ends. */
+                ms = left == UINT64_MAX ? -1 :
+                     left / 1000 >= (uint64_t) INT_MAX ? INT_MAX : (int) ((left + 999) / 1000);
+                n = poll(&p, 1, ms);
+                if (n < 0 && errno == EINTR)
+                        continue;
+                *revents = p.revents;
+                return n < 0 ? -errno : n;
+        }
+}
+
+/* Not supported, in the ways socket() says so for a vsock type. */
+static bool vsock_unsupported(int e)
+{
+        return e == ENODEV || e == EOPNOTSUPP || e == ESOCKTNOSUPPORT ||
+               e == EPROTONOSUPPORT || e == EAFNOSUPPORT || e == EPFNOSUPPORT;
+}
+
+/*
+ * state to a vsock address, as systemd sends it: for a host to learn that
+ * its guest is up. A datagram, or where the hypervisor has none (QEMU) and
+ * the address does not insist, a connection whose end is the end of the
+ * message, waited for so that the message is not lost if the machine or
+ * process goes away next. Neither credentials nor descriptors can travel;
+ * the receiver knows the sender by its CID, and by a port below 1024 that
+ * it is privileged.
+ */
+static int vsock_send(const struct sl_notify_addr *a, const char *state)
+{
+        const struct timeval tv = { .tv_sec = (time_t)(sl_vsock_timeout / 1000000),
+                                    .tv_usec = (suseconds_t)(sl_vsock_timeout % 1000000) };
+        struct sl_sockaddr_vm from = { .family = AF_VSOCK, .cid = SL_VSOCK_ANY, .port = 1023 };
+        int type = a->type ? a->type : SOCK_DGRAM, fd, r;
+        size_t len = strlen(state), sent = 0;
+        short revents = 0;
+        ssize_t n;
+        char c;
+
+        fd = socket(AF_VSOCK, type | SOCK_CLOEXEC, 0);
+        if (fd < 0 && a->type == 0 && vsock_unsupported(errno)) {
+                type = SOCK_SEQPACKET;
+                fd = socket(AF_VSOCK, type | SOCK_CLOEXEC, 0);
+                if (fd < 0 && vsock_unsupported(errno)) {
+                        type = SOCK_STREAM;
+                        fd = socket(AF_VSOCK, type | SOCK_CLOEXEC, 0);
+                }
+        }
+        if (fd < 0)
+                return -errno;
+
+        /* Unprivileged, any port will do. */
+        do
+                r = bind(fd, (const struct sockaddr *)&from, sizeof(from)) < 0 ? -errno : 0;
+        while (r == -EADDRINUSE && --from.port > 0);
+        if (r < 0 && r != -EACCES && r != -EPERM)
+                goto out;
+        if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) < 0) {
+                r = -errno;
+                goto out;
+        }
+        /* The kernel gives up connecting after two seconds. */
+        if (type != SOCK_DGRAM && connect(fd, &a->u.sa, a->len) < 0) {
+                r = -errno;
+                goto out;
+        }
+        do {
+                n = type == SOCK_DGRAM ?
+                        sendto(fd, state, len, MSG_NOSIGNAL, &a->u.sa, a->len) :
+                        send(fd, state + sent, len - sent, MSG_NOSIGNAL);
+                if (n < 0) {
+                        r = errno == EAGAIN ? -ETIMEDOUT : -errno;
+                        goto out;
+                }
+                sent += (size_t)n;
+                if (sent < len && (type != SOCK_STREAM || n == 0)) {
+                        r = -EIO;
+                        goto out;
+                }
+        } while (sent < len);
+        r = 1;
+        if (type == SOCK_DGRAM)
+                goto out;
+
+        if (shutdown(fd, SHUT_WR) < 0) {
+                r = -errno;
+                goto out;
+        }
+        r = wait_fd(fd, POLLIN, sl_vsock_timeout, &revents);
+        if (r <= 0) {
+                r = r < 0 ? r : -ETIMEDOUT;
+                goto out;
+        }
+        n = recv(fd, &c, sizeof(c), MSG_DONTWAIT);
+        r = n < 0 ? -errno : n > 0 ? -EPROTO : 1;
+out:
+        close(fd);
+        return r;
 }
 
 SL_PUBLIC int sd_pid_notify_with_fds(pid_t pid, int unset_environment, const char *state,
                                      const int *fds, unsigned n_fds)
 {
-        struct sockaddr_un sa;
-        socklen_t salen = 0;
+        const char *e;
+        struct sl_notify_addr addr;
         struct iovec iov;
         struct msghdr mh;
         char *ctl = NULL;
@@ -515,9 +718,18 @@ SL_PUBLIC int sd_pid_notify_with_fds(pid_t pid, int unset_environment, const cha
                 r = -E2BIG;
                 goto out;
         }
-        r = notify_address(&sa, &salen);
-        if (r <= 0)
+        e = secure_getenv("NOTIFY_SOCKET");
+        if (!e) {
+                r = 0;
                 goto out;
+        }
+        r = sl_notify_address(e, &addr);
+        if (r < 0)
+                goto out;
+        if (addr.u.sa.sa_family == AF_VSOCK) {
+                r = vsock_send(&addr, state);
+                goto out;
+        }
 
         fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
         if (fd < 0) {
@@ -532,8 +744,8 @@ SL_PUBLIC int sd_pid_notify_with_fds(pid_t pid, int unset_environment, const cha
         iov.iov_base = (void *)state;
         iov.iov_len = strlen(state);
         memset(&mh, 0, sizeof(mh));
-        mh.msg_name = &sa;
-        mh.msg_namelen = salen;
+        mh.msg_name = &addr.u.un;
+        mh.msg_namelen = addr.len;
         mh.msg_iov = &iov;
         mh.msg_iovlen = 1;
 
@@ -675,8 +887,8 @@ SL_PUBLIC int sd_pid_notifyf_with_fds(pid_t pid, int unset_environment, const in
 
 SL_PUBLIC int sd_pid_notify_barrier(pid_t pid, int unset_environment, uint64_t timeout)
 {
-        struct pollfd p;
         int pipefd[2], r;
+        short revents = 0;
 
         /* The manager closes its copy of the write end once it has
          * processed everything sent before it; the read end then hangs
@@ -693,35 +905,9 @@ SL_PUBLIC int sd_pid_notify_barrier(pid_t pid, int unset_environment, uint64_t t
                 close(pipefd[0]);
                 return r; /* 0: no manager, so nothing to wait for */
         }
-        p.fd = pipefd[0];
-        p.events = 0;
-        /* A deadline, so an interrupted poll waits only for what is left. */
-        struct timespec now;
-        uint64_t deadline = UINT64_MAX;
-
-        if (timeout != UINT64_MAX && clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
-                uint64_t t = (uint64_t) now.tv_sec * 1000000 + (uint64_t) now.tv_nsec / 1000;
-
-                deadline = timeout > UINT64_MAX - 1 - t ? UINT64_MAX - 1 : t + timeout;
-        }
-        for (;;) {
-                uint64_t left = timeout;
-                int ms, n;
-
-                if (deadline != UINT64_MAX && clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
-                        uint64_t t = (uint64_t) now.tv_sec * 1000000 + (uint64_t) now.tv_nsec / 1000;
-
-                        left = deadline > t ? deadline - t : 0;
-                }
-                /* Rounded up to whole milliseconds; capped where poll's int ends. */
-                ms = left == UINT64_MAX ? -1 :
-                     left / 1000 >= (uint64_t) INT_MAX ? INT_MAX : (int) ((left + 999) / 1000);
-                n = poll(&p, 1, ms);
-                if (n < 0 && errno == EINTR)
-                        continue;
-                r = n < 0 ? -errno : n == 0 ? -ETIMEDOUT : (p.revents & POLLHUP) ? 1 : -EIO;
-                break;
-        }
+        r = wait_fd(pipefd[0], 0, timeout, &revents);
+        if (r >= 0)
+                r = r == 0 ? -ETIMEDOUT : (revents & POLLHUP) ? 1 : -EIO;
         close(pipefd[0]);
         return r;
 }

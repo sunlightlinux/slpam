@@ -1362,6 +1362,224 @@ static void test_notify(void)
         close(afd);
 }
 
+/* What NOTIFY_SOCKET may say, without a socket. */
+static void test_notify_address(void)
+{
+        static const struct {
+                const char *s;
+                int r, type;
+                unsigned cid, port;
+        } vsock[] = {
+                { "vsock:2:1234", 0, 0, 2, 1234 },
+                { "vsock:host:1", 0, 0, 2, 1 },
+                { "vsock:local:0", 0, 0, 1, 0 },
+                { "vsock:hypervisor:7", 0, 0, 0, 7 },
+                { "vsock:4294967294:4294967294", 0, 0, 4294967294U, 4294967294U },
+                { "vsock-stream:2:9", 0, SOCK_STREAM, 2, 9 },
+                { "vsock-dgram:2:9", 0, SOCK_DGRAM, 2, 9 },
+                { "vsock-seqpacket:2:9", 0, SOCK_SEQPACKET, 2, 9 },
+                /* No CID, or the one that is every CID. */
+                { "vsock::9", -EINVAL, 0, 0, 0 },
+                { "vsock:any:9", -EINVAL, 0, 0, 0 },
+                { "vsock:-1:9", -EINVAL, 0, 0, 0 },
+                { "vsock:4294967295:9", -EINVAL, 0, 0, 0 },
+                { "vsock:2:4294967295", -EINVAL, 0, 0, 0 },
+                { "vsock:", -EINVAL, 0, 0, 0 },
+                { "vsock:2", -EINVAL, 0, 0, 0 },
+                { "vsock:2:", -EINVAL, 0, 0, 0 },
+                { "vsock:2:x", -EINVAL, 0, 0, 0 },
+                { "vsock:2:9:9", -EINVAL, 0, 0, 0 },
+                { "vsock:guest:9", -EINVAL, 0, 0, 0 },
+                { "vsock:0000000000000000000000000000000000002:9", -EINVAL, 0, 0, 0 },
+                { "vsock:4294967296:9", -ERANGE, 0, 0, 0 },
+                { "vsock:2:4294967296", -ERANGE, 0, 0, 0 },
+                { "vsock:2:-1", -ERANGE, 0, 0, 0 },
+                { "vsock-raw:2:9", -EINVAL, 0, 0, 0 },
+                { "vsock", -EINVAL, 0, 0, 0 },
+                { "VSOCK:2:9", -EINVAL, 0, 0, 0 },
+                { "unix:/run/x", -EINVAL, 0, 0, 0 },
+                { "", -EINVAL, 0, 0, 0 },
+                { "/", -EINVAL, 0, 0, 0 },
+                { "@", -EINVAL, 0, 0, 0 },
+                { "x/y", -EINVAL, 0, 0, 0 },
+        };
+        struct sl_notify_addr a;
+        const socklen_t path = offsetof(struct sockaddr_un, sun_path);
+
+        for (size_t i = 0; i < sizeof(vsock) / sizeof(vsock[0]); i++) {
+                int r = sl_notify_address(vsock[i].s, &a);
+
+                if (r != vsock[i].r)
+                        fprintf(stderr, "for \"%s\":\n", vsock[i].s);
+                CHECK_EQ(r, vsock[i].r);
+                if (r < 0)
+                        continue;
+                CHECK_EQ(a.u.sa.sa_family, AF_VSOCK);
+                CHECK_EQ(a.len, 16);
+                CHECK_EQ(a.type, vsock[i].type);
+                CHECK_EQ(a.u.vm.cid, vsock[i].cid);
+                CHECK_EQ(a.u.vm.port, vsock[i].port);
+        }
+        CHECK_EQ(sl_notify_address("/run/x", &a), 0);
+        CHECK_EQ(a.u.sa.sa_family, AF_UNIX);
+        CHECK_EQ(a.len, path + 7);
+        CHECK_STR(a.u.un.sun_path, "/run/x");
+        CHECK_EQ(sl_notify_address("@abc", &a), 0);
+        CHECK_EQ(a.len, path + 4);
+        CHECK_EQ(memcmp(a.u.un.sun_path, "\0abc", 5), 0);
+
+        /* sd_notify() refuses with the same errors. */
+        setenv("NOTIFY_SOCKET", "vsock::9", 1);
+        CHECK_EQ(sd_notify(0, "READY=1"), -EINVAL);
+        setenv("NOTIFY_SOCKET", "vsock:2:4294967296", 1);
+        CHECK_EQ(sd_notify(1, "READY=1"), -ERANGE);
+        CHECK(getenv("NOTIFY_SOCKET") == NULL);
+}
+
+/* The vsock types to do without, as a hypervisor that lacks them does. In
+ * place of libc's socket(), for the library's calls as for these. */
+static int no_vsock[2];
+
+int socket(int domain, int type, int protocol)
+{
+        int t = type & ~(SOCK_CLOEXEC | SOCK_NONBLOCK);
+
+        if (domain == AF_VSOCK && (t == no_vsock[0] || t == no_vsock[1])) {
+                errno = ENODEV;
+                return -1;
+        }
+        return (int)syscall(SYS_socket, domain, type, protocol);
+}
+
+/* A host's end of a vsock notification. */
+struct vsock_host {
+        int fd;
+        bool answer, hold; /* send a byte back; do not close */
+        char buf[256];
+        size_t len;
+        unsigned port;
+        int conn;
+};
+
+static void *vsock_host_thread(void *arg)
+{
+        struct vsock_host *h = arg;
+        struct sl_sockaddr_vm peer = { 0 };
+        socklen_t l = sizeof(peer);
+        struct pollfd p = { .fd = h->fd, .events = POLLIN };
+        ssize_t n;
+
+        h->len = 0;
+        h->conn = -1;
+        if (poll(&p, 1, 5000) != 1)
+                return NULL;
+        h->conn = accept(h->fd, (struct sockaddr *)&peer, &l);
+        if (h->conn < 0)
+                return NULL;
+        h->port = peer.port;
+        while (h->len < sizeof(h->buf) - 1 &&
+               (n = recv(h->conn, h->buf + h->len, sizeof(h->buf) - 1 - h->len, 0)) > 0)
+                h->len += (size_t)n;
+        h->buf[h->len] = '\0';
+        if (h->answer && send(h->conn, "x", 1, MSG_NOSIGNAL) != 1)
+                perror("vsock answer");
+        if (!h->hold)
+                close(h->conn);
+        return NULL;
+}
+
+/* Over the kernel's loopback (CID 1), which is a module of its own. */
+static void vsock_type(int type, const char *prefix)
+{
+        struct sl_sockaddr_vm sa = { .family = AF_VSOCK, .cid = SL_VSOCK_ANY, .port = SL_VSOCK_ANY };
+        struct vsock_host h = { .fd = socket(AF_VSOCK, type | SOCK_CLOEXEC, 0) };
+        socklen_t l = sizeof(sa);
+        const uint64_t saved = sl_vsock_timeout;
+        char addr[64];
+        pthread_t th;
+        int probe, p[2], r;
+
+        if (h.fd < 0) {
+                printf("skip: %s notifications (no vsock socket here: %s)\n", prefix, strerror(errno));
+                return;
+        }
+        if (bind(h.fd, (struct sockaddr *)&sa, sizeof(sa)) < 0 || listen(h.fd, 4) < 0 ||
+            getsockname(h.fd, (struct sockaddr *)&sa, &l) < 0) {
+                printf("skip: %s notifications (cannot listen: %s)\n", prefix, strerror(errno));
+                close(h.fd);
+                return;
+        }
+        sa.cid = SL_CID_LOCAL;
+        probe = socket(AF_VSOCK, type | SOCK_CLOEXEC, 0);
+        r = connect(probe, (struct sockaddr *)&sa, sizeof(sa)) < 0 ? errno : 0;
+        close(probe);
+        if (r) {
+                printf("skip: %s notifications (no loopback, module vsock_loopback: %s)\n",
+                       prefix, strerror(r));
+                close(h.fd);
+                return;
+        }
+        close(accept(h.fd, NULL, NULL));
+
+        snprintf(addr, sizeof(addr), "%s:local:%u", prefix, sa.port);
+        setenv("NOTIFY_SOCKET", addr, 1);
+        CHECK_EQ(pthread_create(&th, NULL, vsock_host_thread, &h), 0);
+        CHECK_EQ(sd_notify(0, "READY=1\nSTATUS=up"), 1);
+        pthread_join(th, NULL);
+        CHECK_STR(h.buf, "READY=1\nSTATUS=up");
+        if (geteuid() == 0)
+                CHECK(h.port < 1024);
+
+        /* For another pid and with a descriptor: only the text travels. */
+        CHECK_EQ(pipe(p), 0);
+        CHECK_EQ(pthread_create(&th, NULL, vsock_host_thread, &h), 0);
+        CHECK_EQ(sd_pid_notify_with_fds(1, 0, "FDSTORE=1", &p[0], 1), 1);
+        pthread_join(th, NULL);
+        CHECK_STR(h.buf, "FDSTORE=1");
+        close(p[0]);
+        close(p[1]);
+        CHECK_EQ(pthread_create(&th, NULL, vsock_host_thread, &h), 0);
+        CHECK_EQ(sd_notify_barrier(0, 1000000), 1);
+        pthread_join(th, NULL);
+        CHECK_STR(h.buf, "BARRIER=1");
+
+        /* A host has nothing to say here. */
+        h.answer = true;
+        CHECK_EQ(pthread_create(&th, NULL, vsock_host_thread, &h), 0);
+        CHECK_EQ(sd_notify(0, "READY=1"), -EPROTO);
+        pthread_join(th, NULL);
+        h.answer = false;
+
+        /* One that does not close holds the caller up only so long. */
+        h.hold = true;
+        sl_vsock_timeout = 100 * 1000;
+        CHECK_EQ(pthread_create(&th, NULL, vsock_host_thread, &h), 0);
+        CHECK_EQ(sd_notify(0, "READY=1"), -ETIMEDOUT);
+        pthread_join(th, NULL);
+        close(h.conn);
+        sl_vsock_timeout = saved;
+
+        close(h.fd);
+        CHECK(sd_notify(1, "READY=1") < 0); /* nobody listening */
+        CHECK(getenv("NOTIFY_SOCKET") == NULL);
+}
+
+static void test_notify_vsock(void)
+{
+        vsock_type(SOCK_STREAM, "vsock-stream");
+        vsock_type(SOCK_SEQPACKET, "vsock-seqpacket");
+        /* "vsock:" is a datagram where there are those. QEMU has none: a
+         * packet connection, or a stream where those are missing too. */
+        no_vsock[0] = SOCK_DGRAM;
+        vsock_type(SOCK_SEQPACKET, "vsock");
+        no_vsock[1] = SOCK_SEQPACKET;
+        vsock_type(SOCK_STREAM, "vsock");
+        /* A type the address asks for is not replaced by another. */
+        setenv("NOTIFY_SOCKET", "vsock-dgram:local:9", 1);
+        CHECK_EQ(sd_notify(1, "READY=1"), -ENODEV);
+        no_vsock[0] = no_vsock[1] = 0;
+}
+
 static void test_listen(void)
 {
         char pid[32], **names = NULL;
@@ -1721,6 +1939,8 @@ int main(void)
         test_listings();
         test_monitor();
         test_notify();
+        test_notify_address();
+        test_notify_vsock();
         test_listen();
         test_is();
         test_booted_watchdog();
