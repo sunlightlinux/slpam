@@ -784,6 +784,20 @@ static bool replaced_by_slinit(const char *module)
         return strcmp(module, "pam_elogind.so") == 0 || strcmp(module, "pam_systemd.so") == 0;
 }
 
+/* Modules that say something of the user or the service, and may as well say no. */
+static bool is_gate(const char *name)
+{
+        static const char *const gates[] = {
+                "pam_succeed_if.so", "pam_usertype.so", "pam_localuser.so", "pam_rootok.so", "pam_listfile.so",
+                "pam_wheel.so",
+        };
+
+        for (size_t i = 0; i < sizeof(gates) / sizeof(gates[0]); i++)
+                if (strcmp(name, gates[i]) == 0)
+                        return true;
+        return false;
+}
+
 /* The line was cut out of a file with DOS line ends, which is reported once for the file. */
 static bool dos(const char *word)
 {
@@ -1020,7 +1034,11 @@ static bool load_file(const char *name, const struct loading *l, const char *fro
                 else if (strcmp(basename_of(module), "pam_deny.so") == 0) {
                         h.kind = HANDLER_DENY;
                         h.answer = strcmp(l->type, "session") == 0 ? ANSWER_SESSION_ERR : ANSWER_AUTH_ERR;
-                }
+                } else if (strcmp(basename_of(module), "pam_warn.so") == 0) {
+                        h.kind = HANDLER_IGNORE;
+                        h.answer = ANSWER_IGNORE;
+                } else if (is_gate(basename_of(module)))
+                        h.kind = HANDLER_GATE;
                 h.no_setcred = !absent && function == AUTHENTICATE && m != NULL && m->has[SETCRED] == 0;
                 if (h.unread)
                         add_handler(out, path, first, &h, "libpam cannot read the control '%s'%s%s%s%s", control,
@@ -1220,18 +1238,20 @@ static bool optional_method(const char *service)
 /*
  * What a stack does to a login. An error when it refuses one in which
  * every installed module succeeds, and would not if its broken lines —
- * modules that are not installed, lines libpam cannot use — were in order;
+ * modules that cannot be used, lines libpam cannot read — were in order;
  * a warning when only some ways through the stack get to such a line and
  * fail over it. An error, too, when nothing its modules could answer would
- * let a login through, unless pam_deny.so sees to that.
+ * let a login through, unless they all lead to pam_deny.so; and a warning
+ * when success does and failure does not.
  *
  * `level` is what a stack that refuses the login comes to over a module
- * that is not installed. A line libpam cannot use is a mistake in any
+ * that is not there or a way its controls go. A line libpam cannot use is a mistake in any
  * service.
  */
 static void judge(const struct stack *s, const char *type, const char *service, enum level level)
 {
         bool auth = strcmp(type, "auth") == 0, refused, always, ours = false, denied = false, hopeless = false;
+        bool on_deny = false;   /* pam_deny.so failed it */
         bool silent = true;     /* no broken line failed the stack: then it is that none succeeded */
         enum pam_verdict v, w;
         unsigned char *usual, *any;
@@ -1264,12 +1284,32 @@ static void judge(const struct stack *s, const char *type, const char *service, 
                         denied = !hopeless;
                 }
                 for (size_t i = 0; i < s->n_handlers; i++)
-                        silent = silent && !(usual[i] & LINE_FAILS);
+                        silent = silent && !(pam_handler_broken(&s->handlers[i]) && (usual[i] & LINE_FAILS));
         }
         if (hopeless)
                 report(s->origins[0].file, s->origins[0].lineno, service, level,
                        "libpam refuses every login: the %s stack that starts here lets none through, whatever "
                        "its modules answer", type);
+        for (size_t i = 0; i < s->n_handlers; i++)
+                on_deny = on_deny || (s->handlers[i].kind == HANDLER_DENY && (usual[i] & LINE_FAILS));
+        /*
+         * Refused, and not over a broken line. A stack that ends in
+         * pam_deny.so whatever happens is meant to; so is one that lets in
+         * those of whom pam_succeed_if.so and its like say no.
+         */
+        if (refused && !ours && !hopeless && !(always && on_deny) &&
+            run_stack(s, auth, (struct pam_run) { .any_gate = true }, NULL) == STACK_REFUSES) {
+                for (size_t i = 0; on_deny && i < s->n_handlers; i++)
+                        if (s->handlers[i].kind == HANDLER_DENY && (usual[i] & LINE_FAILS))
+                                report(s->origins[i].file, s->origins[i].lineno, service, WARNING,
+                                       "a login in which every installed module succeeds gets to this "
+                                       "pam_deny.so, and libpam refuses it");
+                if (!on_deny)
+                        report(s->origins[0].file, s->origins[0].lineno, service, always ? level : WARNING,
+                               "libpam refuses %s: no line of the %s stack that starts here counts as a success "
+                               "for it", always ? "every login" : "a login in which every installed module succeeds",
+                               type);
+        }
         for (size_t i = 0; i < s->n_handlers; i++) {
                 const struct pam_handler *h = &s->handlers[i];
                 const struct origin *o = &s->origins[i];

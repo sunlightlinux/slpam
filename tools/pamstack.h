@@ -46,7 +46,9 @@ enum {
 
 enum pam_handler_kind {
         HANDLER_MODULE,         /* an installed module */
+        HANDLER_GATE,           /* one that asks something of the user, and proves nothing: pam_succeed_if.so */
         HANDLER_PERMIT,         /* one that always succeeds: pam_permit.so */
+        HANDLER_IGNORE,         /* one that has no opinion: pam_warn.so */
         HANDLER_DENY,           /* one that never does: pam_deny.so */
         HANDLER_MISSING,        /* a module that is not installed */
         HANDLER_MUST_FAIL,      /* a line libpam cannot use */
@@ -73,6 +75,7 @@ bool pam_handler_broken(const struct pam_handler *h);
 
 struct pam_run {
         bool any_installed;     /* installed modules answer anything; otherwise they succeed */
+        bool any_gate;          /* those that are gates do, the others succeed */
         bool any_broken;        /* broken lines answer anything, as if repaired */
         bool any_denied;        /* pam_deny.so answers anything, as if another module stood there */
         bool setcred;           /* pam_setcred(), which takes the way the answers to
@@ -90,7 +93,7 @@ enum pam_verdict {
 
 /* For each handler, over every way through the stack that the run allows. */
 #define LINE_REACHED 1
-#define LINE_FAILS 2            /* a broken line whose control fails the stack over it */
+#define LINE_FAILS 2            /* a broken line, or pam_deny.so, whose control fails the stack over it */
 
 /* `lines`, of n elements or NULL, has the LINE_ bits added. */
 enum pam_verdict pam_stack_run(const struct pam_handler *h, size_t n, const struct pam_run *run,

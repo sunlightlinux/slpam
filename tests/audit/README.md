@@ -44,7 +44,8 @@ Where the configuration comes from:
   rest of the stack. `../audit-differential/` asks libpam about these and
   many more.
 - `where-libpam-looks`: a system whose `/etc/os-release` is not Debian's:
-  `@include`, `/usr/share/pam.d`, a module that cannot be loaded.
+  `@include`, `/usr/share/pam.d`, a module that cannot be loaded, a
+  `success=1` that lands on `pam_deny.so`.
 - `leftovers`: what package managers leave in `pam.d`, each of them broken,
   and one that a service does include.
 - Everything else is written for the one thing it checks; the case's name

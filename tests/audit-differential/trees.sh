@@ -128,6 +128,24 @@ fresh module-without-setcred-optional; w /etc/pam.d/svc "auth optional pam_onlya
 $LOGIN
 $SESSION"; check any
 
+# --- success on pam_deny.so ---
+fresh lands-on-deny; cp "$c$M/pam_permit.so" "$c$M/pam_good.so"
+w /etc/pam.d/svc "auth [success=1 default=ignore] pam_good.so
+auth [success=1 default=ignore] pam_good.so
+auth requisite pam_deny.so
+auth required pam_permit.so
+account required pam_permit.so
+$SESSION"; warns 'gets to this pam_deny.so'
+fresh jumps-over-deny-to-the-end; w /etc/pam.d/svc "auth [success=1 default=ignore] pam_permit.so
+auth requisite pam_deny.so
+account required pam_permit.so
+$SESSION"; check out
+fresh jumps-over-deny; w /etc/pam.d/svc "auth [success=1 default=ignore] pam_permit.so
+auth requisite pam_deny.so
+auth required pam_permit.so
+account required pam_permit.so
+$SESSION"; check in
+
 # --- a line that costs the whole file ---
 for bad in pam_unix.so/ / security/ '?.so'; do
 	fresh "password-names-no-module-${bad//\//-}"; w /etc/pam.d/svc "$LOGIN
@@ -183,6 +201,11 @@ session sufficient pam_permit.so
 session include trunc
 session optional pam_slinit.so"; w /etc/pam.d/trunc "session required pam_permit.so \\"
 truncate -s -1 "$c/etc/pam.d/trunc"; strict 'stops reading the file'
+
+# --- modules with nothing to say ---
+fresh only-pam_warn; gone "$M/pam_slinit.so"; w /etc/pam.d/svc "$LOGIN
+session optional pam_warn.so
+-session optional pam_slinit.so"; check out
 
 if [ "$fail" -ne 0 ]; then
 	echo "$fail trees read differently"

@@ -327,7 +327,9 @@ when no answer of the installed modules would let one through either.
 .It
 .Sy error :
 a stack that lets no login through whatever its modules answer, as when a
-jump leads past its end.
+jump leads past its end, or none of whose lines counts as a success:
+.Nm pam_warn.so
+by itself, which never has an opinion.
 .It
 .Sy error :
 a line libpam gives up on the whole file over: a module without a name,
@@ -342,6 +344,16 @@ a line that ends in a carriage return, from a file with DOS line ends.
 libpam takes it as part of the last word, and looks for a module called
 .Pa pam_permit.so
 and a carriage return.
+.It
+.Sy warning :
+a stack in which a login every module agrees to is refused, and one some
+module refuses is not: a
+.Ql success=1
+that leads to
+.Nm pam_deny.so .
+Nothing is said when that depends on
+.Nm pam_succeed_if.so
+or another module that only asks something about the user.
 .It
 .Sy warning :
 a login through the stack can succeed, but fails when it gets to the

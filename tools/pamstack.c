@@ -236,7 +236,8 @@ static void take(struct walk *w, size_t i, state s, int action, enum result r)
         }
         if (w->lines != NULL)
                 w->lines[i] |= (unsigned char) (LINE_REACHED |
-                                                (fails && pam_handler_broken(&w->h[i]) ? LINE_FAILS : 0));
+                                                (fails && (pam_handler_broken(&w->h[i]) ||
+                                                          w->h[i].kind == HANDLER_DENY) ? LINE_FAILS : 0));
         arrive(w, i, next, s, now);
 }
 
@@ -289,7 +290,8 @@ static void visit(struct walk *w, size_t i, state s)
                 take_any(w, i, s, h->unread ? repaired : h->actions);
                 return;
         }
-        if ((w->run->any_installed && h->kind == HANDLER_MODULE) ||
+        if (((w->run->any_installed || w->run->any_gate) && h->kind == HANDLER_GATE) ||
+            (w->run->any_installed && h->kind == HANDLER_MODULE) ||
             (w->run->any_denied && h->kind == HANDLER_DENY)) {
                 take_any(w, i, s, h->actions);
                 return;

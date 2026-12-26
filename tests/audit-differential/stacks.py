@@ -18,11 +18,16 @@ asked, through stackapp, with pam_answers.so returning what a query says.
   reach   the broken lines replaced by modules that return what a broken
           line does, to see which of them are called when the installed
           ones return anything
+  denied  as `open`, with every line returning what it does as things
+          stand, to see whether pam_deny.so's is called
 
 The audit must report an error exactly when `usual` is refused and `mended`
 is not, or not even `open` lets a login in; say "every login" when `any` is refused too, and, when
 `usual` lets the login in, warn about exactly the lines that `reach` calls
-and whose control fails the stack.
+and whose control fails the stack. A stack that is refused for another
+reason it must not pass over, unless it is always refused and `denied`
+calls pam_deny.so: that is what such a line is for. It is an error only
+when nothing gets through it.
 """
 import json
 import os
@@ -161,6 +166,8 @@ def main():
     anything = ask(stackapp, real, [c.query(ANY, "0", "0") for c in cases])
     fixed = ask(stackapp, mended, [c.query("0", ANY, ANY) for c in cases])
     some = ask(stackapp, opened, [c.query(*["0,7,10"] * 4) for c in cases])
+    denied = ask(stackapp, opened, [c.query("0", "28", "6", "14" if c.kind == "session" else "7")
+                                    for c in cases])
     reach = ask(stackapp, mended, [c.query(ANY, "28", "6") for c in cases])
 
     run = subprocess.run([audit, "--root", f"{work}/real", "--json", "--quiet"], stdout=subprocess.PIPE,
@@ -173,20 +180,30 @@ def main():
                 found[service].append(f)
 
     wrong = 0
-    tally = {"error": 0, "every login": 0, "hopeless": 0, "warned": 0, "clean": 0}
+    tally = {"error": 0, "every login": 0, "hopeless": 0, "refused otherwise": 0,
+             "closed": 0, "warned": 0, "clean": 0}
     for c in cases:
         findings = found[c.name]
         errors = [f for f in findings if f["level"] == "error"]
         problems = []
         due = not usual[c.name][0] and fixed[c.name][0]
         hopeless = not some[c.name][0]
-        if bool(errors) != (due or hopeless):
+        otherwise = not usual[c.name][0] and not due and not hopeless
+        always = not anything[c.name][0]
+        if otherwise:
+            said = [f for f in findings if "counts as a success for it" in f["message"]
+                    or "gets to this pam_deny.so" in f["message"]]
+            tally["refused otherwise" if said else "closed"] += 1
+            if not said and not (always and 9 in denied[c.name][1]):
+                problems.append("libpam refuses it, nothing said")
+            if errors and not always:
+                problems.append("an error, and libpam lets some logins in")
+        elif bool(errors) != (due or hopeless):
             problems.append(f"error {bool(errors)}, libpam says {due or hopeless}")
         elif hopeless:
             tally["hopeless"] += 1
         elif due:
             tally["error"] += 1
-            always = not anything[c.name][0]
             tally["every login"] += always
             for f in errors:
                 said = "every login" in f["message"]

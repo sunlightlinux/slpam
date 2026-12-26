@@ -268,7 +268,8 @@ static void fuzz_pamstack(const char *data, size_t len)
                 h[n].kind = (enum pam_handler_kind) ((unsigned char) line[0] % (HANDLER_SUBSTACK + 1));
                 h[n].answer = h[n].kind == HANDLER_MISSING ? ANSWER_MODULE_UNKNOWN :
                               h[n].kind == HANDLER_MUST_FAIL ? ANSWER_PERM_DENIED :
-                              h[n].kind == HANDLER_DENY ? ANSWER_AUTH_ERR : ANSWER_SUCCESS;
+                              h[n].kind == HANDLER_DENY ? ANSWER_AUTH_ERR :
+                              h[n].kind == HANDLER_IGNORE ? ANSWER_IGNORE : ANSWER_SUCCESS;
                 h[n].no_setcred = h[n].kind == HANDLER_MODULE && (line[1] & 16) != 0;
                 if (n > 0 && h[n - 1].kind == HANDLER_SUBSTACK && level < PAM_LEVELS - 1 && line[1] % 4 != 0)
                         level++;

@@ -1,5 +1,6 @@
 /etc/pam.d/at-include:1: error: this libpam knows no @include, which is Debian's: libpam refuses every login [at-include]
+/etc/pam.d/lands-on-deny:3: warning: a login in which every installed module succeeds gets to this pam_deny.so, and libpam refuses it [lands-on-deny]
 /etc/pam.d/nameless:5: error: 'pam_unix.so/' is no module name: libpam gives up on the file, and every login fails [nameless]
 /etc/pam.d/truncated:3: error: pam_truncated.so is an empty file: libpam refuses every login [truncated]
 /etc/pam.d/vendor-include:1: error: includes 'vendor', which does not exist: libpam refuses every login [vendor-include]
-slpam-audit: 5 services, 4 with pam_slinit.so: 4 errors, 0 warnings, 0 notes
+slpam-audit: 7 services, 6 with pam_slinit.so: 4 errors, 1 warning, 0 notes
