@@ -202,7 +202,9 @@ static void report(const char *file, int line, const char *service, enum level l
  * EAGAIN is not about the file: the kernel gives up on a path with ".." in
  * it when anything on the machine was renamed or mounted meanwhile, since
  * it cannot tell whether that led out of the root (openat2(2)). Asked
- * again it answers; the bound is for a kernel that never would.
+ * again it answers, within ten times on a machine where eight processes do
+ * nothing but rename. Should it never, the file is not missing but unseen,
+ * and there is no report to trust.
  */
 #ifndef SYS_openat2
 #define SYS_openat2 437
@@ -232,6 +234,11 @@ static int open_in_root(const char *path, int flags)
         do
                 fd = (int) syscall(SYS_openat2, root_fd, path + n, &how, sizeof(how));
         while (fd < 0 && errno == EAGAIN && ++tries < 1000);
+        if (fd < 0 && errno == EAGAIN) {
+                fprintf(stderr, "slpam-audit: %s: the kernel cannot look it up while files are being renamed\n",
+                        path);
+                exit(2);
+        }
         if (fd < 0 && errno == ENOSYS)
                 return open(path, flags | O_CLOEXEC);
         return fd;

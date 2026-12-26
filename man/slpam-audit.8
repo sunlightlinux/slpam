@@ -654,7 +654,9 @@ with
 .Fl -quiet
 or
 .Fl -json ) ,
-or memory ran out and the report is incomplete.
+or memory ran out and the report is incomplete, or files are renamed so
+fast that the kernel never resolves a link under
+.Ar dir .
 .El
 .Sh EXAMPLES
 Before changing

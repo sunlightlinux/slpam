@@ -33,6 +33,8 @@ Where the configuration comes from:
   installed.
 - `json.sh` runs `--json` on every fixture above: valid JSON, the text
   run's counts and exit status, and a file name that is not UTF-8.
+- `renames.sh`: `--root` on a link while files are being renamed, when
+  `openat2(2)` fails with `EAGAIN`.
 - `bad-session-args`: a `class=`, `type=` and `desktop=` the daemon
   refuses, on a `required` line and an `optional` one, and an `area=` and
   an `inhibit=` that do nothing (empty ones ask for nothing, and are fine).
