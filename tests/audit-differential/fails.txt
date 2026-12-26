@@ -53,6 +53,8 @@ missing-in-substack-die|session substack inner-die\nsession required pam_permit.
 missing-in-substack-after-done|session substack inner-done\nsession required pam_permit.so
 missing-after-included-done|session include inner-done\nsession required pam_nothere.so
 missing-after-substack-done|session substack inner-done\nsession required pam_nothere.so
+missing-isa|session required /lib/security/$ISA/pam_permit.so
+missing-isa-nowhere|session required /lib/security/$ISA/pam_nothere.so
 type-typo-include|session required pam_permit.so\nsesion include inner-permit
 type-typo-include-missing|session required pam_permit.so\nsesion include inner-missing
 type-typo-after-sufficient|auth sufficient pam_permit.so\nsesion required pam_permit.so\nsession required pam_permit.so
@@ -62,3 +64,4 @@ module-nameless|session required pam_permit.so\nsession optional .so
 module-question-mark|session required pam_permit.so\nsession optional ?.so
 substack-empty|session substack inner-empty\nsession required pam_permit.so
 substack-empty-only|session substack inner-empty
+missing-isa-default|session required MODDIR/$ISA/pam_permit.so

@@ -56,6 +56,7 @@ done
 # side, an error from the audit on the other. Each line of fails.txt is a
 # layout in which only pam_permit.so and pam_deny.so are installed; the
 # stacks it leaves out are `required pam_permit.so`. The pam_slinit.so
+# MODDIR is the directory of libpam's own modules. The pam_slinit.so
 # line, optional, missing and first, makes the service one whose logins the
 # audit answers for, and changes nothing for libpam.
 if [ -n "${LIBPAM:-}" ]; then
@@ -68,9 +69,11 @@ else
 fi
 # $1 the tree, $2 its stack, with \n between lines.
 tree() {
-	mkdir -p "$1/etc/pam.d" "$1/usr/lib/security"
-	: > "$1/usr/lib/security/pam_permit.so"
-	: > "$1/usr/lib/security/pam_deny.so"
+	mkdir -p "$1/etc/pam.d" "$1/usr/lib/security" "$1$moddir"
+	for dir in /usr/lib/security "$moddir"; do
+		: > "$1$dir/pam_permit.so"
+		: > "$1$dir/pam_deny.so"
+	done
 	[ -z "$debian" ] || : > "$1/etc/debian_version"
 	{
 		printf -- '-session optional pam_slinit.so\n'
@@ -94,7 +97,7 @@ while IFS='|' read -r name stack; do
 	case $debian$stack in debian*) ;; *@include*) continue ;; esac
 	fails_n=$((fails_n + 1))
 	c="$work/fails/$name"
-	tree "$c" "$stack"
+	tree "$c" "${stack//MODDIR/$moddir}"
 	libpam=$(libpam_says "$c")
 	if "$root/tools/slpam-audit" --root "$c" --quiet 2>/dev/null | grep -q ': error: .*[[ ]svc[],]'; then
 		audit=out

@@ -369,7 +369,8 @@ static const char *const module_dirs[] = {
 
 /*
  * Debian's libpam, known by /etc/debian_version, differs from Linux-PAM's
- * in what a jump does to pam_setcred().
+ * in what "$ISA" stands for in a module's path (isadir, set by its
+ * debian/rules) and in what a jump does to pam_setcred().
  */
 static bool debian_libpam;
 
@@ -409,8 +410,28 @@ static bool module_found(const char *module)
  */
 static int module_installed(const char *module)
 {
+        /* "$ISA", which libpam replaces when the path as written leads nowhere. */
+        static const char *const debian[] = { "/usr/lib/security" };
+        static const char *const upstream[] = { "../../lib/security", "../../lib64/security" };
+        const char *const *isa = debian_libpam ? debian : upstream;
+        size_t n = debian_libpam ? 1 : 2;
+        const char *at = strstr(module, "$ISA");
+
         if (module_found(module))
                 return 1;
+        for (size_t i = 0; at != NULL && i < n; i++) {
+                char *path;
+                bool found;
+
+                if (asprintf(&path, "%.*s%s%s", (int) (at - module), module, isa[i], at + 4) < 0) {
+                        oom = true;
+                        return -1;
+                }
+                found = module_found(path);
+                free(path);
+                if (found)
+                        return 1;
+        }
         for (size_t i = 0; i < sizeof(module_dirs) / sizeof(module_dirs[0]); i++)
                 if (under_root(module_dirs[i], NULL))
                         return 0;
