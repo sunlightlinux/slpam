@@ -99,7 +99,7 @@ $(MODULE): $(SRCS) $(HDRS) src/pam_slinit.sym Makefile
 # Its own link flags: the module's LDFLAGS make a shared object. A
 # packager's LDFLAGS are not applied here, since `override` has already
 # folded -shared and the version script into them.
-$(AUDIT): $(AUDIT_SRCS) src/options.h src/caps.h src/context.h tools/migrate.h tools/pamconf.h tools/pamstack.h tools/sshconf.h Makefile
+$(AUDIT): $(AUDIT_SRCS) $(HDRS) tools/migrate.h tools/pamconf.h tools/pamstack.h tools/sshconf.h Makefile
 	$(CC) $(filter-out -fPIC -fvisibility=hidden,$(CFLAGS)) -fPIE $(AUDIT_SRCS) -o $@ \
 		-pie -Wl,-z,relro,-z,now
 
@@ -255,7 +255,7 @@ test-san: $(TEST_SAN) $(TEST_JSON_SAN) $(TEST_VARLINK_SAN) $(TEST_UNIXSOCK_SAN) 
 
 # slpam-audit parses files an administrator wrote, with includes and
 # continuation lines: the same sanitizers, over the same fixtures.
-$(AUDIT_SAN): $(AUDIT_SRCS) src/options.h src/caps.h src/context.h tools/migrate.h tools/pamconf.h tools/pamstack.h tools/sshconf.h
+$(AUDIT_SAN): $(AUDIT_SRCS) $(HDRS) tools/migrate.h tools/pamconf.h tools/pamstack.h tools/sshconf.h
 	$(CC) -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all \
 		-fno-omit-frame-pointer $(AUDIT_SRCS) -o $@
 
