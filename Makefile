@@ -8,6 +8,10 @@ PKGCONF ?= pkg-config
 
 CFLAGS  ?= -O2 -g -Wall -Wextra -Wformat=2 -Wshadow -Wstrict-prototypes \
            -fstack-protector-strong -fstack-clash-protection -D_FORTIFY_SOURCE=2
+# What the caller put in LDFLAGS, taken before the module's own are added:
+# the library and slpam-audit get these and none of the module's.
+USER_LDFLAGS := $(LDFLAGS)
+
 # override: a packager passes CFLAGS and LDFLAGS on make's command line
 # (xbps-src does), and a command-line variable silently discards a plain
 # `+=`. These are not preferences to be replaced: without -fPIC and
@@ -90,18 +94,17 @@ all: $(MODULE) $(AUDIT) $(LIB)
 
 # The Makefile too: a changed link flag must not leave the old object in place.
 $(MODULE): $(SRCS) $(HDRS) src/pam_slinit.sym Makefile
-	$(CC) $(CFLAGS) $(SRCS) -o $@ $(LDFLAGS) $(LDLIBS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(SRCS) -o $@ $(LDFLAGS) $(LDLIBS)
 
 # slpam-audit: checks /etc/pam.d and sshd_config for what makes the module
 # unsafe or ineffective. It shares the argument parser with the module, so
 # an argument it calls unknown is one the module ignores.
 
-# Its own link flags: the module's LDFLAGS make a shared object. A
-# packager's LDFLAGS are not applied here, since `override` has already
-# folded -shared and the version script into them.
+# Its own link flags: the module's LDFLAGS make a shared object. Of
+# LDFLAGS it gets what the caller passed (USER_LDFLAGS).
 $(AUDIT): $(AUDIT_SRCS) $(HDRS) tools/migrate.h tools/pamconf.h tools/pamstack.h tools/sshconf.h Makefile
-	$(CC) $(filter-out -fPIC -fvisibility=hidden,$(CFLAGS)) -fPIE $(AUDIT_SRCS) -o $@ \
-		-pie -Wl,-z,relro,-z,now
+	$(CC) $(CPPFLAGS) $(filter-out -fPIC -fvisibility=hidden,$(CFLAGS)) -fPIE $(AUDIT_SRCS) -o $@ \
+		-pie $(USER_LDFLAGS) -Wl,-z,relro,-z,now
 
 audit: $(AUDIT)
 
@@ -109,8 +112,8 @@ audit: $(AUDIT)
 # the node libelogind 252 gives it, so a binary linked against libelogind
 # resolves here unchanged.
 $(LIB): $(LIB_SRCS) $(LIB_HDRS) lib/libslinit-login.sym Makefile
-	$(CC) $(filter-out -fvisibility=hidden,$(CFLAGS)) -fPIC -fvisibility=hidden -Iinclude \
-		$(LIB_SRCS) -o $@ -shared -Wl,-soname,$(LIB_SONAME) \
+	$(CC) -Iinclude $(CPPFLAGS) $(filter-out -fvisibility=hidden,$(CFLAGS)) -fPIC -fvisibility=hidden \
+		$(LIB_SRCS) -o $@ $(USER_LDFLAGS) -shared -Wl,-soname,$(LIB_SONAME) \
 		-Wl,--version-script=lib/libslinit-login.sym -Wl,-z,defs,-z,relro,-z,now
 
 lib: $(LIB)

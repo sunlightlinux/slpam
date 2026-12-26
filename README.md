@@ -56,6 +56,12 @@ make check-lib       # the library: its 102 symbols and versions (libelogind's 8
 sudo make install    # module, slpam-audit, libslinit-login, the manual pages, NOTICE
 ```
 
+`CPPFLAGS` and `LDFLAGS` are added to the module, the library and
+`slpam-audit`. A `CFLAGS` of your own, on make's command line or in the
+environment, replaces the default one, hardening flags included
+(`-fstack-protector-strong -fstack-clash-protection -D_FORTIFY_SOURCE=2`):
+pass those again if you want them.
+
 `make install-elogind-compat` also links `libelogind.so.0` to
 `libslinit-login.so.0`, for programs already built against libelogind.
 It is separate from `install` because that link replaces a file the

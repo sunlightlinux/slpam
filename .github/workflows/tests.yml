@@ -93,6 +93,11 @@ jobs:
                  LDFLAGS="-Wl,--as-needed -Wl,-z,relro")
           make -B "${flags[@]}"
           make "${flags[@]}" check
+          # Debian's dpkg-buildflags puts _FORTIFY_SOURCE in CPPFLAGS, and
+          # a distribution's link flags are meant for all three outputs.
+          n=$(make -n -B "${flags[@]}" CPPFLAGS=-DFROM_CPPFLAGS LDFLAGS=-Wl,-O1 all)
+          test "$(grep -c -- -DFROM_CPPFLAGS <<<"$n")" = 3
+          test "$(grep -c -- -Wl,-O1 <<<"$n")" = 3
           # And it installs where a packager points it. The umask is a
           # restrictive one: no installed mode may depend on it.
           (umask 077 && make "${flags[@]}" DESTDIR="$PWD/_pkg" install)
