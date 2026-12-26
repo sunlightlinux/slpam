@@ -449,6 +449,31 @@ static enum slpam_disposition disposition_from_name(const char *s)
 }
 
 /*
+ * An access mode, 0 to 07777: a number, or a string of octal digits, which
+ * systemd takes too and is how a umask is written everywhere but in JSON.
+ */
+static bool access_mode(const struct slpam_json *v, mode_t *out)
+{
+        const char *s = slpam_json_string(v);
+        uint64_t u = 0;
+
+        if (s != NULL) {
+                if (*s == '\0')
+                        return false;
+                for (; *s != '\0'; s++) {
+                        if (*s < '0' || *s > '7')
+                                return false;
+                        u = u << 3 | (uint64_t) (*s - '0');
+                        if (u > 07777)
+                                return false;
+                }
+        } else if (slpam_json_uint64(v, &u) < 0 || u > 07777)
+                return false;
+        *out = (mode_t) u;
+        return true;
+}
+
+/*
  * The uid the record is for: the top level's, a matching perMachine
  * section's over it, this machine's binding over both, as in systemd. It is
  * no setting but what ties the record to the account, so one that cannot be
@@ -499,7 +524,6 @@ static int dispatch_section(const struct slpam_json *o, struct slpam_user_record
 {
         const struct slpam_json *v;
         const char *s;
-        uint64_t u;
         int64_t n;
         int e;
 
@@ -510,12 +534,10 @@ static int dispatch_section(const struct slpam_json *o, struct slpam_user_record
         if ((v = slpam_json_get(o, "umask")) != NULL) {
                 if (slpam_json_type(v) == SLPAM_JSON_NULL)
                         r->have_umask = false;
-                else if (slpam_json_uint64(v, &u) < 0 || u > 07777)
+                else if (!access_mode(v, &r->umask))
                         warn(wfn, ud, "umask", "not an access mode, 0 to 07777");
-                else {
+                else
                         r->have_umask = true;
-                        r->umask = (mode_t) u;
-                }
         }
         if ((v = slpam_json_get(o, "environment")) != NULL) {
                 if (slpam_json_type(v) == SLPAM_JSON_NULL) {

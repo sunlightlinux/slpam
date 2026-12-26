@@ -46,7 +46,7 @@ string), the record is not used.
 
 | Field | Effect |
 |---|---|
-| `umask` | The login's umask (a number: `23` is `027`). |
+| `umask` | The login's umask: a string is octal, `"027"`; a number is JSON's decimal, `23` for the same. |
 | `environment` | `NAME=value` strings, exported into the session. |
 | `emailAddress` | `EMAIL`. |
 | `timeZone` | `TZ=:<zone>`, if `/usr/share/zoneinfo/<zone>` is installed. |
