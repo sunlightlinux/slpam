@@ -987,6 +987,18 @@ class UserRecord(Case):
                     self.assertEqual("%#x" % no_record.caps["CapAmb"], "%#x" % mask(without), "without it")
                     self.assertEqual(r.caps["CapInh"] & ~no_record.caps["CapInh"], 0)
 
+    def test_an_empty_ambient_set_in_a_record_that_applies(self):
+        # None given, as in pam_systemd: it stands for the line's set, and
+        # what is ambient already stays.
+        if os.geteuid() != 0:
+            self.skipTest("changing capability sets needs root")
+        had, line = [b for b in range(64) if self.login().caps["CapBnd"] >> b & 1][:2]
+        self.record({"uid": os.getuid(), "capabilityAmbientSet": []})
+        for options in ("", "default-capability-ambient-set=%d" % line):
+            r = self.login(options=options, data=["ambient=%d" % had])
+            self.assertEqual(r.opened, PAM_SUCCESS)
+            self.assertEqual(r.caps["CapAmb"], 1 << had, "options %r" % options)
+
     def test_what_homed_notes_of_this_machine(self):
         # "binding" and "status" have a member for each machine, by its id.
         here, other = "0123456789abcdef0123456789abcdef", "f" * 32
