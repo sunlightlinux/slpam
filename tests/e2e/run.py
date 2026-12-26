@@ -757,6 +757,28 @@ class UserRecord(Case):
                 self.assertEqual(len(r.called("CreateSessionWithPIDFD")), creates)
                 self.assertEqual(got, (0o077, 100, 3), what)
 
+    def test_a_record_that_only_the_second_line_finds(self):
+        # PAM data left between the two lines, with pam_umask and pam_limits
+        # after it. With the session open the second line is known not to be
+        # the first, though no line applied the record: it only tightens,
+        # and leaves the nice level. A login without a session applies it.
+        base = self.login()
+        hard = base.rlimits["NOFILE"][1]
+        for mode, stack, record, want in (
+                ("ok", (0o077, 100), (0o022, 200), (0o077, 100, 0)),
+                ("ok", (0o022, 200), (0o077, 100), (0o077, 100, 0)),
+                ("denied", (0o077, 100), (0o022, 200), (0o022, 200, 3))):
+            fields = {"userName": USER, "umask": record[0], "niceLevel": 3,
+                      "resourceLimits": {"RLIMIT_NOFILE": {"cur": record[1], "max": hard}}}
+            data = "systemd-user-record-%s=%s" % (USER, json.dumps(fields, separators=(",", ":")))
+            for options in ("", "debug"):
+                r = self.login(mode=mode, options=options, second=options,
+                               between=[data, "umask=%03o" % stack[0], "nofile=%d" % stack[1]])
+                what = "mode %s, options %r, record %r" % (mode, options, record)
+                self.assertEqual(r.umask, want[0], what)
+                self.assertEqual(r.rlimits["NOFILE"][0], want[1], what)
+                self.assertEqual(r.nice - base.nice, want[2], what)
+
     def test_a_second_line_tightens_to_the_record(self):
         # What a module between the two lines loosened, with arguments on
         # the lines or without.
