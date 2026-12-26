@@ -22,6 +22,7 @@ MODE is how CreateSession answers:
     denied      org.freedesktop.DBus.Error.AccessDenied
     otheruid    a session that belongs to another user
     noruntime   a runtime directory that does not exist
+    badid       as ok, but the session id is MOCK_ID
 
 With VARLINK_SOCKET, it also serves io.systemd.Login there, as
 systemd-logind does on /run/systemd/io.systemd.Login, recording each call
@@ -152,7 +153,7 @@ class Error(dbus.DBusException):
 class Manager(dbus.service.Object):
     def reply(self, uid, tty):
         on_seat = MODE == "seat" and tty.startswith("tty")
-        return ("c7", dbus.ObjectPath("/org/freedesktop/login1/session/c7"),
+        return (os.environ.get("MOCK_ID", "") if MODE == "badid" else "c7", dbus.ObjectPath("/org/freedesktop/login1/session/c7"),
                 "/nonexistent/slpam" if MODE == "noruntime" else RUNTIME,
                 session_fifo() if MODE in ("fifo", "fifoexisting") else placeholder_fd(),
                 dbus.UInt32(uid + 1 if MODE == "otheruid" else uid),

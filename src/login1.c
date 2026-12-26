@@ -22,6 +22,7 @@
 #include "context.h"
 #include "login1.h"
 #include "pamutil.h"
+#include "varlinkmsg.h"
 
 /*
  * Where the system bus is. Fixed when the module is built, from what
@@ -510,6 +511,18 @@ int slpam_login1_create_session(pam_handle_t *handle, DBusConnection *conn,
                                            "the session now: %s", strerror(errno));
                 }
                 close(fd);
+        }
+
+        /*
+         * As over Varlink: the id goes into the environment, the terminal's
+         * marker and, at close, ReleaseSession, where a logind takes an empty
+         * one for the caller's own session.
+         */
+        if (!slpam_varlink_session_id_ok(id)) {
+                pam_syslog(handle, LOG_ERR, "cannot read the CreateSession reply: the session id is not valid");
+                slpam_session_clear(out);
+                dbus_message_unref(reply);
+                return SLPAM_CREATE_FAILED;
         }
 
         out->id = strdup(id);

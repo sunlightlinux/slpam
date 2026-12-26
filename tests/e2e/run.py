@@ -200,7 +200,7 @@ class Case(unittest.TestCase):
 
     def login(self, mode="ok", options="", tty="tty3", pamenv=(), environ=None, args=(),
               fake_home=False, on_pty=False, data=(), stop_bus=False, repeat=1, varlink=None,
-              ignore_sigpipe=False, then=None, stale_varlink=False, capture_log=False, second=None, between=()):
+              ignore_sigpipe=False, then=None, stale_varlink=False, capture_log=False, second=None, between=(), mock_env=()):
         with open(os.path.join(self.dir, "pam.d", "svc"), "w") as f:
             if data:
                 # What a module earlier in the stack leaves for this one.
@@ -231,7 +231,7 @@ class Case(unittest.TestCase):
             p = subprocess.Popen(
                 [sys.executable, os.path.join(HERE, "mock_login1.py"), BUS.address, log, self.runtime,
                  mode] + ([BUS.varlink, vlmode] if vlmode else []), stdout=subprocess.PIPE,
-                env=dict(os.environ, MOCK_AT=str(at)))
+                env=dict(os.environ, MOCK_AT=str(at), **dict(mock_env)))
             mocks.append(p)
             self.addCleanup(p.stdout.close)
             self.addCleanup(p.wait)
@@ -468,6 +468,15 @@ class Registration(Case):
         before, opened, closed = r.fds
         self.assertEqual(opened, before + 1, "only the inhibitor lock should stay open during the session")
         self.assertEqual(closed, before)
+
+    def test_a_session_id_that_is_not_one_fails_the_login(self):
+        for bad in ("", "../c7", "c7 x", "c7=1", "c" * 65):
+            with self.subTest(bad):
+                r = self.login(mode="badid", mock_env={"MOCK_ID": bad})
+                self.assertNotEqual(r.opened, PAM_SUCCESS)
+                self.assertNotIn("XDG_SESSION_ID", r.env)
+                self.assertEqual(r.called("ReleaseSession"), [])
+                self.assertEqual(len(set(r.fds)), 1, "fds leaked: %s" % r.fds)
 
     def test_an_old_logind_keeps_its_session_fifo_until_logout(self):
         # A logind before v258 (elogind) ends the session when the FIFO it
