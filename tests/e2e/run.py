@@ -2425,6 +2425,19 @@ class Varlink(Case):
         self.assertNotEqual(r.opened, PAM_SUCCESS)
         self.assertEqual([c["id"] for c in r.called("varlink.ReleaseSession")], ["c9"])
 
+    def test_a_session_whose_reply_cannot_be_used_is_released_over_dbus_too(self):
+        # As at logout: a daemon with no ReleaseSession on its socket.
+        r = self.login(varlink="badruntimenorelease", capture_log=True)
+        self.assertNotEqual(r.opened, PAM_SUCCESS)
+        self.assertEqual([c["id"] for c in r.called("ReleaseSession")], ["c9"])
+        self.assertNotIn("not released", r.log)
+        self.assertEqual(len(set(r.fds)), 1, "fds leaked: %s" % r.fds)
+
+    def test_a_session_that_cannot_be_released_is_logged(self):
+        r = self.login(mode="norelease", varlink="badruntimenorelease", capture_log=True)
+        self.assertNotEqual(r.opened, PAM_SUCCESS)
+        self.assertIn("session 'c9' was not released", r.log)
+
     def test_a_full_listen_queue_is_dbus_at_once(self):
         # Nothing was sent, so nothing can have been created: D-Bus is safe.
         r = self.login(varlink="queuefull")

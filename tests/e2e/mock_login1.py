@@ -24,6 +24,7 @@ MODE is how CreateSession answers:
     noruntime   a runtime directory that does not exist
     badid       as ok, but the session id is MOCK_ID
     badidexisting  as badid, for a session that already existed
+    norelease   as ok, but ReleaseSession is refused
 
 With VARLINK_SOCKET, it also serves io.systemd.Login there, as
 systemd-logind does on /run/systemd/io.systemd.Login, recording each call
@@ -58,6 +59,7 @@ as "varlink.<Method>". VARLINK_MODE is how CreateSession answers:
     queuefull   accepts nothing, its listen queue full
     badid       as ok, but the session id is MOCK_ID, by default c-9, not one
     badruntime  as ok, but the runtime path is not absolute
+    badruntimenorelease  as badruntime and norelease
     strictdevices  as ok, but an ExtraDeviceAccess entry that is not an id
                 (letters, digits, '-', '_', '.', at most 64) is
                 InvalidParameter, as slinit-logind refuses it
@@ -203,6 +205,8 @@ class Manager(dbus.service.Object):
     @dbus.service.method(IFACE, in_signature="s", out_signature="")
     def ReleaseSession(self, session_id):
         record("ReleaseSession", id=str(session_id), fifo_open=fifo_open())
+        if MODE == "norelease":
+            raise Error("org.freedesktop.DBus.Error.AccessDenied", "no")
 
     @dbus.service.method(IFACE, in_signature="ssss", out_signature="h")
     def Inhibit(self, what, who, why, mode):
@@ -281,7 +285,7 @@ def vl_create(conn, p):
         return
     on_seat = p.get("TTY", "").startswith("tty")
     reply = {"Id": os.environ.get("MOCK_ID", "c-9") if VLMODE == "badid" else "c9",
-             "RuntimePath": "run" if VLMODE == "badruntime" else RUNTIME, "UID": p["UID"],
+             "RuntimePath": "run" if VLMODE.startswith("badruntime") else RUNTIME, "UID": p["UID"],
              "Class": p.get("Class"), "Type": p.get("Type")}
     if on_seat:
         reply.update(Seat="seat0", VTNr=3)
@@ -301,7 +305,7 @@ def vl_create(conn, p):
 
 def vl_release(conn, p):
     record("varlink.ReleaseSession", id=p.get("Id"))
-    if VLMODE in ("nomethod", "norelease"):
+    if VLMODE in ("nomethod", "norelease", "badruntimenorelease"):
         return vl_send(conn, {"error": "org.varlink.service.MethodNotFound",
                               "parameters": {"method": "io.systemd.Login.ReleaseSession"}})
     vl_send(conn, {})

@@ -64,7 +64,10 @@ struct slpam_varlink_lost {
  * *out filled (path NULL, fifo_fd -1, existing false: a caller that is in
  * a session already is told so, AlreadySessionMember, which is
  * SLPAM_CREATE_BUSY), SLPAM_CREATE_BUSY, SLPAM_CREATE_FAILED (logged),
- * SLPAM_CREATE_NO_VARLINK or SLPAM_CREATE_UNREAD. A class the daemon
+ * SLPAM_CREATE_NO_VARLINK or SLPAM_CREATE_UNREAD. After
+ * SLPAM_CREATE_FAILED out->id, if not NULL, is a session that was made and
+ * that this login cannot use: the caller releases it, as any other, and
+ * frees it. Nothing else is left in *out then. A class the daemon
  * refuses (org.varlink.service.InvalidParameter, parameter Class) is retried as
  * the class it falls back to, as over D-Bus, and c->session_class
  * changed. extra is XDG_SESSION_EXTRA_DEVICE_ACCESS, or NULL: udev

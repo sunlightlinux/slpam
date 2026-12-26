@@ -149,7 +149,8 @@ reach all three outputs.
   was taken, and an empty one was later released as `""`, which elogind
   reads as the caller's own session. It fails the login now, as over
   Varlink. A session whose reply cannot be used is released, on either
-  transport, where its id can be sent back.
+  transport, where its id can be sent back; over D-Bus too when the
+  daemon's Varlink socket does not take the release.
 - **One capability the kernel refused kept the rest of the set from being
   applied.** A process that lacks a capability of its line's or record's
   ambient set, or has `SECBIT_NO_CAP_AMBIENT_RAISE`, kept ambient

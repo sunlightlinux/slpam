@@ -70,10 +70,15 @@ void pam_syslog(const pam_handle_t *handle, int priority, const char *format, ..
         va_end(ap);
 }
 
-void slpam_session_clear(struct slpam_session *s)
+/* No memory for the seat of a reply without one, when set. */
+static bool no_seat;
+
+char *strdup(const char *s)
 {
-        (void) s;
-        abort(); /* only for a session that could not be kept */
+        const size_t size = strlen(s) + 1;
+        char *copy = no_seat && size == 1 ? NULL : malloc(size);
+
+        return copy != NULL ? memcpy(copy, s, size) : NULL;
 }
 
 static void die(const char *what)
@@ -303,6 +308,18 @@ static void test_varlink(bool refuses)
         EXPECT(open_fds() == before, "ReleaseSession: %d descriptors open, %d before", open_fds(), before);
 
         EXPECT(warnings == 0, "%d warnings logged", warnings);
+
+        /* A session made for a login that cannot use it: the caller gets its id, to release it. */
+        no_seat = true;
+        pid = serve(created, sizeof(created));
+        r = slpam_varlink_create_session(NULL, false, &c, 0, NULL, &lost, &s);
+        no_seat = false;
+        EXPECT(r == SLPAM_CREATE_FAILED, "CreateSession without memory: %d", r);
+        EXPECT(s.id != NULL && strcmp(s.id, "c9") == 0, "CreateSession without memory: id %s",
+               s.id != NULL ? s.id : "none");
+        EXPECT(s.runtime == NULL && s.seat == NULL, "CreateSession without memory: more than the id is left");
+        check_daemon(pid, want, "CreateSession without memory");
+        free(s.id);
         (void) unlink(SLPAM_VARLINK_LOGIN_ADDRESS);
 }
 

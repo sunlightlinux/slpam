@@ -482,8 +482,12 @@ static int release_session(pam_handle_t *handle, const struct slpam_options *o, 
                 r = slpam_varlink_release_session(handle, o->debug, id);
                 if (r != SLPAM_RELEASE_NO_VARLINK)
                         return r;
-                if (o->debug)
-                        pam_syslog(handle, LOG_DEBUG, "releasing session %s over D-Bus", id);
+                if (o->debug) {
+                        char esc[128];
+
+                        pam_syslog(handle, LOG_DEBUG, "releasing session %s over D-Bus",
+                                   slpam_escape(esc, sizeof(esc), id));
+                }
         }
         conn = slpam_bus_open(handle, SLPAM_CONNECT_TIMEOUT_MS, false);
         if (conn == NULL)
@@ -491,6 +495,20 @@ static int release_session(pam_handle_t *handle, const struct slpam_options *o, 
         r = slpam_login1_release_session(handle, conn, id);
         slpam_bus_close(conn);
         return r;
+}
+
+/*
+ * Releases a session of a login that fails before the handle remembers it.
+ * Nobody tries again, so the log says when it may still be there.
+ */
+static void release_unused(pam_handle_t *handle, const struct slpam_options *o, const char *id,
+                           bool varlink)
+{
+        char esc[128];
+
+        if (release_session(handle, o, id, varlink) != PAM_SUCCESS)
+                pam_syslog(handle, LOG_ERR, "session '%s' was not released, it may last until this process ends",
+                           slpam_escape(esc, sizeof(esc), id));
 }
 
 static int release_created(pam_handle_t *handle, const struct slpam_options *o)
@@ -724,6 +742,10 @@ static int register_session(pam_handle_t *handle, const struct slpam_options *o,
         case SLPAM_CREATE_BUSY:
                 return PAM_SUCCESS;
         default:
+                /* One made by a reply that cannot be used. */
+                if (s.id != NULL)
+                        release_unused(handle, o, s.id, via_varlink);
+                slpam_session_clear(&s);
                 return PAM_SESSION_ERR;
         }
 
@@ -745,7 +767,7 @@ static int register_session(pam_handle_t *handle, const struct slpam_options *o,
                                  : PAM_BUF_ERR;
                 if (r != PAM_SUCCESS) {
                         free(copy); /* PAM took no ownership */
-                        (void) release_session(handle, o, s.id, via_varlink);
+                        release_unused(handle, o, s.id, via_varlink);
                         slpam_session_clear(&s);
                         return PAM_SESSION_ERR;
                 }

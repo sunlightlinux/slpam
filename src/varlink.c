@@ -428,8 +428,10 @@ int slpam_varlink_create_session(pam_handle_t *handle, bool debug, struct slpam_
 
                                 pam_syslog(handle, LOG_ERR, "the login cannot use session '%s', %sreleasing it",
                                            slpam_escape(esc, sizeof(esc), rep.lost), release ? "" : "not ");
-                                if (release)
-                                        (void) slpam_varlink_release_session(handle, debug, rep.lost);
+                                if (release) {
+                                        out->id = rep.lost;
+                                        rep.lost = NULL;
+                                }
                                 slpam_varlink_reply_clear(&rep);
                         }
                         return SLPAM_CREATE_FAILED;
@@ -445,8 +447,8 @@ int slpam_varlink_create_session(pam_handle_t *handle, bool debug, struct slpam_
                         slpam_varlink_reply_clear(&rep);
                         if (out->seat == NULL) {
                                 pam_syslog(handle, LOG_ERR, "out of memory reading the CreateSession reply");
-                                (void) slpam_varlink_release_session(handle, debug, out->id);
-                                slpam_session_clear(out);
+                                free(out->runtime);
+                                out->runtime = NULL;
                                 return SLPAM_CREATE_FAILED;
                         }
                         return SLPAM_CREATE_OK;
@@ -511,8 +513,10 @@ int slpam_varlink_release_session(pam_handle_t *handle, bool debug, const char *
         char *msg = slpam_varlink_release_request(id, &len);
         int r;
 
-        if (msg == NULL)
+        if (msg == NULL) {
+                pam_syslog(handle, LOG_ERR, "out of memory building ReleaseSession");
                 return PAM_BUF_ERR;
+        }
         r = call(handle, debug, "ReleaseSession", msg, len, false, NULL, &rep);
         free(msg);
         if (r == CALL_ABSENT || r == CALL_UNREAD)

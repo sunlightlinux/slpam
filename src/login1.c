@@ -564,6 +564,7 @@ int slpam_login1_release_session(pam_handle_t *handle, DBusConnection *conn, con
         if (m == NULL || !dbus_message_append_args(m, DBUS_TYPE_STRING, &id, DBUS_TYPE_INVALID)) {
                 if (m != NULL)
                         dbus_message_unref(m);
+                pam_syslog(handle, LOG_ERR, "out of memory building ReleaseSession");
                 return PAM_BUF_ERR;
         }
         dbus_error_init(&err);
