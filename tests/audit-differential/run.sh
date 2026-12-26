@@ -25,6 +25,8 @@
 # Debian's @include patch; the audit follows that patch).
 
 set -u
+# What libpam does with an include loop depends on these: the same ones everywhere.
+ulimit -S -c 0 -n 1024 -s 8192 || exit 2
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 [ "$(id -u)" = 0 ] || { echo "run.sh writes /root/.pam_environment: run it as root, in a container" >&2; exit 2; }

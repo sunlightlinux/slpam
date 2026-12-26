@@ -232,12 +232,19 @@ after the module also manages
 .Ev XDG_RUNTIME_DIR .
 .It
 .Sy error :
+an include loop, in any stack, that of
+.Cm password
+included.
+libpam reads all the files of a service before a login begins, and follows
+a loop until the program has no more open files or no more stack.
+In the first case that include fails, as if its file did not exist; in the
+second the program crashes, and nobody logs in, wherever the loop is.
+Which one it is depends on the limits the program runs with: with the
+usual 8 MiB of stack, 1024 open files end it in time and 16384 do not.
+.It
+.Sy error :
 includes that nest more than 100 deep, or expand to more than 100000 lines.
-libpam itself sets no limit to
-.Cm include ,
-and reads a loop until it runs out of file descriptors.
-So the error stands where a line before the loop ends the stack and logins
-go through.
+libpam itself sets no limit; the rest was not checked.
 .El
 .Pp
 In a service that still loads

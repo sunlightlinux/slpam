@@ -18,8 +18,14 @@
 #                                 reports an error for the service exactly when it is "out"
 #   warns TEXT [SERVICE]          libpam refuses; slpam-audit warns of it with TEXT, and has no error
 #   strict TEXT [SERVICE]         libpam lets the login in; slpam-audit has an error, with TEXT
+#   loops in|out [SERVICE]        an include loop. libpam says so when the program runs out of open
+#                                 files first, and crashes when it runs out of stack; slpam-audit has
+#                                 an error for the loop
 #
-# The last two are the differences slpam-audit(8) documents.
+# libpam runs with limits set here, not with those of the machine or the
+# container, since a loop is where they decide what it does.
+#
+# `warns` and `strict` are the differences slpam-audit(8) documents.
 
 set -u
 base=$1 M=$2 stackapp=$3 audit=$4
@@ -50,9 +56,15 @@ w() {
 }
 gone() { rm -rf "${c:?}$1"; }
 
+# $1 the service, $2 open files, $3 KiB of stack. The answer in $says, how stackapp ended in $ended.
+login() {
+	says=$(ulimit -S -c 0 -n "$2" -s "$3" && echo "$1 -" | chroot "$c" /stackapp 2>/dev/null)
+	ended=$?
+	says=$(echo "$says" | cut -d' ' -f2)
+}
 look() {
 	n=$((n + 1))
-	says=$(echo "$1 -" | chroot "$c" /stackapp 2>/dev/null | cut -d' ' -f2)
+	login "$1" 1024 8192
 	found=$("$audit" --root "$c" --quiet 2>/dev/null)
 	errors=$(printf '%s\n' "$found" | grep ": error: .*[[ ]$1[],]")
 }
@@ -82,6 +94,15 @@ strict() {
 	look "${2:-svc}"
 	[ "$says" = in ] || differs "the case expects 'in'"
 	printf '%s\n' "$errors" | grep -q "$1" || differs "slpam-audit has no error: $1"
+	rm -rf "$c"
+}
+
+loops() {
+	look "${2:-svc}"
+	[ "$1" = "$says" ] || differs "the case expects '$1'"
+	printf '%s\n' "$errors" | grep -q 'an include loop' || differs "slpam-audit has no error for the loop"
+	login "${2:-svc}" 1024 256
+	[ "$ended" = 139 ] || differs "and with little stack ends with $ended, not with a crash"
 	rm -rf "$c"
 }
 
@@ -281,15 +302,31 @@ $SESSION"
 }
 nested include 18; check in
 nested include 60; check in
+nested include 120; strict 'not checked further'
 nested substack 15; check in
 nested substack 16; check out
 fresh include-itself; w /etc/pam.d/svc "auth include svc
 $LOGIN
-$SESSION"; check out
+$SESSION"; loops out
+fresh loop-of-two; w /etc/pam.d/svc "$LOGIN
+$SESSION
+session include n1"; w /etc/pam.d/n1 "session include n2"; w /etc/pam.d/n2 "session include n1"; loops out
+fresh loop-on-password; w /etc/pam.d/svc "$LOGIN
+$SESSION
+password include svc"; loops in
+fresh loop-in-other; w /etc/pam.d/svc "$LOGIN
+$SESSION"; w /etc/pam.d/other "auth include other"; look other
+printf '%s\n' "$errors" | grep -q 'an include loop' || differs "slpam-audit has no error for the loop"
+login svc 1024 256
+[ "$ended" = 139 ] || differs "and svc with little stack ends with $ended, not with a crash"; rm -rf "$c"
+fresh loop-with-a-substack; w /etc/pam.d/svc "auth sufficient pam_permit.so
+auth substack svc
+account required pam_permit.so
+$SESSION"; check in
 fresh loop-after-sufficient; w /etc/pam.d/svc "auth sufficient pam_permit.so
 auth include svc
 account required pam_permit.so
-$SESSION"; strict 'a loop'
+$SESSION"; loops in
 fresh truncated-after-sufficient; w /etc/pam.d/svc "$LOGIN
 session sufficient pam_permit.so
 session include trunc

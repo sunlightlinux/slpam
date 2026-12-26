@@ -52,7 +52,7 @@
 #include "sshconf.h"
 
 #define MAX_DEPTH 16        /* sshd's Include nesting, its own limit */
-#define PAM_DEPTH 100       /* include nesting: libpam has no limit and stops a loop when it runs out of files */
+#define PAM_DEPTH 100       /* include nesting; libpam's only limit is what the process may use */
 #define MAX_LINES 100000    /* lines read for one stack, includes and all */
 #define MAX_MODULE (64 << 20) /* bytes of a shared object looked into */
 #define MAX_TOKENS 256      /* words on one line; more is reported, not dropped silently */
@@ -76,6 +76,7 @@ static struct finding *findings;
 static size_t n_findings, cap_findings;
 static const char *root = "/";
 static bool oom;
+static bool muted;        /* a stack is read for one thing, and its other mistakes are not a login's */
 
 /*
  * Room for n + 1 elements in *array, growing it if needed. On failure the
@@ -146,6 +147,8 @@ static void report(const char *file, int line, const char *service, enum level l
         char where[4096], *message;
         va_list ap;
 
+        if (muted)
+                return;
         snprintf(where, sizeof(where), "%s:%d", shown(file), line);
         va_start(ap, fmt);
         if (vasprintf(&message, fmt, ap) < 0) {
@@ -892,7 +895,24 @@ struct loading {
                          * that takes in with @include */
         int depth;      /* files */
         int level;      /* substacks */
+        const char *path;               /* the file that includes this one, and so on outwards */
+        const struct loading *outer;
 };
+
+/*
+ * Whether reading path here is a loop. libpam loads all of a service's
+ * files in pam_start(), before any control counts, and follows the loop
+ * until the process has no more open files, which fails that include, or no
+ * more stack, which kills it: which one comes first is up to the limits the
+ * login program runs with. A substack in the loop ends it at PAM_LEVELS.
+ */
+static bool loops(const struct loading *l, const char *path)
+{
+        for (const struct loading *o = l; o != NULL; o = o->outer)
+                if (o->outer != NULL && o->outer->level == l->level && strcmp(o->path, path) == 0)
+                        return true;
+        return false;
+}
 
 /* PAM_BUF_SIZE, pam_assemble_line() and pam_strtok(): tools/pamconf.c, ported from libpam. */
 
@@ -912,7 +932,8 @@ static bool load_file(const char *name, const struct loading *l, const char *fro
         FILE *f;
 
         if (l->depth > PAM_DEPTH) {
-                report(from, from_line, l->service, ERROR, "includes nest deeper than %d: a loop?", PAM_DEPTH);
+                report(from, from_line, l->service, ERROR, "includes nest deeper than %d: not checked further",
+                       PAM_DEPTH);
                 out->unusable = true;
                 return true;
         }
@@ -927,6 +948,18 @@ static bool load_file(const char *name, const struct loading *l, const char *fro
         if (path == NULL)       /* the callers looked */
                 return true;
         if (reads_empty(&st)) {
+                free(path);
+                return true;
+        }
+        if (loops(l, path)) {
+                bool was = muted;
+
+                muted = false;
+                report(from, from_line, l->service, ERROR,
+                       "an include loop: libpam follows it, before any login, until the program has no more open "
+                       "files, and then fails this line, or crashes it");
+                muted = was;
+                out->unusable = true;
                 free(path);
                 return true;
         }
@@ -951,7 +984,7 @@ static bool load_file(const char *name, const struct loading *l, const char *fro
                 if (budget == 0) {
                         if (!budget_spent)
                                 report(path, first, l->service, ERROR,
-                                       "includes expand past %d lines: a loop?", MAX_LINES);
+                                       "includes expand past %d lines: not checked further", MAX_LINES);
                         budget_spent = true;
                         out->unusable = true;
                         break;
@@ -1008,6 +1041,9 @@ static bool load_file(const char *name, const struct loading *l, const char *fro
                 if (at_include || substack || strcasecmp(control, "include") == 0) {
                         struct loading inner = *l;
                         char *found = NULL;
+
+                        inner.path = path;
+                        inner.outer = l;
 
                         target = pam_strtok(NULL, &next);
                         if (target != NULL && login_include(target))
@@ -1759,7 +1795,7 @@ static bool hides_another(const char *path, const char *service)
 
 static void audit_service(const char *service, unsigned *checked, unsigned *candidates)
 {
-        struct stack session = { 0 }, auth = { 0 }, account = { 0 };
+        struct stack session = { 0 }, auth = { 0 }, account = { 0 }, password = { 0 };
         const struct pamline *slinit = NULL;
         bool has_area, login;
         enum level level;
@@ -1772,6 +1808,11 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
         load("auth", service, &auth);
         /* Read for what fails the login; nothing else is asked of it. */
         load("account", service, &account);
+        /* No login asks for this one, but libpam loads it all the same. */
+        muted = true;
+        load("password", service, &password);
+        muted = false;
+        stack_free(&password);
         /*
          * Refused logins are an error in a service people log in through:
          * one known by its name, one that goes through system-login, and one
