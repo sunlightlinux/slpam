@@ -19,10 +19,15 @@ in and never read from the environment (README.md, "What the module does
 not trust"), so the copy under test is one built with the private bus's
 address. It is otherwise the same code, compiled with the same flags.
 
+With SLPAM_E2E_CHECK=asan (`make e2e-san`) or valgrind (`make
+e2e-valgrind`) the same cases run with the memory of the login process
+watched, and one also fails on what was found while it ran (Memory, below).
+
 What this cannot show: that the real slinit-logind answers as the mock
 does, and that a real login works. Those need a machine; see TODO.md.
 """
 
+import fcntl
 import json
 import os
 import pty
@@ -53,6 +58,92 @@ def run(*cmd, **kw):
     return subprocess.run(cmd, check=True, **kw)
 
 
+class Memory:
+    """What watches the memory of every pamapp the tests start: nothing,
+    AddressSanitizer and UBSan built into it and the modules it loads, or
+    valgrind around it. What they find goes to stderr, which is a file for
+    such a run (UBSan beside ASan ignores log_path), and Case.tearDown
+    fails the test that left something there."""
+
+    KIND = os.environ.get("SLPAM_E2E_CHECK", "")
+    CFLAGS = []
+    PRELOAD = []
+    log = None
+
+    if KIND == "asan":
+        # UBSan goes on after a finding, so that the login still ends as the
+        # test expects and only the report fails it.
+        CFLAGS = ["-O1", "-g", "-Wall", "-Wextra", "-fno-omit-frame-pointer", "-fsanitize=address,undefined"]
+    elif KIND not in ("", "valgrind"):
+        raise SystemExit("SLPAM_E2E_CHECK=%s: asan or valgrind" % KIND)
+
+    @classmethod
+    def start(cls):
+        if not cls.KIND:
+            return
+        cls.log = open(os.path.join(BUILD, "memory.log"), "w+b", buffering=0)
+        # Appended to by every process, and emptied between tests.
+        fcntl.fcntl(cls.log, fcntl.F_SETFL, os.O_APPEND)
+        if cls.KIND == "asan":
+            # The runtime has to come before anything else that is preloaded
+            # (getpw_shim.so), or it refuses to start.
+            out = run("ldd", os.path.join(BUILD, "pamapp"), stdout=subprocess.PIPE, text=True).stdout
+            cls.PRELOAD = [line.split()[2] for line in out.splitlines() if "libasan" in line]
+            if not cls.PRELOAD:
+                raise RuntimeError("pamapp is not linked with libasan: build with gcc")
+
+    @classmethod
+    def stop(cls):
+        if cls.log is not None:
+            cls.log.close()
+
+    @classmethod
+    def stderr(cls, otherwise):
+        return cls.log if cls.KIND else otherwise
+
+    @classmethod
+    def command(cls):
+        """The start of every command line that runs pamapp."""
+        pamapp = [os.path.join(BUILD, "pamapp")]
+        if cls.KIND != "valgrind":
+            return pamapp
+        return ["valgrind", "--quiet", "--num-callers=30", "--leak-check=full",
+                "--show-leak-kinds=definite,indirect,possible", "--errors-for-leak-kinds=definite,possible",
+                "--track-fds=yes", "--track-origins=yes"] + pamapp
+
+    @classmethod
+    def environ(cls):
+        if cls.KIND != "asan":
+            return {}
+        # The slow unwinder: libdbus and libpam have no frame pointers, and
+        # a leak's stack goes through them. abort() is libdbus refusing an
+        # argument.
+        return {"ASAN_OPTIONS": "detect_leaks=1:fast_unwind_on_malloc=0:strict_string_checks=1"
+                                ":detect_stack_use_after_return=1:handle_abort=1",
+                "UBSAN_OPTIONS": "print_stacktrace=1"}
+
+    @classmethod
+    def take_reports(cls):
+        """What was found since the last call."""
+        if cls.log is None:
+            return ""
+        cls.log.seek(0)
+        found = cls.log.read().decode("utf-8", "replace")
+        cls.log.truncate(0)
+        return found
+
+
+def build_module(module, address, varlink):
+    # -B: the address is baked in, and a module left from an earlier
+    # run was built for a bus that no longer exists.
+    # The user records the module reads are under USERDB (USERDB_ROOT),
+    # not the machine's /etc/userdb.
+    run(os.environ.get("MAKE", "make"), "-B", "-s", "-C", ROOT, "MODULE=" + module,
+        "SYSTEM_BUS_ADDRESS=" + address, "USERDB_ROOT=" + USERDB,
+        "VARLINK_LOGIN_ADDRESS=" + varlink,
+        *(["CFLAGS=" + " ".join(Memory.CFLAGS)] if Memory.CFLAGS else []), module)
+
+
 BUS_CONFIG = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
 <busconfig>
@@ -71,6 +162,11 @@ BUS_CONFIG = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Config
 """
 
 
+# valgrind answers getrlimit() and setrlimit() for this one itself, with one
+# number for both limits, and never asks the kernel.
+real_nofile = unittest.skipIf(Memory.KIND == "valgrind", "RLIMIT_NOFILE is valgrind's own under valgrind")
+
+
 class Bus:
     """The private bus, and the build of the module that talks to it."""
 
@@ -87,21 +183,17 @@ class Bus:
         # for sun_path.
         self.varlink_dir = tempfile.mkdtemp(prefix="slpam-vl", dir="/tmp")
         self.varlink = os.path.join(self.varlink_dir, "io.systemd.Login")
-        make = os.environ.get("MAKE", "make")
-        # -B: the address is baked in, and a module left from an earlier
-        # run was built for a bus that no longer exists.
-        # The user records the module reads are under USERDB (USERDB_ROOT),
-        # not the machine's /etc/userdb.
-        run(make, "-B", "-s", "-C", ROOT, "MODULE=" + self.module,
-            "SYSTEM_BUS_ADDRESS=" + self.address, "USERDB_ROOT=" + USERDB,
-            "VARLINK_LOGIN_ADDRESS=" + self.varlink, self.module)
+        build_module(self.module, self.address, self.varlink)
         cc = os.environ.get("CC", "cc")
-        run(cc, "-O1", "-g", "-Wall", "-Wextra", os.path.join(HERE, "pamapp.c"),
-            "-o", os.path.join(BUILD, "pamapp"), "-lpam")
-        run(cc, "-shared", "-fPIC", "-O1", "-Wall", "-Wextra", os.path.join(HERE, "setdata.c"),
+        flags = Memory.CFLAGS or ["-O1", "-g", "-Wall", "-Wextra"]
+        run(cc, *flags, os.path.join(HERE, "pamapp.c"), "-o", os.path.join(BUILD, "pamapp"), "-lpam")
+        # nodelete, as the module: a leak found at exit is named by the
+        # function that made it only while the object is still mapped.
+        run(cc, "-shared", "-fPIC", *flags, "-Wl,-z,nodelete", os.path.join(HERE, "setdata.c"),
             "-o", os.path.join(BUILD, "setdata.so"))
         run(cc, "-shared", "-fPIC", "-O1", "-Wall", "-Wextra", os.path.join(HERE, "getpw_shim.c"),
             "-o", os.path.join(BUILD, "getpw_shim.so"), "-ldl")
+        Memory.start()
         # A session bus in what it allows, and a system bus in how many
         # connections it takes: the limits are dbus-daemon's defaults for
         # one, and root's logins and the login daemon share the 256.
@@ -115,6 +207,7 @@ class Bus:
             raise RuntimeError("dbus-daemon did not start")
 
     def stop(self):
+        Memory.stop()
         shutil.rmtree(self.varlink_dir, ignore_errors=True)
         self.daemon.terminate()
         self.daemon.wait()
@@ -201,6 +294,11 @@ class Case(unittest.TestCase):
         os.makedirs(self.home)
         os.makedirs(os.path.join(self.dir, "pam.d"))
 
+    def tearDown(self):
+        found = Memory.take_reports()
+        if found:
+            self.fail("found while this test ran:\n" + found)
+
     def login(self, mode="ok", options="", tty="tty3", pamenv=(), environ=None, args=(),
               fake_home=False, on_pty=False, data=(), stop_bus=False, repeat=1, varlink=None,
               ignore_sigpipe=False, then=None, stale_varlink=False, capture_log=False, second=None, between=(), mock_env=(),
@@ -259,7 +357,7 @@ class Case(unittest.TestCase):
 
         # A clean environment: the module reads XDG_* from the process's
         # own, and whoever runs the tests is usually inside a session.
-        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "TERM": "xterm"}
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "TERM": "xterm", **Memory.environ()}
         if fake_home:
             env["FAKE_HOME"] = self.home
         syslog = os.path.join(self.dir, "syslog")
@@ -273,10 +371,10 @@ class Case(unittest.TestCase):
             env["SLPAM_SOCKETS"] = sockets
             env["SLPAM_OPENS"] = opens
         if fake_home or capture_log:
-            env["LD_PRELOAD"] = os.path.join(BUILD, "getpw_shim.so")
+            env["LD_PRELOAD"] = ":".join(Memory.PRELOAD + [os.path.join(BUILD, "getpw_shim.so")])
         env.update(environ or {})
 
-        cmd = [os.path.join(BUILD, "pamapp"), USER, os.path.join(self.dir, "pam.d"), report]
+        cmd = Memory.command() + [USER, os.path.join(self.dir, "pam.d"), report]
         if tty is not None:
             cmd += ["--tty", tty]
         for kv in pamenv:
@@ -292,7 +390,8 @@ class Case(unittest.TestCase):
         started = time.monotonic()
         if on_pty:
             master, slave = pty.openpty()
-            proc = subprocess.Popen(cmd, env=env, stdin=slave, stdout=slave, stderr=subprocess.DEVNULL)
+            proc = subprocess.Popen(cmd, env=env, stdin=slave, stdout=slave,
+                                    stderr=Memory.stderr(subprocess.DEVNULL))
             os.close(slave)
             proc.wait(timeout=120)
             while select.select([master], [], [], 0.2)[0]:
@@ -307,8 +406,8 @@ class Case(unittest.TestCase):
         else:
             # stderr is libdbus's, when it is about to abort: worth seeing.
             proc = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.PIPE, timeout=120, restore_signals=not ignore_sigpipe)
-            if proc.returncode != 0:
+                                  stderr=Memory.stderr(subprocess.PIPE), timeout=120, restore_signals=not ignore_sigpipe)
+            if proc.returncode != 0 and proc.stderr is not None:
                 sys.stderr.write(proc.stderr.decode("utf-8", "replace"))
         seconds = time.monotonic() - started
         if stop_bus:
@@ -354,6 +453,24 @@ class Case(unittest.TestCase):
 
 BAD_IDS = (("../c7", True), ("c7 x", True), ("c7=1", True), ("c7\nx", True), ("c" * 65, True),
            ("c" * 300, False), ("", False), ("self", False), ("auto", False))
+
+
+@unittest.skipUnless(Memory.KIND, "make e2e-san and make e2e-valgrind only")
+class MemoryCheck(Case):
+    """The controls for those two: a run that finds nothing says something
+    only if it would have found these, made by setdata.so."""
+
+    FINDS = {"asan": {"freed": "heap-use-after-free", "leak": "detected memory leaks",
+                      "undefined": "signed integer overflow"},
+             "valgrind": {"freed": "Invalid read", "leak": "definitely lost", "fd": "file descriptor"}}
+
+    def test_each_kind_of_fault_is_found(self):
+        for kind, text in self.FINDS[Memory.KIND].items():
+            with self.subTest(kind):
+                self.login(data=["flaw=" + kind])
+                found = Memory.take_reports()
+                self.assertIn(text, found)
+                self.assertIn("setdata", found)
 
 
 class Registration(Case):
@@ -605,6 +722,9 @@ class Registration(Case):
         # 4.8 kB a login.
         r = self.login(args=["--cycles", "300"])
         self.assertEqual(r.status, 0)
+        if Memory.KIND:
+            # The logins ran, and what they leaked is in the report.
+            self.skipTest("mallinfo2 does not see the heap of %s" % Memory.KIND)
         if not r.heap:
             self.skipTest("no mallinfo2 on this libc")
         self.assertEqual(sorted(r.heap), [0, 100, 200, 300])
@@ -665,6 +785,7 @@ class UserRecord(Case):
         self.assertNotIn("EMAIL", base.env)
         self.assertIsNotNone(base.umask, "pamapp reported no umask")
 
+    @real_nofile
     def test_the_record_is_applied(self):
         base = self.login()
         nofile = base.rlimits["NOFILE"]
@@ -879,6 +1000,7 @@ class UserRecord(Case):
         # And without a session.
         self.assertEqual(self.login(mode="denied").umask, 0o077)
 
+    @real_nofile
     def test_a_record_whose_uid_cannot_be_checked_grants_nothing(self):
         self.machine_id()
         self.addCleanup(os.umask, os.umask(0o022))
@@ -1382,9 +1504,7 @@ class NotTrusted(Case):
         # in the queue, so each one more in the backlog is one more place.
         listener.listen(free)
         module = os.path.join(BUILD, "pam_slinit_fullqueue.so")
-        run(os.environ.get("MAKE", "make"), "-B", "-s", "-C", ROOT, "MODULE=" + module,
-            "SYSTEM_BUS_ADDRESS=unix:path=" + sock, "USERDB_ROOT=" + USERDB,
-            "VARLINK_LOGIN_ADDRESS=" + BUS.varlink, module)
+        build_module(module, "unix:path=" + sock, BUS.varlink)
         pamd = os.path.join(self.dir, "pam.d-queue")
         os.makedirs(pamd, exist_ok=True)
         with open(os.path.join(pamd, "svc"), "w") as f:
@@ -1392,9 +1512,10 @@ class NotTrusted(Case):
         report = os.path.join(self.dir, "report-queue")
         started = time.monotonic()
         try:
-            proc = subprocess.run([os.path.join(BUILD, "pamapp"), USER, pamd, report, "--tty", "tty3"],
+            proc = subprocess.run(Memory.command() + [USER, pamd, report, "--tty", "tty3"],
+                                  env=dict(os.environ, **Memory.environ()),
                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL, timeout=30)
+                                  stderr=Memory.stderr(subprocess.DEVNULL), timeout=30)
         except subprocess.TimeoutExpired:
             self.fail("the login still waited after 30 s on a bus with %d free places in its queue" % free)
         with open(report) as f:
@@ -1761,10 +1882,10 @@ class RealDaemon:
             with open(report) as f:
                 return f.read()
 
-        proc = subprocess.Popen([os.path.join(BUILD, "pamapp"), USER, os.path.join(self.dir, "pam.d"),
+        proc = subprocess.Popen(Memory.command() + [USER, os.path.join(self.dir, "pam.d"),
                                  report, "--tty", "tty5", "--pause", "1"],
-                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")})
+                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=Memory.stderr(None),
+                                env=dict(Memory.environ(), PATH=os.environ.get("PATH", "/usr/bin:/bin")))
         try:
             deadline = time.monotonic() + 30
             while "paused" not in text():
@@ -1789,10 +1910,10 @@ class RealDaemon:
             with open(report) as f:
                 return f.read()
 
-        proc = subprocess.Popen([os.path.join(BUILD, "pamapp"), USER, os.path.join(self.dir, "pam.d"),
+        proc = subprocess.Popen(Memory.command() + [USER, os.path.join(self.dir, "pam.d"),
                                  report, "--tty", "tty4", "--linger", "1"],
-                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")})
+                                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=Memory.stderr(None),
+                                env=dict(Memory.environ(), PATH=os.environ.get("PATH", "/usr/bin:/bin")))
         try:
             deadline = time.monotonic() + 30
             while "lingering" not in text():
@@ -1921,12 +2042,13 @@ class SlinitLogind(RealDaemon, Case):
             for report in reports:
                 begun.append(time.monotonic())
                 procs.append(subprocess.Popen(
-                    [os.path.join(BUILD, "pamapp"), USER, os.path.join(self.dir, "pam.d"),
+                    Memory.command() + [USER, os.path.join(self.dir, "pam.d"),
                      report, "--tty", "ssh", "--rhost", "198.51.100.7"],
                     env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-                         "LD_PRELOAD": os.path.join(BUILD, "getpw_shim.so"),
-                         "SLPAM_SYSLOG": report + ".log"},
-                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+                         "LD_PRELOAD": ":".join(Memory.PRELOAD + [os.path.join(BUILD, "getpw_shim.so")]),
+                         "SLPAM_SYSLOG": report + ".log", **Memory.environ()},
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=Memory.stderr(subprocess.DEVNULL)))
             # The first login gives up on its call after 25 seconds, so the
             # kill has to come before that.
             deadline = time.monotonic() + 20
@@ -2028,12 +2150,12 @@ class SlinitLogind(RealDaemon, Case):
             with open(report) as f:
                 return f.read()
 
-        cmd = [os.path.join(BUILD, "pamapp"), USER, pamd, report, "--tty", tty, "--pause", "1"]
+        cmd = Memory.command() + [USER, pamd, report, "--tty", tty, "--pause", "1"]
         for kv in pamenv:
             cmd += ["--env", kv]
         cmd += list(args)
-        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")})
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=Memory.stderr(None),
+                                env=dict(Memory.environ(), PATH=os.environ.get("PATH", "/usr/bin:/bin")))
         self.addCleanup(proc.wait, 30)
         self.addCleanup(self.resume, proc)
         deadline = time.monotonic() + 30

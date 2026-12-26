@@ -9,10 +9,13 @@
  * more make the process one the kernel refuses things: unpermit=N takes a
  * capability out of its permitted, effective and inheritable sets, and
  * securebits=N sets those (64 is SECBIT_NO_CAP_AMBIENT_RAISE).
+ * flaw=KIND is a fault of this module's own, which a run that watches the
+ * memory of the login process has to find (run.py, MemoryCheck).
  */
 
 #define _GNU_SOURCE
 
+#include <limits.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
@@ -43,6 +46,36 @@ static int change_cap(unsigned long c, int ambient)
         if (syscall(SYS_capset, &h, d) < 0)
                 return -1;
         return !ambient ? 0 : prctl(47 /* PR_CAP_AMBIENT */, 2 /* RAISE */, c, 0, 0);
+}
+
+/* volatile, so that the compiler neither sees the fault nor drops it. */
+static int flaw(const char *kind)
+{
+        volatile int sink = 0;
+
+        if (strcmp(kind, "freed") == 0) {
+                char *volatile p = calloc(1, 24);
+
+                if (p == NULL)
+                        return -1;
+                free(p);
+                sink = p[3];
+        } else if (strcmp(kind, "leak") == 0) {
+                char *volatile p = malloc(24);
+
+                if (p == NULL)
+                        return -1;
+                p = NULL;
+        } else if (strcmp(kind, "undefined") == 0) {
+                volatile int n = INT_MAX;
+
+                sink = n + 1;
+        } else if (strcmp(kind, "fd") == 0) {
+                return dup(STDIN_FILENO) < 0 ? -1 : 0;
+        } else {
+                return -1;
+        }
+        return sink == 0 ? 0 : 1;
 }
 
 static void cleanup(pam_handle_t *handle, void *data, int status)
@@ -87,6 +120,11 @@ PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags, int argc, co
                 }
                 if (strncmp(argv[i], "securebits=", 11) == 0) {
                         if (prctl(28 /* PR_SET_SECUREBITS */, strtoul(eq + 1, NULL, 10), 0, 0, 0) < 0)
+                                return PAM_SESSION_ERR;
+                        continue;
+                }
+                if (strncmp(argv[i], "flaw=", 5) == 0) {
+                        if (flaw(eq + 1) < 0)
                                 return PAM_SESSION_ERR;
                         continue;
                 }

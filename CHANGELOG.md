@@ -83,6 +83,10 @@ reach all three outputs.
 - `make bench` measures what `pam_open_session()` and
   `pam_close_session()` cost on each path through the module, against a
   stand-in login daemon. It is not a test.
+- `make e2e-san` and `make e2e-valgrind` run the end-to-end cases with the
+  login process under ASan and UBSan, or under valgrind, and fail a case on
+  any invalid access, leak, undefined behaviour (the first) or descriptor
+  left open (the second) found while it ran. CI runs neither.
 
 ### Changed
 

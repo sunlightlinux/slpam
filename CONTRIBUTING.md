@@ -44,6 +44,7 @@ Depending on what the change touches, run as well:
 
 | Change in | Also run |
 |---|---|
+| `src/` (the module), `tests/e2e/` | `make e2e-san` (gcc), and `make e2e-valgrind` where valgrind is installed: the same cases, for memory errors, leaks and descriptors left open |
 | `tools/` (`slpam-audit`) | `make test-audit`, and `tests/audit-differential/run.sh` (as root, in a container) for how it reads pam.d or `sshd_config` |
 | `lib/`, `include/` (libslinit-login) | `make check-lib test-lib`, and `tests/lib/differential.sh` against a libelogind |
 | a parser | `make test-san`, and `make fuzz` (clang) or `make fuzz-gcc` (gcc alone) |

@@ -310,6 +310,17 @@ PYTHON ?= python3
 e2e:
 	MAKE='$(MAKE)' CC='$(CC)' $(PYTHON) tests/e2e/run.py
 
+# The same cases with the memory of the login process watched: the module,
+# pamapp and setdata.so built with ASan and UBSan, or as they are and under
+# valgrind, which also sees inside libdbus and libpam and finds the file
+# descriptors left open. gcc's runtime, not clang's: the module is linked
+# with -z defs, and clang leaves a shared object's to the executable.
+e2e-san:
+	SLPAM_E2E_CHECK=asan MAKE='$(MAKE)' CC='$(CC)' $(PYTHON) tests/e2e/run.py
+
+e2e-valgrind:
+	SLPAM_E2E_CHECK=valgrind MAKE='$(MAKE)' CC='$(CC)' $(PYTHON) tests/e2e/run.py
+
 # What the module costs a login, in microseconds: not a test, and not part
 # of any. BENCH_N, BENCH_RUNS, BENCH_ONLY and BENCH_AGAINST are read from the
 # environment; tests/bench/run.py describes them.
@@ -394,4 +405,4 @@ clean:
 	rm -rf tests/fuzz/corpus
 	rm -rf tests/e2e/_build tests/e2e/__pycache__
 
-.PHONY: all audit check check-lib lib test-lib install-elogind-compat fuzz fuzz-gcc integration test test-san test-audit e2e soak bench install lint-man clean
+.PHONY: all audit check check-lib lib test-lib install-elogind-compat fuzz fuzz-gcc integration test test-san test-audit e2e e2e-san e2e-valgrind soak bench install lint-man clean

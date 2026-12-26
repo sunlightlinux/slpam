@@ -118,6 +118,35 @@ and the Varlink socket's path compiled in, since neither is read from the
 environment. The socket path must be: by default it is the machine's own
 systemd-logind's, where a test login would register a real session.
 
+### With the memory of the login process watched
+
+`make test-san` never sees the session path: it takes PAM and a daemon.
+Two targets run every case above again, against the mock, and fail one
+also on what was found in the login process while it ran:
+
+- `make e2e-san` builds the module, `pamapp` and `setdata.so` with ASan
+  and UBSan: invalid reads and writes, a stack variable used after its
+  function returned, undefined behaviour, and leaks when the process
+  exits. It needs gcc: the module is linked with `-z defs`, and clang
+  leaves the runtime of a shared object to the executable.
+- `make e2e-valgrind` builds them as `make e2e` does and runs `pamapp`
+  under valgrind's memcheck: uninitialised values too, inside libpam and
+  libdbus as well, and file descriptors still open when the process exits.
+
+There is no suppressions file: with Ubuntu 24.04's libpam and libdbus
+nothing of theirs is reported. If one is ever needed, an entry names a
+frame of theirs, never one of the module's. A login that ends with `_exit()` (`--leave`, and what `pamapp`
+forks) has no leak check under ASan. The 300 logins in one process run, but
+the size of the heap is not compared, since `mallinfo2()` does not see the
+one these tools keep; a leak in any of them is in the report. valgrind
+answers for `RLIMIT_NOFILE` itself, so two cases about it are skipped there.
+`MemoryCheck` is the control: faults made by `setdata.so`, one of each
+kind, that must be found.
+
+Most of a run is waiting for deadlines, so the first costs little more than
+`make e2e`: 205 seconds against 187 in one container on a busy machine with
+six cores, and 474 under valgrind.
+
 ## What a login costs
 
 `make bench` (`tests/bench/run.py`) is not a test and no other target
@@ -324,7 +353,8 @@ to `main` (and by hand, `workflow_dispatch`). Its jobs:
 | `triage` | only when a job above failed: calls `.github/workflows/ci-triage.yml`, which writes a short reading of the failed jobs' logs into the run's summary; advice, not a gate |
 
 `tests/lib/differential -p` is not run: it needs a live system. Nor is
-`make fuzz-gcc`: the `fuzz` job has clang.
+`make fuzz-gcc`: the `fuzz` job has clang. Nor are `make e2e-san` and
+`make e2e-valgrind`: run them for a change in the module (CONTRIBUTING.md).
 
 Every job there runs on Ubuntu or Alpine. The [`Jenkinsfile`](../Jenkinsfile)
 at the root runs the gcc leg of `build` on a Sunlight build machine,

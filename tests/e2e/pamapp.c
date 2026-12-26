@@ -140,8 +140,9 @@ static int end_in_child(pam_handle_t *h)
                         if (open("/dev/null", O_RDONLY) != fd)
                                 _exit(200);
                 pam_end(h, PAM_SUCCESS | PAM_DATA_SILENT);
+                /* Closed: what is open at the end is what valgrind reports. */
                 for (int fd = FIRST; fd <= LAST; fd++)
-                        lost += fcntl(fd, F_GETFD) < 0;
+                        lost += close(fd) < 0;
                 _exit(lost);
         }
         if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status))
