@@ -91,7 +91,7 @@ static int own_pidfd_id(uint64_t *ret)
 
         fd = (int)syscall(SYS_pidfd_open, getpid(), 0);
         if (fd < 0)
-                return -errno;
+                return errno == ENOSYS ? -EOPNOTSUPP : -errno;
         r = pidfd_id(fd, ret);
         close(fd);
         return r == -EBADF ? -EOPNOTSUPP : r;
@@ -99,13 +99,17 @@ static int own_pidfd_id(uint64_t *ret)
 
 SL_PUBLIC int sd_pidfd_get_inode_id(int pidfd, uint64_t *ret)
 {
+        int r;
+
         if (pidfd < 0)
                 return -EBADF;
-        /* Asked of a pidfd of our own first: whether the kernel has pidfs
-         * cannot be told from a descriptor that may not be a pidfd. */
-        if (own_pidfd_id(NULL) < 0)
-                return -EOPNOTSUPP;
-        return pidfd_id(pidfd, ret);
+        r = pidfd_id(pidfd, ret);
+        if (r != -EBADF)
+                return r;
+        /* Not a pidfd, or a kernel without pidfs, where a pidfd looks no
+         * different: one of our own tells which. */
+        r = own_pidfd_id(NULL);
+        return r < 0 ? r : -EBADF;
 }
 
 /* LISTEN_PID must name this process, or the descriptors were meant for

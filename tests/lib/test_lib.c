@@ -23,6 +23,7 @@
 #include <unistd.h>
 #include <signal.h>
 #include <arpa/inet.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -119,6 +120,22 @@ static void rm_tree(const char *dir)
         snprintf(cmd, sizeof(cmd), "rm -rf '%s'", dir);
         if (system(cmd) != 0)
                 fprintf(stderr, "could not remove %s\n", dir);
+}
+
+/* No new descriptor can be had (EMFILE) until it is called with false;
+ * those open stay usable. */
+static void fds_full(bool full)
+{
+        static struct rlimit saved;
+        struct rlimit none;
+
+        if (full) {
+                CHECK_EQ(getrlimit(RLIMIT_NOFILE, &saved), 0);
+                none = saved;
+                none.rlim_cur = 0;
+                CHECK_EQ(setrlimit(RLIMIT_NOFILE, &none), 0);
+        } else
+                CHECK_EQ(setrlimit(RLIMIT_NOFILE, &saved), 0);
 }
 
 static bool strv_has(char **l, const char *s)
@@ -1385,6 +1402,17 @@ static void test_listen(void)
                 CHECK_EQ(sd_pidfd_get_inode_id(3, &inode), -EBADF); /* a pipe */
                 CHECK_EQ(sd_pidfd_get_inode_id(9999, &inode), -EBADF);
                 CHECK_EQ(inode, 42);
+                /* With no descriptor to be had: a pidfd is answered for,
+                 * and for another the error is the one met. */
+                int full_ok, full_pipe;
+
+                fds_full(true);
+                full_ok = sd_pidfd_get_inode_id(pidfd, &inode);
+                full_pipe = sd_pidfd_get_inode_id(3, NULL);
+                fds_full(false);
+                CHECK_EQ(full_ok, 0);
+                CHECK_EQ(inode, st.st_ino);
+                CHECK_EQ(full_pipe, -EMFILE);
                 snprintf(id, sizeof(id), "%llu", (unsigned long long)st.st_ino + 1);
                 setenv("LISTEN_PIDFDID", id, 1);
                 CHECK_EQ(sd_listen_fds(0), 0);
