@@ -644,6 +644,39 @@ static void test_user_record(void)
         EXPECT("another user", parse_record("{\"userName\":\"bob\",\"umask\":0}", NULL, NULL, &r) == -EINVAL);
         EXPECT("no name", parse_record("{\"umask\":0}", NULL, NULL, &r) == -EINVAL);
         EXPECT("not an object", parse_record("[\"alice\"]", NULL, NULL, &r) == -EINVAL);
+        /* An alias, and a realm: the same user, if the uid says so. */
+        {
+                static const struct { const char *json; bool want; } names[] = {
+                        { "{\"userName\":\"bob\",\"aliases\":[\"al\",\"alice\"],\"uid\":1000}", true },
+                        { "{\"userName\":\"bob\",\"aliases\":[\"al\",\"alice\"]}", false },
+                        { "{\"userName\":\"bob\",\"aliases\":[\"alice2\",\"ali\",7],\"uid\":1000}", false },
+                        { "{\"userName\":\"bob\",\"aliases\":\"alice\",\"uid\":1000}", false },
+                        { "{\"aliases\":[\"alice\"],\"uid\":1000}", false },
+                };
+                static const struct { const char *json; bool want; } realms[] = {
+                        { "{\"userName\":\"alice\",\"realm\":\"example.org\",\"uid\":1000}", true },
+                        { "{\"userName\":\"bob\",\"aliases\":[\"alice\"],\"realm\":\"example.org\",\"uid\":1000}", true },
+                        { "{\"userName\":\"alice@example.org\"}", true },
+                        { "{\"userName\":\"alice\",\"realm\":\"example.org\"}", false },
+                        { "{\"userName\":\"alice\",\"realm\":\"example.com\",\"uid\":1000}", false },
+                        { "{\"userName\":\"alice\",\"uid\":1000}", false },
+                };
+
+                for (size_t i = 0; i < SLPAM_TEST_N(names); i++) {
+                        int e = slpam_user_record_parse(names[i].json, strlen(names[i].json), "alice", NULL, NULL, &r,
+                                                    NULL, NULL, NULL, 0);
+                        EXPECT(names[i].json, e == (names[i].want ? 0 : -EINVAL));
+                        if (e == 0)
+                                slpam_user_record_free(&r);
+                }
+                for (size_t i = 0; i < SLPAM_TEST_N(realms); i++) {
+                        int e = slpam_user_record_parse(realms[i].json, strlen(realms[i].json), "alice@example.org",
+                                                    NULL, NULL, &r, NULL, NULL, NULL, 0);
+                        EXPECT(realms[i].json, e == (realms[i].want ? 0 : -EINVAL));
+                        if (e == 0)
+                                slpam_user_record_free(&r);
+                }
+        }
         EXPECT("not JSON", parse_record("{\"userName\":\"alice\",}", NULL, NULL, &r) == -EINVAL);
         EXPECT("secrets", parse_record("{\"userName\":\"alice\",\"secret\":{\"password\":[\"x\"]}}", NULL, NULL,
                                        &r) == -EINVAL);

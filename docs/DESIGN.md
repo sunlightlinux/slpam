@@ -244,7 +244,9 @@ capabilities are applied.
   `preferredLanguage` and `additionalLanguages` (an installed locale
   only), the nice level, the resource limits (as close as the process may
   set them), and `capabilityBoundingSet` and `capabilityAmbientSet` over
-  the module's arguments; `disposition` decides the class with the uid,
+  the module's arguments; the record is also that of its `aliases`, and
+  of `name@realm`, when it gives the uid; `disposition` decides the class
+  with the uid,
   and `defaultArea` is the area when the login names none. `perMachine`
   sections that match this machine's id or hostname override the top
   level, field by field, and a field given as `null` clears it, as in

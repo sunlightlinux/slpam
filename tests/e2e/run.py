@@ -695,6 +695,17 @@ class UserRecord(Case):
         self.assertEqual(r.opened, PAM_SUCCESS)
         self.assertNotIn("EMAIL", r.env)
 
+    def test_a_record_that_has_the_user_as_an_alias(self):
+        fields = {"userName": "somebody", "aliases": [USER], "emailAddress": "a@example.org"}
+        self.record(dict(fields, uid=os.getuid()))
+        self.assertEqual(self.login().env.get("EMAIL"), "a@example.org")
+        # Another account's, or one that does not say whose.
+        for uid in ({"uid": os.getuid() + 1}, {}):
+            self.record(dict(fields, **uid))
+            r = self.login()
+            self.assertEqual(r.opened, PAM_SUCCESS)
+            self.assertNotIn("EMAIL", r.env)
+
     def test_a_record_others_may_write_is_not_used(self):
         self.record({"emailAddress": "a@example.org"}, mode=0o666)
         r = self.login()

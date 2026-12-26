@@ -42,6 +42,13 @@ in `/usr/lib/userdb` and the administrator override it in `/etc/userdb`.
 is not the uid in `/etc/passwd`, or is not a uid at all (`"1000"` is a
 string), the record is not used.
 
+An account that `/etc/passwd` has under two names can have one record: list
+the other name in `aliases`, give the `uid`, and link the file
+(`ln -s alice.user /etc/userdb/al.user`). With a `realm`, `name@realm` is
+the user too, for `userName` and for the aliases. slinit-logind knows a
+record only by `userName`: for the other names it does not read
+`stopDelayUSec` and `killProcesses`.
+
 ## What it sets, at each login
 
 | Field | Effect |

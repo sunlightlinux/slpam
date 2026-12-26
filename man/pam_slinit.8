@@ -525,11 +525,19 @@ which are read from the top level only.
 .Pp
 The file must be a regular file owned by root and writable by nobody
 else.
-Its
-.Sy userName
-must be the user's, and its
+The user must be its
+.Sy userName ,
+or, when it has a
 .Sy uid ,
-if it has one, the user's uid: the one in a matching
+one of its
+.Sy aliases ,
+or either followed by
+.Ql @
+and its
+.Sy realm .
+Its
+.Sy uid
+must be, if it has one, the user's uid: the one in a matching
 .Sy perMachine
 section over the top level's, and the one in this machine's
 .Sy binding

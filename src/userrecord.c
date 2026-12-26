@@ -639,6 +639,42 @@ static int dispatch_section(const struct slpam_json *o, struct slpam_user_record
         return 0;
 }
 
+/* Whether user is name, or name@realm when the record has a realm. */
+static bool names_user(const char *name, const char *realm, const char *user)
+{
+        size_t n;
+
+        if (name == NULL || *name == '\0')
+                return false;
+        n = strlen(name);
+        if (strncmp(user, name, n) != 0)
+                return false;
+        return user[n] == '\0' ||
+               (realm != NULL && *realm != '\0' && user[n] == '@' && strcmp(user + n + 1, realm) == 0);
+}
+
+/*
+ * systemd's user_record_matches_user_name(): a record is for the user it
+ * names, for each of its aliases, and for either with @ and the record's
+ * realm after it. *by_name says it was userName itself.
+ */
+static bool record_is_for(const struct slpam_json *root, const char *user, bool *by_name)
+{
+        const struct slpam_json *aliases = slpam_json_get(root, "aliases");
+        const char *name = slpam_json_string(slpam_json_get(root, "userName"));
+        const char *realm = slpam_json_string(slpam_json_get(root, "realm"));
+
+        *by_name = name != NULL && strcmp(name, user) == 0;
+        if (*by_name || names_user(name, realm, user))
+                return true;
+        if (aliases == NULL || slpam_json_type(aliases) != SLPAM_JSON_ARRAY)
+                return false;
+        for (size_t i = 0; i < slpam_json_length(aliases); i++)
+                if (names_user(slpam_json_string(slpam_json_at(aliases, i)), realm, user))
+                        return true;
+        return false;
+}
+
 void slpam_user_record_free(struct slpam_user_record *r)
 {
         if (r == NULL)
@@ -664,6 +700,7 @@ int slpam_user_record_parse(const char *text, size_t len, const char *user, cons
         const struct slpam_json *v;
         char jerr[128] = "";
         const char *name;
+        bool by_name;
         int e;
 
         r.capability_bounding_set = r.capability_ambient_set = SLPAM_CAPS_UNSET;
@@ -678,7 +715,7 @@ int slpam_user_record_parse(const char *text, size_t len, const char *user, cons
                 goto fail;
         }
         name = slpam_json_string(slpam_json_get(root, "userName"));
-        if (name == NULL || strcmp(name, user) != 0) {
+        if (name == NULL || !record_is_for(root, user, &by_name)) {
                 set_err(err, errlen, name == NULL ? "no userName" : "a record for another user");
                 e = -EINVAL;
                 goto fail;
@@ -726,6 +763,15 @@ int slpam_user_record_parse(const char *text, size_t len, const char *user, cons
         if ((v = binding_for(slpam_json_get(root, "binding"), machine_id)) != NULL &&
             (e = dispatch_uid(v, &r, err, errlen)) < 0)
                 goto fail;
+        /*
+         * An alias and the user are the same account only if they have the
+         * same uid, which the caller compares: there has to be one.
+         */
+        if (!by_name && !r.have_uid) {
+                set_err(err, errlen, "it names the user as an alias or with a realm, and gives no uid");
+                e = -EINVAL;
+                goto fail;
+        }
         if ((e = join_languages(&r)) < 0)
                 goto fail;
         slpam_json_free(root);

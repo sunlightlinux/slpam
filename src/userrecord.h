@@ -60,10 +60,14 @@ typedef void (*slpam_user_record_warn_fn)(void *userdata, const char *field, con
  * digits, or NULL) and hostname (or NULL) decide which "perMachine"
  * sections apply; theirs override the top level, in order.
  *
+ * A record is for the user in "userName" and for each of its "aliases", and
+ * for either with "@" and the "realm" after it; for any but "userName"
+ * itself it must give a uid.
+ *
  * Returns 0 and fills *out; -EINVAL when the text is not a record for this
- * user (not JSON, not an object, a "userName" that is another user's, a
- * "uid" that is not a uid, or a "secret" section, which a file that is not
- * secret must not carry), with a reason in err; -ENOMEM; -E2BIG. A field with a wrong type or a value
+ * user (not JSON, not an object, another user's, a "uid" that is not a
+ * uid, or a "secret" section, which a file that is not secret must not
+ * carry), with a reason in err; -ENOMEM; -E2BIG. A field with a wrong type or a value
  * out of range is left out and reported to warn, as systemd's permissive
  * loading leaves it out: the rest of the record still applies.
  */
