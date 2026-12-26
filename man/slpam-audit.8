@@ -548,8 +548,23 @@ as only Debian's does, are read from
 .Pa libpam.so.0
 under the root.
 .Pp
-Without one there, a module is looked for in every directory distributions
-use, and libpam is taken to be Debian's if there is an
+Of several, for more than one kind of machine, the one taken is that of the
+programs under the root:
+.Xr login 1 ,
+.Xr su 1 ,
+.Xr sshd 8 ,
+.Xr sudo 8
+or the shell; without any, the 64-bit one, which a
+.Sy note
+says.
+Of two for the same machine it is the one in Debian's directory for that
+machine, then
+.Pa /usr/lib64 ,
+then
+.Pa /usr/lib .
+.Pp
+Without one to go by, a module is looked for in every directory
+distributions use, and libpam is taken to be Debian's if there is an
 .Pa /etc/debian_version ;
 .Cm @include
 is followed also when there is no
@@ -558,6 +573,15 @@ to say whose system it is.
 When the root has no module directory either, as in a copy of
 .Pa /etc
 alone, every module is taken to be installed.
+All of that is said: an
+.Sy error
+when libpam is there and damaged, or a link to nothing, since no program
+that uses it starts; a
+.Sy warning
+when it is missing from a system with modules or programs, or does not say
+where its modules are; and a
+.Sy note
+for a tree with none of these.
 .Pp
 Files are read the way Linux-PAM 1.5.3 reads them, ported from its
 source: lines through a 1024-byte buffer, comments and continuation

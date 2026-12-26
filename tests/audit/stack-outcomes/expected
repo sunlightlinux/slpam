@@ -1,3 +1,4 @@
+/etc/pam.d:0: warning: no libpam.so.0 was found under the root: modules were looked for in every usual directory
 /etc/pam.d/account-localuser:2: warning: pam_slinit.so is not installed: logins go on without a session [account-localuser]
 /etc/pam.d/account-localuser:5: warning: pam_sss.so is not installed: libpam fails a login that gets to this line, which depends on what the lines before it return [account-localuser]
 /etc/pam.d/first-default:2: warning: pam_slinit.so is not installed: logins go on without a session [first-default]
@@ -14,4 +15,4 @@
 /etc/pam.d/sufficient-first:4: warning: pam_nothere.so is not installed: libpam fails a login that gets to this line, which depends on what the lines before it return [sufficient-first]
 /etc/pam.d/typo-include:2: warning: pam_slinit.so is not installed: logins go on without a session [typo-include]
 /etc/pam.d/typo-include:4: warning: libpam knows no type 'sesion', and takes this for a line of type auth [typo-include]
-slpam-audit: 12 services, 1 with pam_slinit.so: 5 errors, 11 warnings, 0 notes
+slpam-audit: 12 services, 1 with pam_slinit.so: 5 errors, 12 warnings, 0 notes

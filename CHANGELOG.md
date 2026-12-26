@@ -114,7 +114,11 @@ reach all three outputs.
   what `$ISA` stands for and whether `@include` is known. A module that is
   there but cannot be loaded (empty, a directory, no shared object, cut
   short or zeroed by a full disk, for another machine) or has no function for the line's type counts as one
-  that is not installed. Includes may nest 100 deep, not 16. An include loop is
+  that is not installed. Of several libpams
+  it takes that of the installed programs' kind of machine, and it knows
+  every `*-linux-*` library directory. Without a libpam to go by it says
+  so, and a libpam that is damaged or a link to nothing is an error.
+  Includes may nest 100 deep, not 16. An include loop is
   an error wherever it is, on `password` lines too: depending on the limits
   the login program runs with, libpam fails that include or crashes.
 - `slpam-audit --root` needs `openat2()` and exits 2 without it, on a

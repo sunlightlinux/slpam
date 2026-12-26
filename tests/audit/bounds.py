@@ -131,7 +131,7 @@ def cases():
 
     t = Tree("40000 missing modules")
     t.write("etc/pam.d/svc", "".join(f"auth required pam_m{i}.so\n" for i in range(40000)))
-    t.run([0], "40000 warnings")
+    t.run([0], "40001 warnings")
 
     t = Tree("40000 missing includes")
     t.write("etc/pam.d/svc", "".join(f"auth include i{i}\n" for i in range(40000)))

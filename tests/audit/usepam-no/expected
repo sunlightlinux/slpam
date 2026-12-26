@@ -1,3 +1,4 @@
+/etc/pam.d:0: note: no libpam.so.0 was found under the root: modules were not checked
 /etc/pam.d/sshd:2: note: no line but pam_slinit.so counts as a success in this stack: when slinit-logind cannot be reached nobody logs in through 'sshd'; 'session required pam_permit.so' lets the login go on unregistered [sshd]
 /etc/ssh/sshd_config:1: warning: UsePAM is not yes: sshd opens no PAM session, so ssh logins never reach pam_slinit.so [sshd]
-slpam-audit: 1 service, 1 with pam_slinit.so: 0 errors, 1 warning, 1 note
+slpam-audit: 1 service, 1 with pam_slinit.so: 0 errors, 1 warning, 2 notes

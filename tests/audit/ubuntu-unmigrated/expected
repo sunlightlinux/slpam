@@ -1,4 +1,5 @@
+/etc/pam.d:0: note: no libpam.so.0 was found under the root: modules were not checked
 /etc/pam.d/common-session:29: note: pam_systemd.so registers this service's sessions; pam_slinit.so replaces it [chfn, chpasswd, chsh, login, newusers, other, passwd, sshd, su, su-l]
 /etc/pam.d/runuser-l:4: note: pam_systemd.so registers this service's sessions; pam_slinit.so replaces it [runuser-l]
-slpam-audit: 13 services, 0 with pam_slinit.so: 0 errors, 0 warnings, 2 notes
+slpam-audit: 13 services, 0 with pam_slinit.so: 0 errors, 0 warnings, 3 notes
 slpam-audit: no service loads pam_slinit.so yet; 11 would, in place of pam_elogind.so or pam_systemd.so, and were checked for that

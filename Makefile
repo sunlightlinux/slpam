@@ -170,6 +170,7 @@ test-audit: $(AUDIT)
 	tests/audit/unreadable.sh $(AUDIT)
 	tests/audit/renames.sh $(AUDIT)
 	tests/audit/containment.sh $(AUDIT)
+	tests/audit/libpam.sh $(AUDIT)
 	@if command -v python3 >/dev/null; then echo tests/audit/bounds.py $(AUDIT); tests/audit/bounds.py $(AUDIT); \
 		else echo "skip: no python3 for bounds.py"; fi
 	tests/audit/migrate-no-module.sh $(AUDIT)
@@ -257,6 +258,7 @@ test-san: $(TEST_SAN) $(TEST_JSON_SAN) $(TEST_VARLINK_SAN) $(TEST_UNIXSOCK_SAN) 
 	tests/audit/unreadable.sh $(AUDIT_SAN)
 	tests/audit/renames.sh $(AUDIT_SAN)
 	tests/audit/containment.sh $(AUDIT_SAN)
+	tests/audit/libpam.sh $(AUDIT_SAN)
 	@if command -v python3 >/dev/null; then echo tests/audit/bounds.py $(AUDIT_SAN); tests/audit/bounds.py $(AUDIT_SAN); \
 		else echo "skip: no python3 for bounds.py"; fi
 	tests/audit/migrate-no-module.sh $(AUDIT_SAN)

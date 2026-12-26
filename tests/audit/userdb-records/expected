@@ -1,3 +1,4 @@
+/etc/pam.d:0: note: no libpam.so.0 was found under the root: modules were not checked
 /etc/pam.d/login:1: note: no line but pam_slinit.so counts as a success in this stack: when slinit-logind cannot be reached nobody logs in through 'login'; 'session required pam_permit.so' lets the login go on unregistered [login]
 /etc/userdb/1000.user:0: note: user record named by uid (systemd's lookup by uid); pam_slinit.so reads records by user name and does not use this one
 /etc/userdb/carol.user:0: error: user record: a record for another user; pam_slinit.so does not use it
@@ -12,4 +13,4 @@
 /etc/userdb/henry.user:0: error: user record gives uid 2006 on this machine, /etc/passwd 1006; pam_slinit.so applies only what it restricts
 /usr/lib/userdb/alice.user:0: note: user record for 'alice' is shadowed by one earlier in the search path
 /usr/lib/userdb/ghost.user:0: note: user record for 'ghost', who is not in /etc/passwd
-slpam-audit: 1 service, 1 with pam_slinit.so: 5 errors, 5 warnings, 4 notes
+slpam-audit: 1 service, 1 with pam_slinit.so: 5 errors, 5 warnings, 5 notes

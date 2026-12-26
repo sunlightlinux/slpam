@@ -1,3 +1,4 @@
+/etc/pam.d:0: warning: no libpam.so.0 was found under the root: modules were looked for in every usual directory
 /etc/pam.d/Upper:0: warning: libpam looks for services in lower case, and never opens this file as one: it was not checked
 /etc/pam.d/lands-on-deny:3: warning: a login in which every installed module succeeds gets to this pam_deny.so, and libpam refuses it [lands-on-deny]
 /etc/pam.d/masked:0: warning: not a file with lines: libpam reads nothing here, nor the file of this name that a package installed, and uses 'other' for everything [masked]
@@ -6,4 +7,4 @@
 /etc/pam.d/sshd:1: error: this libpam knows no @include, which is Debian's: libpam refuses every login [sshd]
 /etc/pam.d/truncated:3: error: pam_truncated.so is an empty file: libpam refuses every login [truncated]
 /etc/pam.d/vendor-include:1: error: includes 'vendor', which does not exist: libpam refuses every login [vendor-include]
-slpam-audit: 10 services, 5 with pam_slinit.so: 5 errors, 3 warnings, 0 notes
+slpam-audit: 10 services, 5 with pam_slinit.so: 5 errors, 4 warnings, 0 notes

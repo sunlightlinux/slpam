@@ -164,8 +164,12 @@ else
 		cp -L "$lib" "$base$lib"
 	done
 	cp "$work/stackapp" "$work/stackapp-tree"
-	# Where the audit looks for libpam: not under /opt.
-	[ -z "${LIBPAM:-}" ] || cp -L "$LIBPAM/lib/libpam.so.0" "$base/usr/lib/"
+	# stackapp finds its libpam under /opt, where the audit does not look: there is to be one, and that one.
+	if [ -n "${LIBPAM:-}" ]; then
+		find "$base" -name libpam.so.0 ! -path "$base$LIBPAM/*" -exec rm {} +
+		mkdir -p "$base/usr/lib"
+		cp -L "$LIBPAM/lib/libpam.so.0" "$base/usr/lib/"
+	fi
 fi
 mkdir -p "$base/etc"
 echo 'root:x:0:0:root:/root:/bin/sh' > "$base/etc/passwd"

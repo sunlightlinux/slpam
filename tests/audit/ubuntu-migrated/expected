@@ -1,2 +1,3 @@
+/etc/pam.d:0: note: no libpam.so.0 was found under the root: modules were not checked
 /etc/pam.d/runuser-l:4: note: pam_systemd.so registers this service's sessions; pam_slinit.so replaces it [runuser-l]
-slpam-audit: 13 services, 10 with pam_slinit.so: 0 errors, 0 warnings, 1 note
+slpam-audit: 13 services, 10 with pam_slinit.so: 0 errors, 0 warnings, 2 notes

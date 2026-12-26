@@ -1,2 +1,3 @@
+/etc/pam.d:0: warning: no libpam.so.0 was found under the root: modules were looked for in every usual directory
 /etc/pam.d/common.bak:1: error: includes 'nowhere', which does not exist: libpam refuses every login [login]
-slpam-audit: 1 service, 1 with pam_slinit.so: 1 error, 0 warnings, 0 notes
+slpam-audit: 1 service, 1 with pam_slinit.so: 1 error, 1 warning, 0 notes

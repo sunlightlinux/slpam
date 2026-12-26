@@ -1,2 +1,3 @@
+/etc/pam.d:0: warning: no libpam.so.0 was found under the root: modules were looked for in every usual directory
 /etc/pam.d/gdm-launch-environment:18: warning: pam_slinit.so a second time in one stack: the second finds a session open and adds only its capability sets [gdm-launch-environment]
-slpam-audit: 4 services, 4 with pam_slinit.so: 0 errors, 1 warning, 0 notes
+slpam-audit: 4 services, 4 with pam_slinit.so: 0 errors, 2 warnings, 0 notes

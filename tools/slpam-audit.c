@@ -446,17 +446,49 @@ static const char *basename_of(const char *path)
         return slash != NULL ? slash + 1 : path;
 }
 
-/* Where distributions keep libraries, and modules in security/ there. */
-static const char *const lib_dirs[] = {
-        "/usr/lib", "/lib", "/usr/lib64", "/lib64",
-        "/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/usr/lib/i386-linux-gnu",
-        "/usr/lib/arm-linux-gnueabihf", "/usr/lib/arm-linux-gnueabi", "/usr/lib/riscv64-linux-gnu",
-        "/usr/lib/powerpc64le-linux-gnu", "/usr/lib/s390x-linux-gnu",
-        /* Debian before /usr was merged */
-        "/lib/x86_64-linux-gnu", "/lib/aarch64-linux-gnu", "/lib/i386-linux-gnu", "/lib/arm-linux-gnueabihf",
-        "/lib/arm-linux-gnueabi", "/lib/riscv64-linux-gnu", "/lib/powerpc64le-linux-gnu", "/lib/s390x-linux-gnu",
-};
-#define N_LIB_DIRS (sizeof(lib_dirs) / sizeof(lib_dirs[0]))
+/*
+ * Where the audited system keeps libraries, and modules in security/
+ * there: Debian's directories for one kind of machine each, whichever it
+ * has, then the ones the others use. In that order the dynamic linkers of
+ * both look.
+ */
+#define MAX_LIB_DIRS 64
+static char *lib_dirs[MAX_LIB_DIRS];
+static size_t n_lib_dirs;
+
+static int compare_names(const void *a, const void *b)
+{
+        return strcmp(*(char *const *) a, *(char *const *) b);
+}
+
+static void find_lib_dirs(void)
+{
+        static const char *const usual[] = { "/usr/lib64", "/lib64", "/usr/lib", "/lib" };
+        const size_t n_usual = sizeof(usual) / sizeof(usual[0]);
+
+        /* "x86_64-linux-gnu"; Debian before /usr was merged has them in /lib too. */
+        for (size_t i = 2; i < n_usual; i++) {
+                char *path = rooted(usual[i]);
+                DIR *dh = path != NULL ? opendir_in_root(path) : NULL;
+                struct dirent *e;
+
+                free(path);
+                while (dh != NULL && (e = readdir(dh)) != NULL && n_lib_dirs < MAX_LIB_DIRS - n_usual) {
+                        if (strstr(e->d_name, "-linux-") == NULL)
+                                continue;
+                        if (asprintf(&path, "%s/%s", usual[i], e->d_name) < 0) {
+                                oom = true;
+                                break;
+                        }
+                        lib_dirs[n_lib_dirs++] = path;
+                }
+                if (dh != NULL)
+                        closedir(dh);
+        }
+        qsort(lib_dirs, n_lib_dirs, sizeof(*lib_dirs), compare_names);
+        for (size_t i = 0; i < n_usual; i++)
+                lib_dirs[n_lib_dirs++] = xstrdup(usual[i]);
+}
 
 /*
  * What the audited system's libpam was built with. Each build looks for
@@ -466,14 +498,14 @@ static const char *const lib_dirs[] = {
  * (031_pam_include, 045_pam_dispatch_jump_is_ignore). All but the last is
  * in the strings of the library, and the last goes with "@include".
  *
- * A tree without a libpam holds only configuration: then the usual
- * directories, and Debian's where there is an /etc/debian_version.
+ * Where there is no libpam to ask, as in a tree that holds only
+ * configuration: the usual directories, and Debian's where there is an /etc/debian_version.
  */
 static struct {
         struct elf_file elf;    /* its kind, an order of 0 when there is none; the data is gone */
         bool debian;
         bool at_include;
-        char *modules[N_LIB_DIRS + 1];
+        char *modules[MAX_LIB_DIRS + 1];
         size_t n_modules;
         char *isa;              /* what "$ISA" in a module's path stands for */
         char *conf[4];
@@ -607,60 +639,155 @@ static bool exists(const char *path, bool directory)
         return r;
 }
 
+/* The kind of the programs people log in with, or of the shell: an order of 0 when there is none. */
+static struct elf_file kind_of_programs(void)
+{
+        static const char *const programs[] = {
+                "/usr/bin/login", "/bin/login", "/usr/bin/su", "/bin/su", "/usr/sbin/sshd", "/usr/bin/sudo", "/bin/sh",
+        };
+        struct elf_file f = { 0 };
+
+        for (size_t i = 0; f.order == 0 && i < sizeof(programs) / sizeof(programs[0]); i++) {
+                char *path = rooted(programs[i]);
+                unsigned char *d;
+                struct stat st;
+                size_t len;
+
+                d = path != NULL ? read_object(path, HEAD, &len, &st) : NULL;
+                /* False for a program that is no shared object, which will do here. */
+                if (d != NULL)
+                        elf_open(&f, d, len);
+                free(d);
+                free(path);
+        }
+        f.data = NULL;
+        return f;
+}
+
+/* Something has the name path, if only a link that leads nowhere. */
+static bool named(const char *path)
+{
+        int fd = open_in_root(path, O_PATH | O_NOFOLLOW);
+
+        if (fd >= 0)
+                close(fd);
+        return fd >= 0;
+}
+
+/*
+ * The libpam that the programs of the audited system load: of several, one
+ * of their kind, in the first directory; where there is no program to go
+ * by, the 64-bit one. What the audit assumes where that cannot be told is
+ * said, since it decides which modules count as installed.
+ */
 static void find_libpam(void)
 {
+        struct elf_file programs;
         unsigned char *data = NULL;
-        bool found = false;
+        char *bad = NULL, *at = NULL, *etc = rooted("/etc/pam.d");
+        const char *problem = NULL;
+        bool found = false, kinds = false;
 
         libpam.conf[libpam.n_conf++] = xstrdup("/etc/pam.d");
         libpam.conf[libpam.n_conf++] = xstrdup("/usr/lib/pam.d");
-        /* Of two, the 64-bit one: the programs that log people in are. */
-        for (size_t i = 0; i < N_LIB_DIRS; i++) {
+        find_lib_dirs();
+        programs = kind_of_programs();
+        for (size_t i = 0; i < n_lib_dirs; i++) {
+                const char *why = NULL;
                 struct elf_file f;
                 unsigned char *d;
                 struct stat st;
                 size_t len;
                 char *path;
+                bool better;
 
                 if (asprintf(&path, "%s%s/libpam.so.0", strcmp(root, "/") == 0 ? "" : root, lib_dirs[i]) < 0) {
                         oom = true;
                         break;
                 }
                 d = read_object(path, 0, &len, &st);
-                free(path);
                 if (d == NULL)
-                        continue;
-                if (elf_open(&f, d, len) && elf_problem(&f, len) == NULL && (data == NULL || f.class > libpam.elf.class)) {
-                        free(data);
-                        data = d;
-                        libpam.elf = f;
-                } else
+                        why = errno == EINVAL ? "is not a regular file" : errno != ENOENT ? "cannot be read" :
+                              named(path) ? "is a link that leads nowhere" : "";
+                else if (!elf_open(&f, d, len))
+                        why = "is not a shared object";
+                else
+                        why = elf_problem(&f, len);
+                if (why != NULL) {
+                        if (*why != '\0' && bad == NULL) {
+                                bad = path;
+                                path = NULL;
+                                problem = why;
+                        }
+                        free(path);
                         free(d);
+                        continue;
+                }
+                kinds = kinds || (data != NULL && !elf_same_kind(&f, &libpam.elf));
+                better = data == NULL ||
+                         (programs.order != 0 ? elf_same_kind(&f, &programs) && !elf_same_kind(&libpam.elf, &programs) :
+                                                f.class > libpam.elf.class);
+                if (better) {
+                        free(data);
+                        free(at);
+                        data = d;
+                        at = path;
+                        libpam.elf = f;
+                } else {
+                        free(d);
+                        free(path);
+                }
         }
         if (data != NULL)
                 found = read_libpam(&libpam.elf);
         free(data);
-        if (found)
-                return;
-        libpam.elf = (struct elf_file) { 0 };
-        libpam.debian = exists("/etc/debian_version", false);
-        /* With neither, nothing says whose libpam will read these files. */
-        libpam.at_include = libpam.debian || !exists("/etc/os-release", false);
-        for (size_t i = 0; i < N_LIB_DIRS; i++) {
-                char *dir;
+        libpam.elf.data = NULL;
+        if (found && programs.order != 0 && !elf_same_kind(&libpam.elf, &programs))
+                report(at, 0, NULL, WARNING,
+                       "this libpam is for another kind of machine than the programs here, and there is none for "
+                       "theirs: modules were looked for where this one does");
+        else if (found && programs.order == 0 && kinds)
+                report(at, 0, NULL, NOTE,
+                       "of the libpams here, for more than one kind of machine, this one was taken: there is no "
+                       "program to tell which is used");
+        if (!found) {
+                libpam.elf = (struct elf_file) { 0 };
+                libpam.debian = exists("/etc/debian_version", false);
+                /* With neither, nothing says whose libpam will read these files. */
+                libpam.at_include = libpam.debian || !exists("/etc/os-release", false);
+                for (size_t i = 0; i < n_lib_dirs; i++) {
+                        char *dir;
 
-                if (asprintf(&dir, "%s/security", lib_dirs[i]) < 0) {
-                        oom = true;
-                        return;
+                        if (asprintf(&dir, "%s/security", lib_dirs[i]) < 0) {
+                                oom = true;
+                                break;
+                        }
+                        if (exists(dir, true))
+                                libpam.modules[libpam.n_modules++] = dir;
+                        else
+                                free(dir);
                 }
-                if (exists(dir, true))
-                        libpam.modules[libpam.n_modules++] = dir;
-                else
-                        free(dir);
+                free(libpam.isa);
+                libpam.isa = xstrdup(libpam.debian ? "/usr/lib/security" :
+                                     exists("/usr/lib64/security", true) ? "../../lib64/security" :
+                                                                           "../../lib/security");
+                if (at != NULL)
+                        report(at, 0, NULL, WARNING, "this libpam does not say where it looks for modules: %s",
+                               libpam.n_modules > 0 ? "they were looked for in every usual directory" :
+                                                      "they were not checked");
+                else if (bad != NULL)
+                        report(bad, 0, NULL, strcmp(problem, "cannot be read") == 0 ? WARNING : ERROR,
+                               "libpam %s%s; modules were %s", problem,
+                               strcmp(problem, "cannot be read") == 0 ? "" : ": no program that uses it starts",
+                               libpam.n_modules > 0 ? "looked for in every usual directory" : "not checked");
+                else if (etc != NULL)
+                        report(etc, 0, NULL, libpam.n_modules > 0 || programs.order != 0 ? WARNING : NOTE,
+                               "no libpam.so.0 was found under the root: modules were %s",
+                               libpam.n_modules > 0 ? "looked for in every usual directory" : "not checked");
         }
-        free(libpam.isa);
-        libpam.isa = xstrdup(libpam.debian ? "/usr/lib/security" :
-                             exists("/usr/lib64/security", true) ? "../../lib64/security" : "../../lib/security");
+        free(at);
+        free(bad);
+        free(etc);
 }
 
 static void forget_libpam(void)
@@ -670,6 +797,8 @@ static void forget_libpam(void)
         for (size_t i = 0; i < libpam.n_conf; i++)
                 free(libpam.conf[i]);
         free(libpam.isa);
+        for (size_t i = 0; i < n_lib_dirs; i++)
+                free(lib_dirs[i]);
 }
 
 /* --- modules ------------------------------------------------------------- */
@@ -818,7 +947,7 @@ static struct object *find_library(const char *name, const struct elf_file *f)
                 free(l);
                 return NULL;
         }
-        for (size_t d = 0; l->object == NULL && d < N_LIB_DIRS && strchr(name, '/') == NULL; d++) {
+        for (size_t d = 0; l->object == NULL && d < n_lib_dirs && strchr(name, '/') == NULL; d++) {
                 struct object *o;
                 char *path;
 
@@ -2346,11 +2475,6 @@ static void expand(const char *dir, const char *rest, struct matches *m)
         if (dh != NULL)
                 closedir(dh);
         free(part);
-}
-
-static int compare_names(const void *a, const void *b)
-{
-        return strcmp(*(char *const *) a, *(char *const *) b);
 }
 
 /* PermitUserEnvironment: sshd keeps the first value it reads (servconf.c). */
