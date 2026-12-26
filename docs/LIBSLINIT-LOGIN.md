@@ -111,6 +111,12 @@ purpose:
   the caller passed it (`CODE_FILE=x.c` from the header's macros) or
   `n/a`. `sd_journal_stream_fd()` answers `-ENOSYS`.
 - **`sd_is_mq()` answers `-ENOSYS`.**
+- **A number may be written in more ways than a uid.** `VTNR=`,
+  `WATCHDOG_USEC`, `LISTEN_FDS`, `LISTEN_PID` and the rest are read as
+  libelogind's and systemd's `safe_atou64` reads them: leading space,
+  `0x`, `0o`, `0b`, a leading-zero octal; `-ERANGE` for a negative one or
+  one too large. A uid is decimal digits with no leading zero: `UID=010`
+  is `-EINVAL`, not user 10.
 - **The pointer for the answer is required:** `sd_pid_get_session(pid,
   NULL)` is `-EINVAL`, as in libelogind 252 (newer systemd accepts NULL).
   The calls newer than 252 accept NULL, as systemd's do.
@@ -161,9 +167,6 @@ answers they share with its libsystemd were the same.
 - **`sd_journal_stream_fd_with_namespace`** answers `-ENOSYS` for every
   namespace and for NULL, as `sd_journal_stream_fd()` does here: a
   program that links it loads, and finds no stream to log to.
-- Their numbers are read as systemd's `safe_atou64` reads them (leading
-  space, `0x`, `0o`, `0b`, a leading-zero octal; `-ERANGE` for a
-  negative one), not as the libelogind 252 calls here read theirs.
 
 ## Where it differs from libelogind
 

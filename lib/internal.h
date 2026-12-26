@@ -70,12 +70,13 @@ bool sl_filename_valid(const char *name);
 bool sl_hostname_valid(const char *name);
 bool sl_uid_valid(uid_t uid);
 
+/* Strict, as systemd and libelogind are for a uid: digits only, no
+ * leading zero. -EINVAL, -ERANGE, -ENXIO for a number that is no uid's. */
 int sl_parse_uid(const char *s, uid_t *ret);
 /*
- * A number as systemd's safe_atou64() reads one, for the calls newer
- * than libelogind 252, which match systemd rather than libelogind:
- * leading whitespace, a sign, "0x", "0b", "0o" and a leading-zero octal
- * are accepted; -EINVAL, -ERANGE (also for a negative number).
+ * Every other number, as systemd's safe_atou64() and libelogind's read
+ * one: leading whitespace, a sign, "0x", "0b", "0o" and a leading-zero
+ * octal are accepted; -EINVAL, -ERANGE (also for a negative number).
  */
 int sl_atou64_sd(const char *s, unsigned long long *ret);
 /* A pid, as systemd's parse_pid (by sl_atou64_sd): -EINVAL, or -ERANGE
@@ -83,7 +84,7 @@ int sl_atou64_sd(const char *s, unsigned long long *ret);
 int sl_parse_pid(const char *s, pid_t *ret);
 int sl_parse_boolean(const char *s);
 int sl_safe_atou(const char *s, unsigned *ret);
-int sl_safe_atou64(const char *s, unsigned long long *ret);
+int sl_safe_atoi(const char *s, int *ret);
 
 /* /proc/<pid>/cgroup's unified ("0::") path for pid (0 = the caller),
  * malloc'd: "/" for the root. -ESRCH, -ENOMEDIUM without a unified

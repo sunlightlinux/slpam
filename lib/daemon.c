@@ -42,21 +42,6 @@ static void unset_listen_env(void)
         unsetenv("LISTEN_FDNAMES");
 }
 
-/* A pid in the environment: -ERANGE for 0 or one too large, as
- * sd-daemon's parse_pid() answers. */
-static int env_pid(const char *s, pid_t *ret)
-{
-        unsigned long long v;
-        int r = sl_safe_atou64(s, &v);
-
-        if (r < 0)
-                return r;
-        if (v == 0 || v > INT_MAX)
-                return -ERANGE;
-        *ret = (pid_t)v;
-        return 0;
-}
-
 #ifndef PID_FS_MAGIC
 #define PID_FS_MAGIC 0x50494446
 #endif
@@ -119,12 +104,12 @@ static int listen_count(void)
         const char *e;
         unsigned long long v;
         pid_t pid;
-        int r;
+        int n, r;
 
         e = secure_getenv("LISTEN_PID");
         if (!e)
                 return 0;
-        r = env_pid(e, &pid);
+        r = sl_parse_pid(e, &pid);
         if (r < 0)
                 return r;
         if (pid != getpid())
@@ -147,13 +132,13 @@ static int listen_count(void)
         e = secure_getenv("LISTEN_FDS");
         if (!e)
                 return 0;
-        r = sl_safe_atou64(e, &v);
+        r = sl_safe_atoi(e, &n);
         if (r < 0)
                 return r;
         /* Set but naming none is an error, as in sd-daemon. */
-        if (v == 0 || v > (unsigned long long)(INT_MAX - SD_LISTEN_FDS_START))
+        if (n <= 0 || n > INT_MAX - SD_LISTEN_FDS_START)
                 return -EINVAL;
-        return (int)v;
+        return n;
 }
 
 SL_PUBLIC int sd_listen_fds(int unset_environment)
@@ -942,7 +927,7 @@ SL_PUBLIC int sd_watchdog_enabled(int unset_environment, uint64_t *usec)
                 r = 0;
                 goto out;
         }
-        r = sl_safe_atou64(e, &u);
+        r = sl_atou64_sd(e, &u);
         if (r < 0)
                 goto out;
         if (u == 0 || u == UINT64_MAX) {
@@ -953,7 +938,7 @@ SL_PUBLIC int sd_watchdog_enabled(int unset_environment, uint64_t *usec)
         if (e) {
                 pid_t pid;
 
-                r = env_pid(e, &pid);
+                r = sl_parse_pid(e, &pid);
                 if (r < 0)
                         goto out;
                 if (pid != getpid()) {

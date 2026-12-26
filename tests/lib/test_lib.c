@@ -229,7 +229,19 @@ static void test_parsers(void)
         CHECK_EQ(sl_parse_uid("99999999999", &u), -ERANGE);
         CHECK_EQ(sl_parse_uid(" 1", &u), -EINVAL);
         CHECK_EQ(sl_parse_uid("1x", &u), -EINVAL);
-        CHECK_EQ(sl_safe_atou("+3", &v), -EINVAL);
+        CHECK_EQ(sl_parse_uid("", &u), -EINVAL);
+        /* Not user 10, nor user 8. */
+        CHECK_EQ(sl_parse_uid("010", &u), -EINVAL);
+        CHECK_EQ(sl_parse_uid("00", &u), -EINVAL);
+        CHECK_EQ(sl_parse_uid("0", &u), 0);
+        CHECK_EQ(u, 0);
+        CHECK_EQ(sl_safe_atou("+3", &v), 0);
+        CHECK_EQ(v, 3);
+        CHECK_EQ(sl_safe_atou("010", &v), 0);
+        CHECK_EQ(v, 8);
+        CHECK_EQ(sl_safe_atou("-1", &v), -ERANGE);
+        CHECK_EQ(sl_safe_atou("4294967296", &v), -ERANGE);
+        CHECK_EQ(sl_safe_atou("1 2", &v), -EINVAL);
         CHECK_EQ(sl_parse_boolean("YES"), 1);
         CHECK_EQ(sl_parse_boolean("off"), 0);
         CHECK_EQ(sl_parse_boolean("2"), -EINVAL);

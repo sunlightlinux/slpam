@@ -1309,16 +1309,17 @@ SL_PUBLIC int sd_machine_get_ifindices(const char *machine, int **ifindices)
                 }
         }
         for (size_t i = 0; i < n; i++) {
-                unsigned v;
+                int v = 0;
 
-                if (sl_safe_atou(w[i], &v) < 0 || v == 0 || v > INT_MAX) {
-                        /* Not an argument error: the record is wrong. */
+                r = sl_safe_atoi(w[i], &v);
+                if (r < 0 || v <= 0) {
                         free(idx);
                         sl_strv_free(w);
-                        return -EUCLEAN;
+                        /* Not an argument error: the record is wrong. */
+                        return r == -ERANGE ? r : -EUCLEAN;
                 }
                 if (idx)
-                        idx[i] = (int)v;
+                        idx[i] = v;
         }
         sl_strv_free(w);
         if (ifindices)

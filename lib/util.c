@@ -516,12 +516,12 @@ bool sl_uid_valid(uid_t uid)
         return uid != (uid_t)-1 && uid != (uid_t)0xFFFF;
 }
 
-static int parse_ull(const char *s, unsigned long long *ret)
+int sl_parse_uid(const char *s, uid_t *ret)
 {
         unsigned long long v;
         char *end;
 
-        if (!s || !*s || !isdigit((unsigned char)*s))
+        if (!s || !isdigit((unsigned char)*s) || (s[0] == '0' && s[1]))
                 return -EINVAL;
         errno = 0;
         v = strtoull(s, &end, 10);
@@ -529,43 +529,6 @@ static int parse_ull(const char *s, unsigned long long *ret)
                 return -ERANGE;
         if (*end)
                 return -EINVAL;
-        *ret = v;
-        return 0;
-}
-
-int sl_safe_atou64(const char *s, unsigned long long *ret)
-{
-        unsigned long long v;
-        int r = parse_ull(s, &v);
-
-        if (r < 0)
-                return r;
-        if (ret)
-                *ret = v;
-        return 0;
-}
-
-int sl_safe_atou(const char *s, unsigned *ret)
-{
-        unsigned long long v;
-        int r = parse_ull(s, &v);
-
-        if (r < 0)
-                return r;
-        if (v > UINT_MAX)
-                return -ERANGE;
-        if (ret)
-                *ret = (unsigned)v;
-        return 0;
-}
-
-int sl_parse_uid(const char *s, uid_t *ret)
-{
-        unsigned long long v;
-        int r = parse_ull(s, &v);
-
-        if (r < 0)
-                return r;
         if (v > UINT32_MAX)
                 return -ERANGE;
         if (!sl_uid_valid((uid_t)v))
@@ -575,22 +538,31 @@ int sl_parse_uid(const char *s, uid_t *ret)
         return 0;
 }
 
+/* Past leading whitespace and a "0b" or "0o", which strtoull does not
+ * know; *base is what to read the rest in. */
+static const char *number_start(const char *s, int *base)
+{
+        *base = 0;
+        s += strspn(s, WHITESPACE);
+        if (s[0] == '0' && (s[1] == 'b' || s[1] == 'B')) {
+                *base = 2;
+                s += 2;
+        } else if (s[0] == '0' && (s[1] == 'o' || s[1] == 'O')) {
+                *base = 8;
+                s += 2;
+        }
+        return s;
+}
+
 int sl_atou64_sd(const char *s, unsigned long long *ret)
 {
         unsigned long long v;
-        int base = 0;
         char *end;
+        int base;
 
         if (!s)
                 return -EINVAL;
-        s += strspn(s, WHITESPACE);
-        if (s[0] == '0' && (s[1] == 'b' || s[1] == 'B')) {
-                base = 2;
-                s += 2;
-        } else if (s[0] == '0' && (s[1] == 'o' || s[1] == 'O')) {
-                base = 8;
-                s += 2;
-        }
+        s = number_start(s, &base);
         errno = 0;
         v = strtoull(s, &end, base);
         if (errno > 0)
@@ -601,6 +573,42 @@ int sl_atou64_sd(const char *s, unsigned long long *ret)
                 return -ERANGE;
         if (ret)
                 *ret = v;
+        return 0;
+}
+
+int sl_safe_atou(const char *s, unsigned *ret)
+{
+        unsigned long long v;
+        int r = sl_atou64_sd(s, &v);
+
+        if (r < 0)
+                return r;
+        if (v > UINT_MAX)
+                return -ERANGE;
+        if (ret)
+                *ret = (unsigned)v;
+        return 0;
+}
+
+int sl_safe_atoi(const char *s, int *ret)
+{
+        char *end;
+        long long v;
+        int base;
+
+        if (!s)
+                return -EINVAL;
+        s = number_start(s, &base);
+        errno = 0;
+        v = strtoll(s, &end, base);
+        if (errno > 0)
+                return -errno;
+        if (end == s || *end)
+                return -EINVAL;
+        if (v < INT_MIN || v > INT_MAX)
+                return -ERANGE;
+        if (ret)
+                *ret = (int)v;
         return 0;
 }
 

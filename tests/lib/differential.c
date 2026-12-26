@@ -405,6 +405,8 @@ static void journal_and_daemon(const char *dir)
         static const char *const listen_cases[][3] = {
                 { NULL, NULL, NULL }, { "PID", "1", NULL }, { "PID", "0", "1" }, { "PID", "x", "1" },
                 { "PID", "self", "0" }, { "PID", "self", "-1" }, { "PID", "self", "abc" },
+                { "PID", "self", "2147483648" }, { "PID", "self", "4294967297" }, { "PID", "self", "0x0" },
+                { "PID", " 1", "1" }, { "PID", "0x1", "1" }, { "PID", "4294967297", "1" }, { "PID", "-1", "1" },
                 { "PID", "self", "1" },
         };
         for (size_t i = 0; i < sizeof(listen_cases) / sizeof(listen_cases[0]); i++) {
@@ -432,6 +434,9 @@ static void journal_and_daemon(const char *dir)
         static const char *const wd_cases[][2] = {
                 { NULL, NULL }, { "5000000", NULL }, { "5000000", "self" }, { "5000000", "1" },
                 { "5000000", "0" }, { "0", NULL }, { "abc", NULL }, { "18446744073709551615", NULL },
+                { " 5", NULL }, { "+5", NULL }, { "-5", NULL }, { "0x10", NULL }, { "010", NULL },
+                { "08", NULL }, { "0b101", NULL }, { "18446744073709551616", NULL }, { "5 ", NULL },
+                { "5", "4294967297" }, { "5", "0x1" }, { "5", "-1" },
         };
         for (size_t i = 0; i < sizeof(wd_cases) / sizeof(wd_cases[0]); i++) {
                 unsetenv("WATCHDOG_USEC");

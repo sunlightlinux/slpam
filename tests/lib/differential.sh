@@ -68,6 +68,12 @@ TTY="unterminated
 EOF
 printf 'UID=1000\nUID=1002\nACTIVE=0\nACTIVE=1\nSTATE=closing\nTYPE=unspecified\n' > "$fx/sessions/c5"
 : > "$fx/sessions/c6"
+# Numbers, each in a form one parser takes and another refuses.
+n=20
+for v in 010 0 00 +1 -1 ' 1' 0x10 0b11 0o17 08 1.0 4294967296 18446744073709551616 '1 2'; do
+        printf 'UID="%s"\nVTNR="%s"\n' "$v" "$v" > "$fx/sessions/c$n"
+        n=$((n + 1))
+done
 echo 'UID=7' > "$fx/sessions/.#c7tmp"
 echo 'UID=8' > "$fx/sessions/c8~"
 echo 'UID=9' > "$fx/sessions/c9.bak"
@@ -89,6 +95,7 @@ EOF
 printf 'NAME=bob\nSTATE=online\nSESSIONS=c2\nACTIVE_SESSIONS=\nDISPLAY=\n' > "$fx/users/1001"
 printf 'STATE=\nSESSIONS="c3   c4"\n' > "$fx/users/1002"
 echo 'STATE=lingering' > "$fx/users/0"
+echo 'STATE=active' > "$fx/users/010"
 echo 'x' > "$fx/users/notauid"
 echo 'x' > "$fx/users/4294967295"
 
@@ -106,10 +113,15 @@ printf 'CAN_TTY=no\nCAN_GRAPHICAL=\nSESSIONS=c3 c4\nUIDS=1002\n' > "$fx/seats/se
 printf 'CAN_TTY=on\nCAN_GRAPHICAL=x\nACTIVE=c3\nSESSIONS=\nUIDS=abc\n' > "$fx/seats/seat2"
 printf 'ACTIVE_UID=1000\n' > "$fx/seats/seat3"
 : > "$fx/seats/seat4"
+printf 'ACTIVE=c1\nACTIVE_UID=01000\nSESSIONS=c1\nUIDS=01000\n' > "$fx/seats/seat6"
 
 printf 'CLASS=vm\nNETIF=2 3 4\n' > "$fx/machines/vm1"
 printf 'CLASS=container\nNETIF=1 x\n' > "$fx/machines/ct1"
 printf 'NAME=noclass\n' > "$fx/machines/nc"
+printf 'CLASS=vm\nNETIF="0x10 07 +2"\n' > "$fx/machines/if1"
+printf 'CLASS=vm\nNETIF=2147483648\n' > "$fx/machines/if2"
+printf 'CLASS=vm\nNETIF=-1\n' > "$fx/machines/if3"
+printf 'CLASS=vm\nNETIF=0\n' > "$fx/machines/if4"
 echo 'x' > "$fx/machines/unit:vm1.scope"
 echo 'x' > "$fx/machines/-dash"
 echo 'x' > "$fx/machines/bad..name"
