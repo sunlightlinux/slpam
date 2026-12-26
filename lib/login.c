@@ -145,6 +145,22 @@ static int cg_slice(pid_t pid, char **ret)
         return r;
 }
 
+/* Whether a path has a ".." in it. The kernel writes one for a cgroup
+ * outside this process's cgroup namespace ("/../c1"). */
+static bool path_climbs(const char *p)
+{
+        while (*p) {
+                size_t len;
+
+                p += strspn(p, "/");
+                len = strcspn(p, "/");
+                if (len == 2 && p[0] == '.' && p[1] == '.')
+                        return true;
+                p += len;
+        }
+        return false;
+}
+
 /* The owner of a process: the UID of the session record its slice
  * names (a nested path names a file below a record, which fails). */
 static int cg_owner_uid(pid_t pid, uid_t *ret)
@@ -155,7 +171,9 @@ static int cg_owner_uid(pid_t pid, uid_t *ret)
         r = cg_slice(pid, &slice);
         if (r < 0)
                 return r;
-        r = sl_path(path, sizeof(path), "/run/systemd/sessions/%s", slice);
+        /* That would name a file outside sessions/, which is no record. */
+        r = path_climbs(slice) ? -ENXIO :
+                sl_path(path, sizeof(path), "/run/systemd/sessions/%s", slice);
         free(slice);
         if (r < 0)
                 return r;
@@ -901,7 +919,8 @@ static int seat_file(const char *seat, char *buf, size_t size)
         r = sd_session_get_seat(NULL, &own);
         if (r < 0)
                 return r;
-        r = sl_path(buf, size, "/run/systemd/seats/%s", own);
+        r = sl_filename_valid(own) ?
+                sl_path(buf, size, "/run/systemd/seats/%s", own) : -EINVAL;
         free(own);
         return r;
 }

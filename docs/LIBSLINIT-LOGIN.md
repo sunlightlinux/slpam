@@ -213,6 +213,11 @@ On purpose, and invisible to a program that uses the calls as documented:
   libelogind, a record with a NUL in it is `-EBADMSG` and one with an
   assignment that is not UTF-8 is `-EINVAL`, for every call. The answer is
   an error, not "active" and not "inactive".
+- **A name stays in its directory.** The kernel shows a process outside
+  the caller's cgroup namespace at a path like `/../c1`; libelogind
+  follows it out of `/run/systemd/sessions` to find the process's owner,
+  and here it has none (`-ENODATA`). A `SEAT=` that is not a file name is
+  `-EINVAL` for the calls about the caller's own seat.
 - **Records and entries are read by length, and bounded.** libelogind
   reads a structured journal entry past its `iov_len`, and writes past
   the end of its array when a seat lists more uids than sessions; here

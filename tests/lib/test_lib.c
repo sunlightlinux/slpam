@@ -559,6 +559,34 @@ static void test_pid(void)
         fx(rel, "0::/c77\n");
 }
 
+/* A name from a record or a cgroup is one file's, not a way out of its
+ * directory. */
+static void test_names_stay_inside(void)
+{
+        char rel[64], *s = NULL;
+        uid_t u = 77;
+
+        /* What a cgroup namespace shows of a process outside it. */
+        fx("/run/evil", "UID=0\n");
+        fx("/proc/4300/cgroup", "0::/../../evil\n");
+        CHECK_EQ(sd_pid_get_owner_uid(4300, &u), -ENODATA);
+        CHECK_EQ(u, 77);
+        fx("/proc/4300/cgroup", "0::/..evil/c..\n");
+        CHECK_EQ(sd_pid_get_owner_uid(4300, &u), -ENODATA);
+        fx_rm("/run/evil");
+
+        fx("/run/systemd/sessions/c88", "UID=1000\nSEAT=../users/88\n");
+        fx("/run/systemd/users/88", "ACTIVE=c1\nACTIVE_UID=0\nUIDS=0\n");
+        snprintf(rel, sizeof(rel), "/proc/%d/cgroup", (int)getpid());
+        fx(rel, "0::/c88\n");
+        CHECK_EQ(sd_seat_get_active(NULL, &s, &u), -EINVAL);
+        CHECK(s == NULL && u == 77);
+        CHECK_EQ(sd_uid_is_on_seat(0, 0, NULL), -EINVAL);
+        fx(rel, "0::/c1\n");
+        fx_rm("/run/systemd/sessions/c88");
+        fx_rm("/run/systemd/users/88");
+}
+
 static void test_peer(void)
 {
         int sv[2];
@@ -2089,6 +2117,7 @@ int main(void)
         test_parsers();
         login_fixture();
         test_pid();
+        test_names_stay_inside();
         test_peer();
         test_unit_cgroup();
         test_pidfd();
