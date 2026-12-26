@@ -339,6 +339,29 @@ control ignores, or that stands in a stack
 .Nm pam_deny.so
 refuses anyway.
 .Pp
+What would be an error over a module that is not installed, or in a stack
+that lets no login through, is a
+.Sy warning
+.Bl -bullet
+.It
+in a service whose session stack names none of
+.Nm pam_slinit.so ,
+.Nm pam_elogind.so
+and
+.Nm pam_systemd.so :
+no login this program is about goes through it; and
+.It
+in the auth stack of a service for a fingerprint or a smartcard, one with
+.Ql fingerprint
+or
+.Ql smartcard
+as a word of its name, such as
+.Pa gdm-fingerprint .
+A display manager installs it beside the service that asks for a password,
+whether or not the module it needs is there, and without it does not
+offer that way to log in.
+.El
+.Pp
 .Nm pam_setcred
 goes through the auth stack a second time, and there Linux-PAM takes a
 jump for an

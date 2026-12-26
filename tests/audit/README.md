@@ -36,6 +36,10 @@ Where the configuration comes from:
 - `bad-session-args`: a `class=`, `type=` and `desktop=` the daemon
   refuses, on a `required` line and an `optional` one, and an `area=` and
   an `inhibit=` that do nothing (empty ones ask for nothing, and are fine).
+- `optional-methods`: pam-base's files as Sunlight ships them, and GDM's
+  services for a password, a fingerprint and a smartcard (in the shape of
+  its `pam-arch` files), with neither pam_fprintd.so nor pam_pkcs11.so
+  installed: a healthy system.
 - `stack-outcomes`: missing modules where what comes of them depends on the
   rest of the stack. `../audit-differential/` asks libpam about these and
   many more.

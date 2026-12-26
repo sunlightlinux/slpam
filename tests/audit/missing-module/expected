@@ -1,5 +1,5 @@
-/etc/pam.d/backup:1: error: pam_gone.so is not installed: libpam refuses every login [backup]
+/etc/pam.d/backup:1: warning: pam_gone.so is not installed: libpam refuses every login [backup]
 /etc/pam.d/login:3: error: pam_gone.so is not installed (the '-' only silences the log message): libpam refuses every login [login]
 /etc/pam.d/sshd:3: warning: pam_slinit.so is not installed: logins go on without a session [sshd]
 /etc/pam.d/su:2: error: pam_acct.so is not installed: libpam refuses every login [su]
-slpam-audit: 4 services, 1 with pam_slinit.so: 3 errors, 1 warning, 0 notes
+slpam-audit: 4 services, 1 with pam_slinit.so: 2 errors, 2 warnings, 0 notes

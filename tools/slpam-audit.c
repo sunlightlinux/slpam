@@ -299,6 +299,7 @@ struct stack {
         size_t n_handlers, cap_handlers;
         struct origin *origins;         /* one for each handler */
         size_t n_origins, cap_origins;
+        bool registers;                 /* names pam_slinit.so, or a module it replaces */
         bool unusable;                  /* libpam gives up on the service, or the audit did on the
                                          * stack; reported where it happened */
 };
@@ -691,6 +692,8 @@ static bool load_file(const char *name, const struct loading *l, const char *fro
                 slinit = strcmp(basename_of(module), "pam_slinit.so") == 0;
                 if (out->n_origins > 0)
                         out->origins[out->n_origins - 1].slinit = slinit;
+                if (slinit || replaced_by_slinit(basename_of(module)))
+                        out->registers = true;
                 /* "-session optional pam_systemd.so" on a system without it: a no-op. */
                 if (!dash || installed != 0)
                         add_line(out, path, first, dash, control, module, args, nargs);
@@ -846,14 +849,38 @@ static bool refuses_without(const struct stack *s, size_t which)
 }
 
 /*
+ * A service for one way of proving who one is, which a display manager or
+ * a screen locker runs beside the one that asks for a password:
+ * gdm-fingerprint, gdm-smartcard, kde-fingerprint. Installed whether or
+ * not the hardware's module is; without it that way is not offered and
+ * the others work.
+ */
+static bool optional_method(const char *service)
+{
+        for (const char *p = service; *p != '\0';) {
+                size_t n = strcspn(p, "-");
+
+                if ((n == 11 && strncmp(p, "fingerprint", n) == 0) || (n == 9 && strncmp(p, "smartcard", n) == 0))
+                        return true;
+                p += n;
+                p += strspn(p, "-");
+        }
+        return false;
+}
+
+/*
  * What a stack does to a login. An error when it refuses one in which
  * every installed module succeeds, and would not if its broken lines —
  * modules that are not installed, lines libpam cannot use — were in order;
  * a warning when only some ways through the stack get to such a line and
  * fail over it. An error, too, when nothing its modules could answer would
  * let a login through, unless pam_deny.so sees to that.
+ *
+ * `level` is what a stack that refuses the login comes to over a module
+ * that is not installed. A line libpam cannot use is a mistake in any
+ * service.
  */
-static void judge(const struct stack *s, const char *type, const char *service)
+static void judge(const struct stack *s, const char *type, const char *service, enum level level)
 {
         bool auth = strcmp(type, "auth") == 0, refused, always, ours = false, denied = false, hopeless = false;
         bool silent = true;     /* no broken line failed the stack: then it is that none succeeded */
@@ -891,7 +918,7 @@ static void judge(const struct stack *s, const char *type, const char *service)
                         silent = silent && !(usual[i] & LINE_FAILS);
         }
         if (hopeless)
-                report(s->origins[0].file, s->origins[0].lineno, service, ERROR,
+                report(s->origins[0].file, s->origins[0].lineno, service, level,
                        "libpam refuses every login: the %s stack that starts here lets none through, whatever "
                        "its modules answer", type);
         for (size_t i = 0; i < s->n_handlers; i++) {
@@ -902,7 +929,7 @@ static void judge(const struct stack *s, const char *type, const char *service)
                 if (!pam_handler_broken(h) || o->problem == NULL)
                         continue;
                 if (ours && (usual[i] & (silent ? LINE_REACHED : LINE_FAILS)))
-                        report(o->file, o->lineno, service, ERROR, "%s%s: libpam refuses %s",
+                        report(o->file, o->lineno, service, missing ? level : ERROR, "%s%s: libpam refuses %s",
                                o->problem, silent ? ", and no other line of the stack counts as a success" : "",
                                always ? "every login" : "a login in which every installed module succeeds");
                 else if ((any[i] & LINE_FAILS) && !denied && !hopeless)
@@ -1024,6 +1051,7 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
 {
         struct stack session = { 0 }, auth = { 0 }, account = { 0 };
         const struct pamline *slinit = NULL;
+        enum level level;
         const char *area;
         bool has_area;
         size_t at = 0;
@@ -1032,9 +1060,16 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
         load("auth", service, &auth);
         /* Read for what fails the login; nothing else is asked of it. */
         load("account", service, &account);
-        judge(&session, "session", service);
-        judge(&account, "account", service);
-        judge(&auth, "auth", service);
+        /*
+         * Refused logins are an error where pam_slinit.so, or the module it
+         * replaces, would have opened the session: those are the logins this
+         * program is about. What else has a file in pam.d may well be for a
+         * package that is not installed.
+         */
+        level = session.registers ? ERROR : WARNING;
+        judge(&session, "session", service, level);
+        judge(&account, "account", service, level);
+        judge(&auth, "auth", service, optional_method(service) ? WARNING : level);
         stack_free(&account);
         if (migrating)
                 check_change(&session);
@@ -1929,7 +1964,10 @@ static void usage(FILE *f)
               "  -h, --help      this text\n"
               "\n"
               "A module that is not installed is an error where the stack then refuses\n"
-              "the login, and a warning where that depends on what other modules return.\n"
+              "the login. It is a warning where that depends on what other modules\n"
+              "return, in a service that opens no session through pam_slinit.so (or\n"
+              "pam_elogind.so, pam_systemd.so), and in the auth stack of a fingerprint\n"
+              "or smartcard service such as gdm-fingerprint.\n"
               "\n"
               "Exit status: 0 nothing wrong, 1 something to fix, 2 nothing to audit\n"
               "or a usage error.\n"

@@ -1,0 +1,3 @@
+/etc/pam.d/gdm-fingerprint:5: warning: pam_fprintd.so is not installed: libpam refuses every login [gdm-fingerprint]
+/etc/pam.d/gdm-smartcard:4: warning: pam_pkcs11.so is not installed: libpam refuses every login [gdm-smartcard]
+slpam-audit: 7 services, 5 with pam_slinit.so: 0 errors, 2 warnings, 0 notes
