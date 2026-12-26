@@ -16,6 +16,7 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1277,6 +1278,23 @@ static void test_notify(void)
                 close(fds[0]);
         close(p[0]);
         close(p[1]);
+        /* From a user namespace in which our uid is not mapped, where the
+         * kernel calls the credentials invalid (EINVAL). */
+        pid_t child = fork();
+
+        if (child == 0) {
+                if (unshare(CLONE_NEWUSER) < 0)
+                        _exit(77);
+                _exit(sd_pid_notify(1, 0, "MAINPID=1") == 1 ? 0 : 1);
+        }
+        CHECK(child > 0 && waitpid(child, &n, 0) == child && WIFEXITED(n));
+        if (WEXITSTATUS(n) == 77)
+                printf("skip: a notification from an unmapped uid (no user namespace here)\n");
+        else {
+                CHECK_EQ(WEXITSTATUS(n), 0);
+                CHECK(recv_dgram(fd, buf, sizeof(buf), NULL, NULL) > 0);
+                CHECK_STR(buf, "MAINPID=1");
+        }
         CHECK_EQ(sd_pid_notifyf(0, 0, "X=%d", 1), 1);
         CHECK(recv_dgram(fd, buf, sizeof(buf), NULL, NULL) > 0);
 

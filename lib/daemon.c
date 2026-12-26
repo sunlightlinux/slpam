@@ -797,9 +797,12 @@ SL_PUBLIC int sd_pid_notify_with_fds(pid_t pid, int unset_environment, const cha
                 r = 1;
                 goto out;
         }
-        /* Not allowed to claim that pid: send as ourselves instead. The
-         * descriptors come first in the control data and stay. */
-        if (creds && (errno == EPERM || errno == ESRCH)) {
+        /* Not allowed to claim that pid, or it is gone (EPERM, ESRCH), or
+         * our own uid has no number in this user namespace (EINVAL): send
+         * as ourselves instead, whatever the reason, as libelogind and
+         * systemd do. The descriptors come first in the control data and
+         * stay. */
+        if (creds) {
                 mh.msg_controllen -= CMSG_SPACE(sizeof(struct ucred));
                 if (mh.msg_controllen == 0)
                         mh.msg_control = NULL;
