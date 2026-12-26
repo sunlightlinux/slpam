@@ -119,7 +119,8 @@ they do, in the lines it lists and no other:
   one too large. A uid is decimal digits with no leading zero: `UID=010`
   is `-EINVAL`, not user 10.
 - **The pointer for the answer is required:** `sd_pid_get_session(pid,
-  NULL)` is `-EINVAL`, as in libelogind 252 (newer systemd accepts NULL).
+  NULL)` is `-EINVAL`, as in libelogind 252 (newer systemd accepts NULL),
+  and so is `sd_seat_get_active(seat, NULL, NULL)`, with neither pointer.
   The calls newer than 252 accept NULL, as systemd's do.
 
 ## The calls newer than libelogind 252
@@ -218,6 +219,11 @@ On purpose, and invisible to a program that uses the calls as documented:
   follows it out of `/run/systemd/sessions` to find the process's owner,
   and here it has none (`-ENODATA`). A `SEAT=` that is not a file name is
   `-EINVAL` for the calls about the caller's own seat.
+- **`sd_session_get_desktop()` gives `DESKTOP=` as it is.** elogind
+  writes it with C escapes, inside the record's own quoting, and
+  libelogind undoes them; systemd no longer does either, and slinit-logind
+  writes none. Nothing on Sunlight tells the two apart: slinit-logind
+  refuses a desktop name with a backslash in it.
 - **Records and entries are read by length, and bounded.** libelogind
   reads a structured journal entry past its `iov_len`, and writes past
   the end of its array when a seat lists more uids than sessions; here

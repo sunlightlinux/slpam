@@ -322,6 +322,11 @@ static void test_env_refused(void)
         CHECK_EQ(sd_session_is_remote("bad1"), -ENODATA);
         fx("/run/systemd/sessions/bad1", "UID=1000\nACTIVE=1\nSERVICE=\xff\n");
         CHECK_EQ(sd_session_is_active("bad1"), -EINVAL);
+        /* DESKTOP= has no escapes of its own, as in systemd now. */
+        fx("/run/systemd/sessions/bad1", "DESKTOP=\"a\\\\x41\"\n");
+        CHECK_EQ(sd_session_get_desktop("bad1", &v), 0);
+        CHECK_STR(v, "a\\x41");
+        free(v), v = NULL;
         fx_rm("/run/systemd/sessions/bad1");
         fx("/run/systemd/users/7", "STATE=closing\nSTATE=active\n");
         CHECK_EQ(sd_uid_get_state(7, &v), -EBADMSG);

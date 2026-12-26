@@ -157,14 +157,21 @@ echo 'x' > "$fx/machines/unit:vm1.scope"
 echo 'x' > "$fx/machines/-dash"
 echo 'x' > "$fx/machines/bad..name"
 
-# Records this library answers differently on purpose, because no logind
-# writes them (docs/LIBSLINIT-LOGIN.md), and every line in which it does.
+# Records this library answers differently on purpose, because slinit-logind
+# does not write them (docs/LIBSLINIT-LOGIN.md), and every line in which it
+# does.
 ex=$tmp/ex
 mkdir -p "$ex/sessions" "$ex/users" "$ex/seats" "$ex/machines"
 printf 'UID=1000\nUID=1002\nACTIVE=0\nACTIVE=1\nSTATE=closing\n' > "$ex/sessions/twice"
 printf 'UID=1000\nACTIVE=0\nTYPE=x\001\nCLASS=\033user\n' > "$ex/sessions/control"
+printf '%s\n' UID=1000 ACTIVE=1 'DESKTOP="a\\x41"' > "$ex/sessions/escape1"
+printf '%s\n' UID=1000 ACTIVE=1 'DESKTOP="a\\q"' > "$ex/sessions/escape2"
 printf 'ACTIVE=c1\nACTIVE=c2\nACTIVE_UID=0\nSESSIONS=c1 c2\n' > "$ex/seats/s"
 cat > "$tmp/exceptions" <<'EOF'
+< sd_session_get_desktop(escape1) = 0 "aA"
+> sd_session_get_desktop(escape1) = 0 "a\x41"
+< sd_session_get_desktop(escape2) = -22
+> sd_session_get_desktop(escape2) = 0 "a\q"
 < sd_session_get_type(control) = 0 "x?"
 < sd_session_get_class(control) = 0 "?user"
 > sd_session_get_type(control) = -74
