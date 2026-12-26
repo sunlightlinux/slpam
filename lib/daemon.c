@@ -62,27 +62,50 @@ static int env_pid(const char *s, pid_t *ret)
 #endif
 
 /*
- * This process's number on pidfs (Linux 6.9), which unlike its pid no
- * other process gets until the next boot. -EOPNOTSUPP where there is
- * none, or ino_t is too small for it.
+ * The number a pidfd's process has on pidfs (Linux 6.9), which unlike its
+ * pid no other process gets until the next boot. -EBADF for a descriptor
+ * that is not on pidfs, -EOPNOTSUPP where ino_t is too small for it.
  */
-static int own_pidfd_id(uint64_t *ret)
+static int pidfd_id(int fd, uint64_t *ret)
 {
         struct statfs sfs;
         struct stat st;
-        int fd, r = -EOPNOTSUPP;
 
         if (sizeof(long) < 8 || sizeof(ino_t) < 8)
-                return r;
+                return -EOPNOTSUPP;
+        if (fstatfs(fd, &sfs) < 0)
+                return -errno;
+        if (sfs.f_type != PID_FS_MAGIC)
+                return -EBADF;
+        if (fstat(fd, &st) < 0)
+                return -errno;
+        if (ret)
+                *ret = st.st_ino;
+        return 0;
+}
+
+/* This process's; -EOPNOTSUPP when the kernel's pidfds have none. */
+static int own_pidfd_id(uint64_t *ret)
+{
+        int fd, r;
+
         fd = (int)syscall(SYS_pidfd_open, getpid(), 0);
         if (fd < 0)
                 return -errno;
-        if (fstatfs(fd, &sfs) == 0 && sfs.f_type == PID_FS_MAGIC && fstat(fd, &st) == 0) {
-                *ret = st.st_ino;
-                r = 0;
-        }
+        r = pidfd_id(fd, ret);
         close(fd);
-        return r;
+        return r == -EBADF ? -EOPNOTSUPP : r;
+}
+
+SL_PUBLIC int sd_pidfd_get_inode_id(int pidfd, uint64_t *ret)
+{
+        if (pidfd < 0)
+                return -EBADF;
+        /* Asked of a pidfd of our own first: whether the kernel has pidfs
+         * cannot be told from a descriptor that may not be a pidfd. */
+        if (own_pidfd_id(NULL) < 0)
+                return -EOPNOTSUPP;
+        return pidfd_id(pidfd, ret);
 }
 
 /* LISTEN_PID must name this process, or the descriptors were meant for
@@ -587,8 +610,9 @@ SL_PUBLIC int sd_notify(int unset_environment, const char *state)
         return sd_pid_notify_with_fds(0, unset_environment, state, NULL, 0);
 }
 
-__attribute__((format(printf, 3, 0)))
-static int vnotify(pid_t pid, int unset_environment, const char *format, va_list ap)
+__attribute__((format(printf, 5, 0)))
+static int vnotify(pid_t pid, int unset_environment, const int *fds, size_t n_fds,
+                   const char *format, va_list ap)
 {
         char *s = NULL;
         int r;
@@ -603,7 +627,8 @@ static int vnotify(pid_t pid, int unset_environment, const char *format, va_list
                         unsetenv("NOTIFY_SOCKET");
                 return -ENOMEM;
         }
-        r = sd_pid_notify_with_fds(pid, unset_environment, s, NULL, 0);
+        r = sd_pid_notify_with_fds(pid, unset_environment, s, fds,
+                                   n_fds > UINT_MAX ? UINT_MAX : (unsigned)n_fds);
         free(s);
         return r;
 }
@@ -614,7 +639,7 @@ SL_PUBLIC int sd_notifyf(int unset_environment, const char *format, ...)
         int r;
 
         va_start(ap, format);
-        r = vnotify(0, unset_environment, format, ap);
+        r = vnotify(0, unset_environment, NULL, 0, format, ap);
         va_end(ap);
         return r;
 }
@@ -625,12 +650,24 @@ SL_PUBLIC int sd_pid_notifyf(pid_t pid, int unset_environment, const char *forma
         int r;
 
         va_start(ap, format);
-        r = vnotify(pid, unset_environment, format, ap);
+        r = vnotify(pid, unset_environment, NULL, 0, format, ap);
         va_end(ap);
         return r;
 }
 
-SL_PUBLIC int sd_notify_barrier(int unset_environment, uint64_t timeout)
+SL_PUBLIC int sd_pid_notifyf_with_fds(pid_t pid, int unset_environment, const int *fds,
+                                      size_t n_fds, const char *format, ...)
+{
+        va_list ap;
+        int r;
+
+        va_start(ap, format);
+        r = vnotify(pid, unset_environment, fds, n_fds, format, ap);
+        va_end(ap);
+        return r;
+}
+
+SL_PUBLIC int sd_pid_notify_barrier(pid_t pid, int unset_environment, uint64_t timeout)
 {
         struct pollfd p;
         int pipefd[2], r;
@@ -640,7 +677,7 @@ SL_PUBLIC int sd_notify_barrier(int unset_environment, uint64_t timeout)
          * up. */
         if (pipe2(pipefd, O_CLOEXEC) < 0)
                 return -errno;
-        r = sd_pid_notify_with_fds(0, unset_environment, "BARRIER=1", &pipefd[1], 1);
+        r = sd_pid_notify_with_fds(pid, unset_environment, "BARRIER=1", &pipefd[1], 1);
         close(pipefd[1]);
         if (r <= 0) {
                 close(pipefd[0]);
@@ -677,6 +714,11 @@ SL_PUBLIC int sd_notify_barrier(int unset_environment, uint64_t timeout)
         }
         close(pipefd[0]);
         return r;
+}
+
+SL_PUBLIC int sd_notify_barrier(int unset_environment, uint64_t timeout)
+{
+        return sd_pid_notify_barrier(0, unset_environment, timeout);
 }
 
 /* --- the rest ---------------------------------------------------------- */

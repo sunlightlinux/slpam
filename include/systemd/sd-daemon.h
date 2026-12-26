@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
  * sd-daemon, as libslinit-login provides it: the readiness and
- * socket-passing calls libelogind 252 exports. slinit speaks the same
- * NOTIFY_SOCKET and LISTEN_FDS protocols, so these work under it.
+ * socket-passing calls libelogind 252 exports, and three newer ones of
+ * systemd's. slinit speaks the same NOTIFY_SOCKET and LISTEN_FDS
+ * protocols, so these work under it.
  */
 #ifndef SLINIT_SD_DAEMON_H
 #define SLINIT_SD_DAEMON_H
@@ -47,6 +48,16 @@ int sd_pid_notifyf(pid_t pid, int unset_environment, const char *format, ...)
 int sd_pid_notify_with_fds(pid_t pid, int unset_environment, const char *state,
                            const int *fds, unsigned n_fds);
 int sd_notify_barrier(int unset_environment, uint64_t timeout);
+
+/* Newer than libelogind 252, as in systemd: the two calls above for a
+ * pid, with a format and descriptors, and the number that names a pidfd's
+ * process until the next boot (-EOPNOTSUPP before Linux 6.9, -EBADF for
+ * one that is not a pidfd). */
+int sd_pid_notifyf_with_fds(pid_t pid, int unset_environment, const int *fds, size_t n_fds,
+                            const char *format, ...)
+        __attribute__((format(printf, 5, 6)));
+int sd_pid_notify_barrier(pid_t pid, int unset_environment, uint64_t timeout);
+int sd_pidfd_get_inode_id(int pidfd, uint64_t *ret);
 
 int sd_booted(void);
 int sd_watchdog_enabled(int unset_environment, uint64_t *usec);

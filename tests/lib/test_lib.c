@@ -1179,6 +1179,7 @@ static void test_notify(void)
         CHECK_EQ(sd_notify(0, "READY=1"), 0);
         /* Not started by a manager: nothing to wait for, not an error. */
         CHECK_EQ(sd_notify_barrier(0, 1000), 0);
+        CHECK_EQ(sd_pid_notify_barrier(0, 0, 1000), 0);
 
         setenv("NOTIFY_SOCKET", path, 1);
         CHECK_EQ(sd_notify(0, "READY=1"), 1);
@@ -1245,6 +1246,30 @@ static void test_notify(void)
         CHECK_EQ(sd_notify_barrier(0, 5 * 1000000ULL), 1);
         pthread_join(th, NULL);
         CHECK_EQ(mgr.got, 1);
+
+        /* In another process's name; refused that here, it is asked as us. */
+        mgr.got = 0;
+        pthread_create(&th, NULL, barrier_thread, &mgr);
+        CHECK_EQ(sd_pid_notify_barrier(1, 0, 5 * 1000000ULL), 1);
+        pthread_join(th, NULL);
+        CHECK_EQ(mgr.got, 1);
+
+        CHECK_EQ(pipe(p), 0);
+        n = 0;
+        CHECK_EQ(sd_pid_notifyf_with_fds(0, 0, &p[0], 1, "FDSTORE=1\nFDNAME=%s%d", "f", 7), 1);
+        CHECK(recv_dgram(fd, buf, sizeof(buf), fds, &n) > 0);
+        CHECK_STR(buf, "FDSTORE=1\nFDNAME=f7");
+        CHECK_EQ(n, 1);
+        if (n == 1)
+                close(fds[0]);
+        /* A count that would be small as an unsigned is still too many. */
+        CHECK_EQ(sd_pid_notifyf_with_fds(0, 0, &p[0], SIZE_MAX - UINT_MAX + 1, "X=1"), -E2BIG);
+        CHECK_EQ(sd_pid_notifyf_with_fds(0, 0, NULL, 1, "X=1"), -EINVAL);
+        const char *no_format = NULL;
+
+        CHECK_EQ(sd_pid_notifyf_with_fds(0, 0, &p[0], 1, no_format, 0), -EINVAL);
+        close(p[0]);
+        close(p[1]);
 
         /* Nobody answering: a timeout. */
         CHECK_EQ(sd_notify_barrier(0, 50 * 1000ULL), -ETIMEDOUT);
@@ -1350,6 +1375,16 @@ static void test_listen(void)
                 snprintf(id, sizeof(id), "%llu", (unsigned long long)st.st_ino);
                 setenv("LISTEN_PIDFDID", id, 1);
                 CHECK_EQ(sd_listen_fds(0), 2);
+
+                uint64_t inode = 0;
+
+                CHECK_EQ(sd_pidfd_get_inode_id(pidfd, &inode), 0);
+                CHECK_EQ(inode, st.st_ino);
+                CHECK_EQ(sd_pidfd_get_inode_id(pidfd, NULL), 0);
+                inode = 42;
+                CHECK_EQ(sd_pidfd_get_inode_id(3, &inode), -EBADF); /* a pipe */
+                CHECK_EQ(sd_pidfd_get_inode_id(9999, &inode), -EBADF);
+                CHECK_EQ(inode, 42);
                 snprintf(id, sizeof(id), "%llu", (unsigned long long)st.st_ino + 1);
                 setenv("LISTEN_PIDFDID", id, 1);
                 CHECK_EQ(sd_listen_fds(0), 0);
@@ -1359,6 +1394,7 @@ static void test_listen(void)
                 fprintf(stderr, "no pidfs; LISTEN_PIDFDID match checks skipped\n");
         if (pidfd >= 0)
                 close(pidfd);
+        CHECK_EQ(sd_pidfd_get_inode_id(-1, NULL), -EBADF);
         setenv("LISTEN_PIDFDID", "x", 1);
         CHECK_EQ(sd_listen_fds(0), -EINVAL);
         CHECK_EQ(sd_listen_fds(1), -EINVAL);
