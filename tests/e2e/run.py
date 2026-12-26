@@ -1298,6 +1298,14 @@ class NotTrusted(Case):
         self.assertEqual((create["type"], create["display"], create["vtnr"], create["seat"]),
                          ("x11", ":%d" % display, 0, ""))
 
+    def test_a_login_of_class_none_asks_no_x_server(self):
+        # The VT would be the session's, and there is none: nothing to
+        # wait two seconds for when the server does not answer.
+        for options, asked in (("class=none", False), ("", True)):
+            r = self.login(options=options, tty=":7393", capture_log=True)
+            self.assertEqual(r.opened, PAM_SUCCESS)
+            self.assertEqual("@/tmp/.X11-unix/X7393" in r.connects, asked, (options, r.connects))
+
     def test_an_x_peer_with_no_vt_gives_no_seat(self):
         # The peer is this very process: the right uid, and a controlling
         # tty, if it has one, that is not a virtual console the tests own.

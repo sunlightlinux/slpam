@@ -149,7 +149,7 @@ looks the same to slinit-logind whichever module registered it
   The peer must be root or the user being logged in, because any user can
   bind the abstract socket name of a display nobody is serving; and the
   connect gives up after two seconds, so a server that has stopped
-  accepting does not hold the login.
+  accepting does not hold the login. With class `none` it is not asked.
 
 It then exports `XDG_SESSION_ID`, `XDG_SESSION_TYPE`, `XDG_SESSION_CLASS`,
 `XDG_SESSION_DESKTOP`, `XDG_SEAT`, `XDG_VTNR`, and, when the session

@@ -984,8 +984,12 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
         c.remote_user = slpam_utf8(handle, "the remote user", c.remote_user);
         c.remote_host = slpam_utf8(handle, "the remote host", c.remote_host);
 
-        /* An X display with no VT given: ask the X server which one it is on. */
-        if (!slpam_empty(c.display) && c.vtnr == 0 &&
+        /*
+         * An X display with no VT given: ask the X server which one it is on.
+         * Not for class none: there is no session to put on it, and the
+         * server may take two seconds not to answer.
+         */
+        if (strcmp(c.session_class, "none") != 0 && !slpam_empty(c.display) && c.vtnr == 0 &&
             (slpam_empty(c.seat) || strcmp(c.seat, "seat0") == 0)) {
                 c.vtnr = slpam_vtnr_from_display(c.display, pw->pw_uid);
                 if (c.vtnr > 0)
