@@ -17,6 +17,14 @@ refused because another session holds its VT now succeeds with no session
 over Varlink too. With `optional`, a login whose user the module cannot
 find now has the line's capability sets.
 
+A stack with two `pam_slinit.so` lines can end stricter than before, also
+one that worked: a user record's umask bits and limits hold at the second
+line too, over what a module between the two loosened. With umask 077 in
+the record and `pam_umask` setting 022 between the lines, the login had
+022 and now has 077; a limit that `pam_limits` raised there, hard limit
+included, is cut back to the record's. To loosen them, change the record,
+or set them after the last `pam_slinit.so` line.
+
 For user records: one whose uid in effect on this machine cannot be read,
 or is another account's only by a `perMachine` section or `binding`, now
 applies only what it restricts; before, it applied in full. A uid that
@@ -116,15 +124,17 @@ reach all three outputs.
 
 - **A second `pam_slinit.so` line could give back what a module between the
   two had taken.** When the first line opened no session (`su` or `sudo`
-  inside one, a refused registration), the second applied the user
-  record's umask and limits again, over what `pam_umask` or `pam_limits`
-  had restricted. The record's umask and limits now apply in full once for
-  each time the session is opened; a later line, with arguments or
-  without, applies them only where they are stricter than what is in
-  force. The nice level is added once for a handle. A retry after a failed
-  open is also held to the stricter values when the line has no arguments
-  or the application set `PAM_SERVICE` again, which the module cannot tell
-  from a later line.
+  inside one, a refused registration), the second applied the user record's
+  umask and limits again, over what `pam_umask` or `pam_limits` had
+  restricted. The record's umask and limits now apply in full once for each
+  time the session is opened; a later line, with arguments or without,
+  applies them only where they are stricter than what is in force. That
+  includes what a module between the two loosened: when the first line
+  opened the session, the second left the umask and limits alone before,
+  and now holds them to the record's. The nice level is added once for a
+  handle. A retry after a failed open is also held to the stricter values
+  when the line has no arguments or the application set `PAM_SERVICE`
+  again, which the module cannot tell from a later line.
 - With no session opened by the first of two lines, each wrote a
   session-start marker to the terminal and only one was ended.
 - A login into an area that failed in a session which already existed
