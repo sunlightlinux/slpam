@@ -880,6 +880,20 @@ class Areas(Case):
         self.assertEqual(r.env.get("HOME"), self.home)
 
 
+    def test_a_login_that_fails_in_a_joined_session_leaves_no_area(self):
+        # An old logind (elogind) answers with the session the caller is
+        # in. It is not this login's to release, and its variables stay;
+        # the area is this login's, and goes with it.
+        os.makedirs(os.path.join(self.home, "Areas", "work"))
+        os.symlink("/nonexistent", os.path.join(self.runtime, "Areas"))
+        r = self.login(mode="fifoexisting", options="area=work", fake_home=True)
+        self.assertNotEqual(r.opened, PAM_SUCCESS)
+        self.assertEqual(r.called("ReleaseSession"), [])
+        self.assertEqual(r.env.get("XDG_SESSION_ID"), "c7")
+        self.assertNotIn("XDG_AREA", r.env)
+        self.assertEqual(r.env.get("HOME"), self.home)
+
+
 class NotTrusted(Case):
     """README.md, "What the module does not trust"."""
 

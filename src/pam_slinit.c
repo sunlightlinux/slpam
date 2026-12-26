@@ -968,11 +968,14 @@ out:
                 if (pam_get_data(handle, SLPAM_DATA_SESSION_ID, &created) == PAM_SUCCESS && created != NULL) {
                         for (size_t i = 0; i < SLPAM_ELEMENTSOF(of_the_session); i++)
                                 (void) slpam_put(handle, of_the_session[i], NULL);
-                        /* An area this login chose: back to the home it would otherwise have. */
-                        if (area != NULL && environment_set) {
-                                (void) slpam_put(handle, "XDG_AREA", NULL);
-                                (void) slpam_put(handle, "HOME", pw->pw_dir);
-                        }
+                }
+                /*
+                 * An area this login chose, whoever created the session: back
+                 * to the home it would otherwise have.
+                 */
+                if (area != NULL && environment_set) {
+                        (void) slpam_put(handle, "XDG_AREA", NULL);
+                        (void) slpam_put(handle, "HOME", pw->pw_dir);
                 }
                 (void) release_created(handle, &o);
                 close_session_fifo(handle);
