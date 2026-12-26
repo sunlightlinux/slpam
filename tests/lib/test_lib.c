@@ -1239,8 +1239,24 @@ static void test_notify(void)
                 memset(big, 'x', biglen);
                 memcpy(big, "STATUS=", 7);
                 big[biglen] = '\0';
-                CHECK_EQ(sd_notify(0, big), 1);
-                CHECK_EQ(recv_dgram(fd, bigbuf, biglen + 2, NULL, NULL), (long long)biglen);
+                int r = sd_notify(0, big);
+
+                /* The kernel wants one block of 256 KiB for it. A machine
+                 * that has none free answers ENOBUFS, which the library
+                 * returns, as libsystemd does: not the refusal this is
+                 * about. It may have one a moment later. */
+                for (int i = 0; r == -ENOBUFS && i < 40; i++) {
+                        struct timespec nap = { .tv_nsec = 50 * 1000000L };
+
+                        nanosleep(&nap, NULL);
+                        r = sd_notify(0, big);
+                }
+                if (r == -ENOBUFS)
+                        printf("skip: a long notification (the kernel has no memory for it)\n");
+                else {
+                        CHECK_EQ(r, 1);
+                        CHECK_EQ(recv_dgram(fd, bigbuf, biglen + 2, NULL, NULL), (long long)biglen);
+                }
         }
         free(big);
         free(bigbuf);
