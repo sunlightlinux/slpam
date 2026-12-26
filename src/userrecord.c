@@ -454,6 +454,24 @@ static enum slpam_disposition disposition_from_name(const char *s)
         return SLPAM_USER_UNKNOWN;
 }
 
+static int dispatch_default_area(const struct slpam_json *section, struct slpam_user_record *r,
+                                 slpam_user_record_warn_fn wfn, void *ud)
+{
+        const struct slpam_json *v = slpam_json_get(section, "defaultArea");
+        const char *s = slpam_json_string(v);
+
+        if (v == NULL)
+                return 0;
+        if (slpam_json_type(v) == SLPAM_JSON_NULL) {
+                free(r->default_area);
+                r->default_area = NULL;
+        } else if (s == NULL || !slpam_area_name_ok(s))
+                warn(wfn, ud, "defaultArea", "not an area name");
+        else
+                return replace_string(&r->default_area, s);
+        return 0;
+}
+
 /*
  * An access mode, 0 to 07777: a number, or a string of octal digits, which
  * systemd takes too and is how a umask is written everywhere but in JSON.
@@ -507,16 +525,16 @@ static int dispatch_uid(const struct slpam_json *o, struct slpam_user_record *r,
 }
 
 /*
- * What systemd-homed notes about the user on this machine: "binding" is an
- * object with a member for each machine, named by its ID.
+ * What systemd-homed notes about the user on this machine: "binding" and
+ * "status" are objects with a member for each machine, named by its ID.
  */
-static const struct slpam_json *binding_for(const struct slpam_json *binding, const char *machine_id)
+static const struct slpam_json *on_this_machine(const struct slpam_json *section, const char *machine_id)
 {
-        for (size_t i = 0; machine_id != NULL && i < slpam_json_length(binding); i++) {
-                const char *key = slpam_json_key_at(binding, i);
+        for (size_t i = 0; machine_id != NULL && i < slpam_json_length(section); i++) {
+                const char *key = slpam_json_key_at(section, i);
 
                 if (key != NULL && strcasecmp(key, machine_id) == 0)
-                        return slpam_json_at(binding, i);
+                        return slpam_json_at(section, i);
         }
         return NULL;
 }
@@ -626,17 +644,7 @@ static int dispatch_section(const struct slpam_json *o, struct slpam_user_record
         if ((v = slpam_json_get(o, "capabilityAmbientSet")) != NULL &&
             (e = dispatch_caps(v, "capabilityAmbientSet", &r->capability_ambient_set, wfn, ud)) < 0)
                 return e;
-        if ((v = slpam_json_get(o, "defaultArea")) != NULL) {
-                s = slpam_json_string(v);
-                if (slpam_json_type(v) == SLPAM_JSON_NULL) {
-                        free(r->default_area);
-                        r->default_area = NULL;
-                } else if (s == NULL || !slpam_area_name_ok(s))
-                        warn(wfn, ud, "defaultArea", "not an area name");
-                else if ((e = replace_string(&r->default_area, s)) < 0)
-                        return e;
-        }
-        return 0;
+        return dispatch_default_area(o, r, wfn, ud);
 }
 
 /* Whether user is name, or name@realm when the record has a realm. */
@@ -653,26 +661,32 @@ static bool names_user(const char *name, const char *realm, const char *user)
                (realm != NULL && *realm != '\0' && user[n] == '@' && strcmp(user + n + 1, realm) == 0);
 }
 
-/*
- * systemd's user_record_matches_user_name(): a record is for the user it
- * names, for each of its aliases, and for either with @ and the record's
- * realm after it. *by_name says it was userName itself.
- */
-static bool record_is_for(const struct slpam_json *root, const char *user, bool *by_name)
+static bool in_aliases(const struct slpam_json *section, const char *realm, const char *user)
 {
-        const struct slpam_json *aliases = slpam_json_get(root, "aliases");
-        const char *name = slpam_json_string(slpam_json_get(root, "userName"));
-        const char *realm = slpam_json_string(slpam_json_get(root, "realm"));
+        const struct slpam_json *aliases = slpam_json_get(section, "aliases");
 
-        *by_name = name != NULL && strcmp(name, user) == 0;
-        if (*by_name || names_user(name, realm, user))
-                return true;
         if (aliases == NULL || slpam_json_type(aliases) != SLPAM_JSON_ARRAY)
                 return false;
         for (size_t i = 0; i < slpam_json_length(aliases); i++)
                 if (names_user(slpam_json_string(slpam_json_at(aliases, i)), realm, user))
                         return true;
         return false;
+}
+
+/*
+ * systemd's user_record_matches_user_name(): a record is for the user it
+ * names, for each of its aliases, and for either with @ and the record's
+ * realm after it. *by_name says it was userName itself.
+ */
+static bool record_is_for(const struct slpam_json *root, const struct slpam_json *status, const char *user,
+                          bool *by_name)
+{
+        const char *name = slpam_json_string(slpam_json_get(root, "userName"));
+        const char *realm = slpam_json_string(slpam_json_get(root, "realm"));
+
+        *by_name = name != NULL && strcmp(name, user) == 0;
+        return *by_name || names_user(name, realm, user) || in_aliases(root, realm, user) ||
+               in_aliases(status, realm, user);
 }
 
 void slpam_user_record_free(struct slpam_user_record *r)
@@ -697,7 +711,7 @@ int slpam_user_record_parse(const char *text, size_t len, const char *user, cons
 {
         struct slpam_user_record r = { 0 };
         struct slpam_json *root = NULL;
-        const struct slpam_json *v;
+        const struct slpam_json *v, *status;
         char jerr[128] = "";
         const char *name;
         bool by_name;
@@ -715,7 +729,8 @@ int slpam_user_record_parse(const char *text, size_t len, const char *user, cons
                 goto fail;
         }
         name = slpam_json_string(slpam_json_get(root, "userName"));
-        if (name == NULL || !record_is_for(root, user, &by_name)) {
+        status = on_this_machine(slpam_json_get(root, "status"), machine_id);
+        if (name == NULL || !record_is_for(root, status, user, &by_name)) {
                 set_err(err, errlen, name == NULL ? "no userName" : "a record for another user");
                 e = -EINVAL;
                 goto fail;
@@ -760,7 +775,7 @@ int slpam_user_record_parse(const char *text, size_t len, const char *user, cons
                                         goto fail;
                         }
         }
-        if ((v = binding_for(slpam_json_get(root, "binding"), machine_id)) != NULL &&
+        if ((v = on_this_machine(slpam_json_get(root, "binding"), machine_id)) != NULL &&
             (e = dispatch_uid(v, &r, err, errlen)) < 0)
                 goto fail;
         /*
@@ -772,6 +787,8 @@ int slpam_user_record_parse(const char *text, size_t len, const char *user, cons
                 e = -EINVAL;
                 goto fail;
         }
+        if ((e = dispatch_default_area(status, &r, wfn, ud)) < 0)
+                goto fail;
         if ((e = join_languages(&r)) < 0)
                 goto fail;
         slpam_json_free(root);

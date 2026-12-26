@@ -100,6 +100,10 @@ systemd-homed notes for this machine under `binding` goes over both.
 slpam reads `emailAddress` and `disposition` from the top level only: in a
 section they are ignored, without a warning.
 
+`status`, like `binding`, has an object for each machine under its
+machine ID. This machine's `defaultArea` there goes over the others, and
+its `aliases` count too. Nothing else is read from either.
+
 ## Check it before anyone logs in
 
 ```sh

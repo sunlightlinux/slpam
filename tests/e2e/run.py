@@ -704,6 +704,28 @@ class UserRecord(Case):
         self.assertEqual(r.opened, PAM_SUCCESS)
         self.assertNotIn("EMAIL", r.env)
 
+    def test_what_homed_notes_of_this_machine(self):
+        # "binding" and "status" have a member for each machine, by its id.
+        here, other = "0123456789abcdef0123456789abcdef", "f" * 32
+        uid = os.getuid()
+        os.makedirs(os.path.join(USERDB, "etc"), exist_ok=True)
+        path = os.path.join(USERDB, "etc", "machine-id")
+        with open(path, "w") as f:
+            f.write(here + "\n")
+        self.addCleanup(os.unlink, path)
+        alias = {"userName": "somebody", "status": {here: {"aliases": [USER]}}}
+        for fields, used in (({"binding": {here: {"uid": uid}}}, True),
+                             ({"binding": {here: {"uid": uid + 1}}}, False),
+                             ({"binding": {other: {"uid": uid + 1}}}, True),
+                             (dict(alias, binding={here: {"uid": uid}}), True),
+                             (dict(alias, binding={here: {"uid": uid + 1}}), False),
+                             (dict(alias, binding={other: {"uid": uid}}), False),
+                             (alias, False)):
+            self.record(dict(fields, emailAddress="a@example.org"))
+            r = self.login()
+            self.assertEqual(r.opened, PAM_SUCCESS)
+            self.assertEqual("EMAIL" in r.env, used, fields)
+
     def test_a_record_that_has_the_user_as_an_alias(self):
         fields = {"userName": "somebody", "aliases": [USER], "emailAddress": "a@example.org"}
         self.record(dict(fields, uid=os.getuid()))

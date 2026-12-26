@@ -58,7 +58,9 @@ typedef void (*slpam_user_record_warn_fn)(void *userdata, const char *field, con
 /*
  * Reads a JSON user record for `user`. machine_id (32 lowercase hex
  * digits, or NULL) and hostname (or NULL) decide which "perMachine"
- * sections apply; theirs override the top level, in order.
+ * sections apply; theirs override the top level, in order. After them come
+ * what "binding" and "status" have under machine_id: the uid, and the
+ * default area and more aliases.
  *
  * A record is for the user in "userName" and for each of its "aliases", and
  * for either with "@" and the "realm" after it; for any but "userName"

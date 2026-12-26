@@ -734,6 +734,30 @@ static void test_user_record(void)
                r.environment != NULL && strcmp(r.environment[0], "A=1") == 0);
         EXPECT("per machine: a non-object entry warned about", record_warnings == 1);
         slpam_user_record_free(&r);
+        /* status: what is under this machine's id, and no other's. */
+        EXPECT("status", parse_record(
+                "{\"userName\":\"alice\",\"uid\":1000,\"defaultArea\":\"a\","
+                "\"perMachine\":[{\"matchHostname\":\"box\",\"defaultArea\":\"b\"}],"
+                "\"status\":{\"0123456789abcdef0123456789abcdef\":{\"defaultArea\":\"c\"}}}", id, "box", &r) == 0);
+        EXPECT("status: the default area here", r.default_area != NULL && strcmp(r.default_area, "c") == 0);
+        slpam_user_record_free(&r);
+        EXPECT("status of another machine", parse_record(
+                "{\"userName\":\"alice\",\"defaultArea\":\"a\","
+                "\"status\":{\"ffffffffffffffffffffffffffffffff\":{\"defaultArea\":\"c\"}}}", id, "box", &r) == 0);
+        EXPECT("status of another machine", strcmp(show(r.default_area), "a") == 0);
+        slpam_user_record_free(&r);
+        EXPECT("binding and status that are not objects", parse_record(
+                "{\"userName\":\"alice\",\"uid\":5,\"binding\":[1],"
+                "\"status\":{\"0123456789abcdef0123456789abcdef\":7}}", id, NULL, &r) == 0);
+        EXPECT("binding that is not an object", r.have_uid && r.uid == 5);
+        slpam_user_record_free(&r);
+        EXPECT("status: an alias here", parse_record(
+                "{\"userName\":\"bob\",\"binding\":{\"0123456789abcdef0123456789abcdef\":{\"uid\":60100}},"
+                "\"status\":{\"0123456789abcdef0123456789abcdef\":{\"aliases\":[\"alice\"]}}}", id, NULL, &r) == 0);
+        slpam_user_record_free(&r);
+        EXPECT("status: an alias elsewhere", parse_record(
+                "{\"userName\":\"bob\",\"uid\":1000,"
+                "\"status\":{\"ffffffffffffffffffffffffffffffff\":{\"aliases\":[\"alice\"]}}}", id, NULL, &r) == -EINVAL);
         EXPECT("per machine, no machine id known",
                parse_record("{\"userName\":\"alice\",\"perMachine\":[{\"matchMachineId\":\"0123456789abcdef0123456789abcdef\","
                             "\"umask\":63},{\"matchNotMachineId\":\"0123456789abcdef0123456789abcdef\",\"niceLevel\":3}]}",
