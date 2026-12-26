@@ -352,6 +352,7 @@ install: $(MODULE) $(AUDIT) $(LIB)
 	install -d $(DESTDIR)$(PKGCONFIGDIR)
 	sed -e 's|@PREFIX@|$(PREFIX)|' -e 's|@LIBDIR@|$(LIBDIR)|' -e 's|@INCLUDEDIR@|$(INCLUDEDIR)|' \
 		lib/libslinit-login.pc.in > $(DESTDIR)$(PKGCONFIGDIR)/libslinit-login.pc
+	chmod 644 $(DESTDIR)$(PKGCONFIGDIR)/libslinit-login.pc
 
 # Programs linked against libelogind find this library under its name.
 # Not part of `install`: the link replaces a file libelogind's package owns.
