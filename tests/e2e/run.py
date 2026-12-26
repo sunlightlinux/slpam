@@ -2203,6 +2203,43 @@ class Varlink(Case):
             before, opened, closed = r.fds
             self.assertEqual((opened, closed), (before, before), "fds leaked with %s" % mode)
 
+    def test_descriptors_on_the_reply_do_not_fail_the_login(self):
+        r = self.login(varlink="fds", capture_log=True)
+        self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+        self.assertEqual(r.env["XDG_SESSION_ID"], "c9")
+        self.assertNotIn("pam_slinit", r.log)
+
+    def test_the_modules_own_sockets_refuse_descriptors(self):
+        # Every socket the module makes itself, in one login: the X
+        # server's, io.systemd.Login's (which has no such method here, so
+        # that the login goes on to D-Bus) and the bus probe's. What is
+        # checked is that SO_PASSRIGHTS is turned off before connect(),
+        # whether or not this kernel has it: tests/test_unixsock.c shows
+        # what it does on one that has.
+        display = 7393
+        listener = socket.socket(socket.AF_UNIX)
+        try:
+            listener.bind("\0/tmp/.X11-unix/X%d" % display)
+        except OSError:
+            self.skipTest("display :%d is taken" % display)
+        self.addCleanup(listener.close)
+        listener.listen(4)
+        sockets = os.path.join(self.dir, "sockets")
+        r = self.login(tty=":%d" % display, varlink="nomethod", capture_log=True,
+                       environ={"SLPAM_SOCKETS": sockets})
+        self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+        self.assertEqual(r.env["XDG_SESSION_ID"], "c7")
+        self.assertNotIn("pam_slinit", r.log)
+        with open(sockets) as f:
+            seen = [line.split() for line in f]
+        bus = "@" + BUS.address.split("=", 1)[1]
+        for path in ("@/tmp/.X11-unix/X%d" % display, BUS.varlink):
+            how = [h for h, p in seen if p == path]
+            self.assertTrue(how, "no connection to %s was seen: %s" % (path, seen))
+            self.assertEqual(set(how), {"refuses"}, path)
+        # The probe, then libdbus's own socket, which the session fd comes over.
+        self.assertEqual([h for h, p in seen if p == bus][:2], ["refuses", "accepts"], seen)
+
 
 class Credentials(Case):
     def test_shell_credentials_become_variables(self):

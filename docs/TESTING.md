@@ -5,7 +5,7 @@ The commands are in [README.md](../README.md#testing).
 
 ## Unit tests
 
-`make test` builds and runs three programs. `tests/test_context.c`
+`make test` builds and runs four programs. `tests/test_context.c`
 exercises the files that take no PAM handle and open no bus — `context.c`,
 `options.c`, `caps.c`, `resources.c`, `osc.c`, `area.c`, `userrecord.c`
 and `tools/migrate.c` — directly: the session-description table,
@@ -19,6 +19,17 @@ socket path read out of the bus address, and the line rewrite behind
 `tests/test_varlink.c` checks `varlinkmsg.c`: the `io.systemd.Login`
 calls byte for byte (escaping, enum spellings, what is left out), and a
 reply case for every rule the header gives.
+`tests/test_unixsock.c` sends file descriptors to a socket from
+`unixsock.c`, and to `varlink.c` on a daemon's replies, on the running
+kernel. That the kernel refuses them needs Linux 6.16; on an older one
+the program says that part is skipped, and checks that the descriptors
+are closed when the reply is read. To run it on another machine's kernel,
+build it static and copy it there (it needs only a directory to write in,
+`TMPDIR` or `/tmp`):
+
+```sh
+make -B TEST_UNIXSOCK_LDFLAGS=-static tests/test_unixsock
+```
 
 `make test-audit` runs six scripts against `tools/slpam-audit`:
 `tests/audit/run.sh` runs it over the fixture trees in `tests/audit/` and
@@ -32,7 +43,7 @@ without `pam_slinit.so`; `json.sh` runs `--json` on every fixture and checks it 
 the text run. [tests/audit/README.md](../tests/audit/README.md)
 describes the layout.
 
-`make test-san` runs the three unit programs and the six `slpam-audit`
+`make test-san` runs the four unit programs and the six `slpam-audit`
 scripts again, built with ASan and UBSan.
 
 `tests/audit-differential/run.sh` checks how `slpam-audit` reads

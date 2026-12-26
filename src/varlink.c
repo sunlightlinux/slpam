@@ -18,6 +18,7 @@
 
 #include <security/pam_ext.h>
 
+#include "unixsock.h"
 #include "varlink.h"
 #include "varlinkmsg.h"
 
@@ -87,7 +88,7 @@ static int open_socket(pam_handle_t *handle, bool debug, bool quiet)
                 return -1;
         }
         strcpy(sa.sun_path, SLPAM_VARLINK_LOGIN_ADDRESS);
-        fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+        fd = slpam_unix_socket(SOCK_NONBLOCK);
         if (fd < 0) {
                 pam_syslog(handle, LOG_WARNING, "cannot make a Varlink socket, using D-Bus: %s",
                            strerror(errno));

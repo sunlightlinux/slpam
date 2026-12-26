@@ -474,6 +474,21 @@ with its leader.
   written cannot kill the login process with `SIGPIPE`
   (`MSG_NOSIGNAL`). The reply is read with the module's own strict JSON
   reader, which refuses a duplicate key.
+- **File descriptors nobody asked for.** Any process at the other end of
+  a unix socket can attach descriptors to what it sends. None is ever
+  expected on the sockets the module makes itself: the connection to
+  `io.systemd.Login`, whose two replies carry none, the one to an X
+  server, and the probe of the system bus. All three come from
+  `slpam_unix_socket()` (`src/unixsock.c`), which turns `SO_PASSRIGHTS`
+  off before the connect: from Linux 6.16 the kernel refuses such a
+  message and its sender gets `EPERM`, as with systemd's own sockets since
+  b683d93d60. A login daemon that attached one to its reply would see that
+  reply refused, and the login would fail if it sent no other;
+  neither slinit-logind nor systemd-logind attaches any. On an older
+  kernel nothing changes and nothing is logged: the sockets are read with
+  `recv()`, which has no room for descriptors, so the kernel closes them.
+  The D-Bus connection is libdbus's, and must accept them: the reply to
+  `CreateSession` there carries the session fd.
 - **Strings that are not UTF-8.** D-Bus strings must be UTF-8, and libdbus
   answers one that is not by calling `abort()` in the process that loaded
   the module. A remote host name, an X display or an `XDG_*` value that

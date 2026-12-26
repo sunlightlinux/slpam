@@ -16,6 +16,7 @@
 
 #include "context.h"
 #include "display.h"
+#include "unixsock.h"
 
 /* Linux 6.5; older libc headers do not have it. */
 #ifndef SO_PEERPIDFD
@@ -42,7 +43,7 @@ uint32_t slpam_vtnr_from_display(const char *display, uid_t uid)
                      (int) strspn(display + 1, "0123456789"), display + 1);
         if (n < 0 || (size_t) n >= sizeof(sa.sun_path) - 1)
                 return 0;
-        fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        fd = slpam_unix_socket(0);
         if (fd < 0)
                 return 0;
         /* A unix connect() waits for room in the backlog for the send timeout. */

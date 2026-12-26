@@ -49,7 +49,9 @@ as "varlink.<Method>". VARLINK_MODE is how CreateSession answers:
     unreadrelease  as ok, but closes on ReleaseSession as unread does
     drip        as ok, a byte at a time
     trickle     one byte of whitespace every half second, for ever
-    fds         as ok, with three file descriptors attached to the reply
+    fds         as ok, with three file descriptors attached to the reply, and
+                without them when the kernel refuses to send those (EPERM,
+                Linux 6.16 with SO_PASSRIGHTS off at the module's end)
     garbage     answers with something that is not JSON
     huge        answers with 100 KiB and no end
     queuefull   accepts nothing, its listen queue full
@@ -286,7 +288,11 @@ def vl_create(conn, p):
             time.sleep(0.001)
         return
     if VLMODE == "fds":
-        return socket.send_fds(conn, [json.dumps({"parameters": reply}).encode() + b"\0"], [0, 1, 2])
+        try:
+            socket.send_fds(conn, [json.dumps({"parameters": reply}).encode() + b"\0"], [0, 1, 2])
+            return
+        except PermissionError:
+            pass
     vl_send(conn, {"parameters": reply})
 
 

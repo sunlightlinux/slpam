@@ -81,10 +81,10 @@ PKGCONFIGDIR ?= $(LIBDIR)/pkgconfig
 # docs/ARCHITECTURE.md says which and why the line falls where it does.
 SRCS   = src/pam_slinit.c src/pamutil.c src/options.c src/login1.c src/display.c \
          src/environment.c src/marker.c src/caps.c src/resources.c src/context.c src/osc.c src/area.c \
-         src/json.c src/userrecord.c src/varlink.c src/varlinkmsg.c
+         src/json.c src/userrecord.c src/varlink.c src/varlinkmsg.c src/unixsock.c
 HDRS   = src/pamutil.h src/options.h src/login1.h src/display.h src/environment.h \
          src/marker.h src/caps.h src/resources.h src/context.h src/osc.h src/area.h \
-         src/json.h src/userrecord.h src/varlink.h src/varlinkmsg.h
+         src/json.h src/userrecord.h src/varlink.h src/varlinkmsg.h src/unixsock.h
 
 all: $(MODULE) $(AUDIT) $(LIB)
 
@@ -206,10 +206,28 @@ $(TEST_VARLINK_SAN): $(TEST_VARLINK_SRCS) src/varlinkmsg.h src/json.h src/contex
 	$(CC) -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all \
 		-fno-omit-frame-pointer -Isrc $(TEST_VARLINK_SRCS) -o $@
 
-test: $(TEST) $(TEST_JSON) $(TEST_VARLINK)
+# The module's own sockets, with the Varlink client over one of them, against
+# the running kernel. The path is relative: the test makes a directory of its
+# own and goes there. TEST_UNIXSOCK_LDFLAGS=-static builds one to copy to a
+# machine with another kernel.
+TEST_UNIXSOCK      = tests/test_unixsock
+TEST_UNIXSOCK_SAN  = tests/test_unixsock_san
+TEST_UNIXSOCK_SRCS = tests/test_unixsock.c src/unixsock.c src/varlink.c src/varlinkmsg.c src/json.c src/context.c
+TEST_UNIXSOCK_DEFS = -DSLPAM_VARLINK_LOGIN_ADDRESS='"io.systemd.Login"' $(shell $(PKGCONF) --cflags dbus-1)
+TEST_UNIXSOCK_LDFLAGS ?=
+
+$(TEST_UNIXSOCK): $(TEST_UNIXSOCK_SRCS) $(HDRS)
+	$(CC) -O0 -g -Wall -Wextra $(TEST_UNIXSOCK_DEFS) -Isrc $(TEST_UNIXSOCK_SRCS) -o $@ $(TEST_UNIXSOCK_LDFLAGS)
+
+$(TEST_UNIXSOCK_SAN): $(TEST_UNIXSOCK_SRCS) $(HDRS)
+	$(CC) -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all \
+		-fno-omit-frame-pointer $(TEST_UNIXSOCK_DEFS) -Isrc $(TEST_UNIXSOCK_SRCS) -o $@
+
+test: $(TEST) $(TEST_JSON) $(TEST_VARLINK) $(TEST_UNIXSOCK)
 	./$(TEST)
 	./$(TEST_JSON)
 	./$(TEST_VARLINK)
+	./$(TEST_UNIXSOCK)
 
 # The same tests with the sanitizers watching: the area code makes and
 # renames directories as root in a directory the user owns, and the OSC
@@ -221,10 +239,11 @@ $(TEST_SAN): $(TEST_SRCS) $(HDRS) tools/migrate.h tools/pamconf.h
 	$(CC) -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all \
 		-fno-omit-frame-pointer -Isrc $(TEST_SRCS) -o $@
 
-test-san: $(TEST_SAN) $(TEST_JSON_SAN) $(TEST_VARLINK_SAN) $(AUDIT_SAN)
+test-san: $(TEST_SAN) $(TEST_JSON_SAN) $(TEST_VARLINK_SAN) $(TEST_UNIXSOCK_SAN) $(AUDIT_SAN)
 	./$(TEST_SAN)
 	./$(TEST_JSON_SAN)
 	./$(TEST_VARLINK_SAN)
+	./$(TEST_UNIXSOCK_SAN)
 	tests/audit/run.sh $(AUDIT_SAN)
 	tests/audit/migrate-apply.sh $(AUDIT_SAN)
 	tests/audit/userdb-perms.sh $(AUDIT_SAN)
@@ -339,7 +358,7 @@ lint-man:
 
 clean:
 	rm -f $(MODULE) $(AUDIT) $(AUDIT_SAN) $(TEST) $(TEST_SAN) $(TEST_JSON) $(TEST_JSON_SAN) $(FUZZ) $(FUZZ_GCC)
-	rm -f $(TEST_VARLINK) $(TEST_VARLINK_SAN)
+	rm -f $(TEST_VARLINK) $(TEST_VARLINK_SAN) $(TEST_UNIXSOCK) $(TEST_UNIXSOCK_SAN)
 	rm -f $(LIB) $(TEST_LIB) $(TEST_LIB_SAN)
 	rm -rf tests/fuzz/corpus
 	rm -rf tests/e2e/_build

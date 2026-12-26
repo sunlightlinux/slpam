@@ -22,6 +22,7 @@
 #include "context.h"
 #include "login1.h"
 #include "pamutil.h"
+#include "unixsock.h"
 #include "varlinkmsg.h"
 
 /*
@@ -192,7 +193,7 @@ static bool bus_accepting(pam_handle_t *handle, long long deadline, int timeout_
                 memmove(sa.sun_path, sa.sun_path + 1, sizeof(sa.sun_path) - 1);
         len = (socklen_t) (offsetof(struct sockaddr_un, sun_path) + (abstract ? 1 : 0) +
                            strlen(sa.sun_path + (abstract ? 1 : 0)) + (abstract ? 0 : 1));
-        fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        fd = slpam_unix_socket(SOCK_NONBLOCK);
         if (fd < 0)
                 return true;
         do

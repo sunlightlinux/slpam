@@ -14,10 +14,11 @@ the larger decisions (C, libdbus-1, the session lifetime) are in
 | `src/caps.c` | Capabilities: names and numbers, parsing `default-capability-*-set=`, and applying the bounding and ambient sets with `prctl` (no libcap). | libc only |
 | `src/resources.c` | Session resource limits: parsing the `systemd.*` values another module left, by systemd's rules, into `CreateSession` properties. | libc only |
 | `src/context.c` | What a session is registered as: the rules `pam_systemd` applies to PAM items before `CreateSession` (cron, ssh, X displays in `PAM_TTY`, defaults for type and class). | libc only |
-| `src/login1.c` | The D-Bus client: the bus connection, `CreateSession[WithPIDFD]`, `ReleaseSession`, `Inhibit`. | libdbus-1, PAM (for logging) |
-| `src/varlink.c` | The Varlink client of `io.systemd.Login`, tried before D-Bus: the socket (non-blocking connect, write and reply deadlines, bounded reply), `CreateSession` with its class retry, `ReleaseSession`, and which outcomes mean "use D-Bus". | libc, PAM (for logging), `varlinkmsg.c` |
+| `src/login1.c` | The D-Bus client: the bus connection, `CreateSession[WithPIDFD]`, `ReleaseSession`, `Inhibit`. | libdbus-1, PAM (for logging), `unixsock.c` |
+| `src/varlink.c` | The Varlink client of `io.systemd.Login`, tried before D-Bus: the socket (non-blocking connect, write and reply deadlines, bounded reply), `CreateSession` with its class retry, `ReleaseSession`, and which outcomes mean "use D-Bus". | libc, PAM (for logging), `varlinkmsg.c`, `unixsock.c` |
 | `src/varlinkmsg.c` | The `io.systemd.Login` messages: the two calls, built and escaped, and their replies, read with `json.c` and checked field by field. | libc, `json.c` |
-| `src/display.c` | Which VT an X display is on, asked of the X server's socket. | libc only |
+| `src/display.c` | Which VT an X display is on, asked of the X server's socket. | libc, `unixsock.c` |
+| `src/unixsock.c` | The unix sockets the module makes itself, on which the kernel is asked to refuse file descriptors. | libc only |
 | `src/environment.c` | What the module exports about where the user lives: `HOME`, `XDG_AREA`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`, shell credentials. | PAM |
 | `src/area.c` | Areas: resolving `~/Areas/<name>` and making `<runtime>/Areas/<name>` safely in a directory the user owns. | libc only |
 | `src/marker.c` | The terminal side of the OSC 3008 session markers. | PAM |
