@@ -261,6 +261,23 @@ set to
 or to a pattern list that matches one of them.
 .El
 .Pp
+A line that libpam fails the login over is an
+.Sy error :
+a type it does not know
+.Po
+a
+.Sy warning
+under a control that goes on, as
+.Cm optional
+does
+.Pc ,
+a control it cannot parse, no module, and an
+.Cm include ,
+.Cm substack
+or
+.Cm @include
+of a file that does not exist.
+.Pp
 A module that is not installed under the root returns
 .Dv PAM_MODULE_UNKNOWN
 to its line's control, whether or not the line's type starts with

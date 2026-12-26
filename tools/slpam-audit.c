@@ -346,16 +346,16 @@ static const char *const pam_returns[] = {
 };
 
 /*
- * Whether a line with this control fails its stack when it returns `result`,
+ * What a line with this control does to its stack when it returns `result`,
  * as _pam_parse_control and the dispatcher have it: the four keywords, or
  * value=action pairs, where "ignore", "reset" and a jump count do not fail
- * and an unset value does. A control libpam cannot parse fails whatever the
- * module returns.
+ * and an unset value does. 1 fails the stack, 0 does not, -1 a control
+ * libpam cannot parse, whose line fails whatever the module returns.
  */
-static bool control_fails(const char *control, const char *result)
+static int control_verdict(const char *control, const char *result)
 {
         enum { UNSET = -1, IGNORED, FAILS };
-        int action = UNSET, fallback = UNSET;
+        int action = UNSET, fallback = UNSET, pairs = 0;
         const char *p = control;
 
         if (strcasecmp(control, "required") == 0 || strcasecmp(control, "requisite") == 0)
@@ -372,17 +372,22 @@ static bool control_fails(const char *control, const char *result)
                 int effect = UNSET;
 
                 p += strspn(p, " \t\n\v\f\r");
-                if (*p == '\0')
+                if (*p == '\0') {
+                        /* "[]" sets nothing, so every value is bad. */
+                        if (pairs == 0)
+                                return -1;
                         break;
+                }
+                pairs++;
                 for (size_t i = 0; i < sizeof(pam_returns) / sizeof(pam_returns[0]) && value == NULL; i++)
                         if (strncmp(p, pam_returns[i], strlen(pam_returns[i])) == 0)
                                 value = pam_returns[i];
                 if (value == NULL)
-                        return true;
+                        return -1;
                 p += strlen(value);
                 p += strspn(p, " \t\n\v\f\r");
                 if (*p++ != '=')
-                        return true;
+                        return -1;
                 p += strspn(p, " \t\n\v\f\r");
                 for (size_t i = 0; i < sizeof(actions) / sizeof(actions[0]) && effect == UNSET; i++)
                         if (strncmp(p, actions[i].name, strlen(actions[i].name)) == 0) {
@@ -394,7 +399,7 @@ static bool control_fails(const char *control, const char *result)
 
                         /* A jump of 0 is refused. */
                         if (digits == 0 || strspn(p, "0") == digits)
-                                return true;
+                                return -1;
                         p += digits;
                         effect = IGNORED;
                 }
@@ -406,6 +411,12 @@ static bool control_fails(const char *control, const char *result)
         if (action == UNSET)
                 action = fallback;
         return action != IGNORED;
+}
+
+/* Whether such a line fails the login over `result`. */
+static bool control_fails(const char *control, const char *result)
+{
+        return control_verdict(control, result) != 0;
 }
 
 /*
@@ -509,8 +520,11 @@ static void load(const char *name, const char *type, const char *service, int de
                 return;
         path = service_path(name);
         if (path == NULL) {
-                if (from != NULL)
-                        report(from, from_line, service, WARNING, "includes '%s', which does not exist", name);
+                if (from != NULL) {
+                        report(from, from_line, service, ERROR,
+                               "includes '%s', which does not exist: libpam fails the login", name);
+                        out->seen++;
+                }
                 return;
         }
         f = fopen_in_root(path);
@@ -547,23 +561,52 @@ static void load(const char *name, const char *type, const char *service, int de
 
                         if (target != NULL)
                                 load(target, type, service, depth + 1, out, path, first);
+                        else
+                                report(path, first, service, ERROR,
+                                       "@include names no file: libpam fails the login");
                         continue;
                 }
-                if (strcasecmp(t, type) != 0)
+                if (strcasecmp(t, type) != 0) {
+                        if (strcasecmp(t, "auth") != 0 && strcasecmp(t, "account") != 0 &&
+                            strcasecmp(t, "password") != 0 && strcasecmp(t, "session") != 0) {
+                                /* libpam puts it in a stack as a line that always fails. */
+                                control = pam_strtok(NULL, &next);
+                                report(path, first, service,
+                                       control == NULL || control_fails(control, "perm_denied") ? ERROR :
+                                                                                                WARNING,
+                                       "libpam knows no type '%s': the line fails, whatever its module "
+                                       "would have done", t);
+                        }
                         continue;
+                }
                 control = pam_strtok(NULL, &next);
-                if (control == NULL)
+                if (control == NULL) {
+                        report(path, first, service, ERROR, "no control and no module: libpam fails the login");
+                        out->seen++;
                         continue;
+                }
                 if (strcasecmp(control, "include") == 0 || strcasecmp(control, "substack") == 0) {
                         char *target = pam_strtok(NULL, &next);
 
                         if (target != NULL)
                                 load(target, type, service, depth + 1, out, path, first);
+                        else
+                                report(path, first, service, ERROR,
+                                       "%s names no file: libpam fails the login", control);
                         continue;
                 }
+                if (control_verdict(control, "success") < 0)
+                        report(path, first, service, ERROR,
+                               "libpam cannot read the control '%s' and fails this line whatever its "
+                               "module returns: every login through it fails", control);
                 module = pam_strtok(NULL, &next);
-                if (module == NULL)
+                if (module == NULL) {
+                        if (control_verdict(control, "perm_denied") > 0)
+                                report(path, first, service, ERROR,
+                                       "no module: libpam fails the login over this line");
+                        out->seen++;
                         continue;
+                }
                 out->seen++;
                 while (nargs < MAX_TOKENS && (args[nargs] = pam_strtok(NULL, &next)) != NULL)
                         nargs++;
@@ -865,7 +908,7 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
                                "inhibited (shutdown, sleep, idle, handle-power-key, ...): the lock is "
                                "refused, and logins go on without it", o.inhibit);
         }
-        if (control_fails(slinit->control, "session_err"))
+        if (control_verdict(slinit->control, "session_err") > 0)
                 report(slinit->file, slinit->lineno, service, NOTE,
                        "pam_slinit.so is %s: when slinit-logind cannot be reached nobody logs in "
                        "through '%s'; 'optional' lets the login go on unregistered",

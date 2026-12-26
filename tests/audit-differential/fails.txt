@@ -13,3 +13,19 @@ missing-default-reset|session [default=reset] pam_nothere.so\nsession required p
 missing-default-jump|session [default=1] pam_nothere.so\nsession required pam_permit.so\nsession required pam_permit.so
 missing-unset|session [success=ok] pam_nothere.so\nsession required pam_permit.so
 missing-bare-pairs|session default=ignore pam_nothere.so\nsession required pam_permit.so
+type-typo|session required pam_permit.so\nsesion required pam_permit.so
+type-typo-optional|session required pam_permit.so\nsesion optional pam_permit.so
+type-bracket-typo|session required pam_permit.so\n[sess] required pam_permit.so
+control-typo|session optionl pam_permit.so\nsession required pam_permit.so
+control-zero-jump|session [default=0] pam_permit.so\nsession required pam_permit.so
+control-upper-value|session [DEFAULT=ignore] pam_permit.so\nsession required pam_permit.so
+control-value-suffix|session [success=okay default=ignore] pam_permit.so\nsession required pam_permit.so
+control-empty|session [] pam_permit.so\nsession required pam_permit.so
+control-only|session required\nsession required pam_permit.so
+control-only-optional|session optional\nsession required pam_permit.so
+include-missing|session include nothere\nsession required pam_permit.so
+include-missing-dash|-session include nothere\nsession required pam_permit.so
+substack-missing|session substack nothere\nsession required pam_permit.so
+include-no-file|session include\nsession required pam_permit.so
+atinclude-missing|@include nothere\nsession required pam_permit.so
+include-glued|session include[envstack]\nsession required pam_permit.so

@@ -8,4 +8,5 @@
 /etc/pam.d/d12-last-argument-wins:1: error: pam_env.so user_readenv=1 before pam_slinit.so lets the user set XDG_SEAT, XDG_VTNR, XDG_SESSION_CLASS and XDG_SESSION_EXTRA_DEVICE_ACCESS [d12-last-argument-wins]
 /etc/pam.d/d13-long-line:1: warning: a line longer than 1023 bytes: libpam reads what follows as a line of its own [d13-long-line]
 /etc/pam.d/d13-long-line:1: error: pam_env.so user_readenv=1 before pam_slinit.so lets the user set XDG_SEAT, XDG_VTNR, XDG_SESSION_CLASS and XDG_SESSION_EXTRA_DEVICE_ACCESS [d13-long-line]
+/etc/pam.d/d14-glued-include:1: error: libpam cannot read the control 'include[envstack]' and fails this line whatever its module returns: every login through it fails [d14-glued-include]
 /etc/pam.d/envstack:1: error: pam_env.so user_readenv=1 before pam_slinit.so lets the user set XDG_SEAT, XDG_VTNR, XDG_SESSION_CLASS and XDG_SESSION_EXTRA_DEVICE_ACCESS [d08-bracket-include, d09-atinclude-upper, d10-dash-atinclude, d11-bracket-atinclude]

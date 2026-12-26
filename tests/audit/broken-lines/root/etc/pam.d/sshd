@@ -1,0 +1,2 @@
+auth required pam_permit.so
+session optionl pam_slinit.so

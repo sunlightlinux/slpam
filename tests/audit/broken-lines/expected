@@ -1,0 +1,6 @@
+/etc/pam.d/login:3: error: libpam knows no type 'sesion': the line fails, whatever its module would have done [login]
+/etc/pam.d/sshd:2: error: libpam cannot read the control 'optionl' and fails this line whatever its module returns: every login through it fails [sshd]
+/etc/pam.d/su:2: error: includes 'common-sesion', which does not exist: libpam fails the login [su]
+/etc/pam.d/su:3: error: no module: libpam fails the login over this line [su]
+/etc/pam.d/sudo:3: warning: libpam knows no type 'sesion': the line fails, whatever its module would have done [sudo]
+slpam-audit: 4 services, 1 with pam_slinit.so: 4 errors, 1 warning, 0 notes
