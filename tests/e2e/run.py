@@ -1887,9 +1887,10 @@ class SlinitLogind(RealDaemon, Case):
         """`logins` logins at once, all of them in the daemon's queue when
         it is killed, and the next daemon started `gap` seconds later. It
         is stopped (SIGSTOP) while they queue, so that it cannot have read
-        a call. Returns the logins, how long after the kill the last one
-        was over, and how often the daemon had to be started: one that
-        exits is started again, as its service manager would."""
+        a call. Returns the logins, each with its own `seconds` and when it
+        was over (`ended`), how long after the kill the last one was over,
+        and how often the daemon had to be started: one that exits is
+        started again, as its service manager would."""
         if not os.path.exists(self.VARLINK):
             self.skipTest("this slinit-logind has no Varlink socket")
         if os.path.lexists(BUS.varlink):
@@ -1898,10 +1899,11 @@ class SlinitLogind(RealDaemon, Case):
         with open(os.path.join(self.dir, "pam.d", "svc"), "w") as f:
             f.write("session required %s\n" % BUS.module)
 
-        def queued():
-            # A connection nobody accepted is listed under the socket's path.
+        def sockets():
+            # Under the socket's path: the one that listens, the connections
+            # nobody accepted yet, and those the daemon accepted and holds.
             with open("/proc/net/unix") as f:
-                return sum(line.split()[-1] == self.VARLINK for line in f) - 1
+                return sum(line.split()[-1] == self.VARLINK for line in f)
 
         reports = [os.path.join(self.dir, "report-%d" % n) for n in range(logins)]
         for report in reports:
@@ -1911,19 +1913,24 @@ class SlinitLogind(RealDaemon, Case):
         # machine for long enough to read dozens of calls, which are then
         # lost with it, and those logins fail, as they must.
         os.waitid(os.P_PID, self.daemon.pid, os.WSTOPPED | os.WEXITED | os.WNOWAIT)
+        # Stopped, it accepts and closes nothing: what is added is the queue.
+        before = sockets()
         late = False
+        procs, begun = [], []
         try:
-            procs = [subprocess.Popen([os.path.join(BUILD, "pamapp"), USER, os.path.join(self.dir, "pam.d"),
-                                       report, "--tty", "ssh", "--rhost", "198.51.100.7"],
-                                      env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-                                           "LD_PRELOAD": os.path.join(BUILD, "getpw_shim.so"),
-                                           "SLPAM_SYSLOG": report + ".log"},
-                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                      stderr=subprocess.DEVNULL) for report in reports]
+            for report in reports:
+                begun.append(time.monotonic())
+                procs.append(subprocess.Popen(
+                    [os.path.join(BUILD, "pamapp"), USER, os.path.join(self.dir, "pam.d"),
+                     report, "--tty", "ssh", "--rhost", "198.51.100.7"],
+                    env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                         "LD_PRELOAD": os.path.join(BUILD, "getpw_shim.so"),
+                         "SLPAM_SYSLOG": report + ".log"},
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
             # The first login gives up on its call after 25 seconds, so the
             # kill has to come before that.
             deadline = time.monotonic() + 20
-            while queued() < logins and not late:
+            while sockets() - before < logins and not late:
                 late = time.monotonic() > deadline
                 time.sleep(0.01)
             if late:
@@ -1945,7 +1952,11 @@ class SlinitLogind(RealDaemon, Case):
                 self.skipTest("this machine cannot start %d logins in 20 s" % logins)
             self.fail("the logins never reached the queue")
         starts = 1
-        while any(p.poll() is None for p in procs):
+        ended = [None] * logins
+        while None in ended:
+            for n, p in enumerate(procs):
+                if ended[n] is None and p.poll() is not None:
+                    ended[n] = time.monotonic()
             if self.daemon.poll() is not None:
                 starts += 1
                 self.start_daemon()
@@ -1953,9 +1964,10 @@ class SlinitLogind(RealDaemon, Case):
         seconds = time.monotonic() - killed
         self.connect_daemon()
         results = []
-        for p, report in zip(procs, reports):
+        for p, report, start, end in zip(procs, reports, begun, ended):
             with open(report) as f:
-                results.append(Login(p.returncode, f.read(), [], b"", seconds))
+                results.append(Login(p.returncode, f.read(), [], b"", end - start))
+            results[-1].ended = end
             with open(report + ".log", errors="surrogateescape") as f:
                 results[-1].log = f.read()
         return results, seconds, starts
@@ -1977,14 +1989,26 @@ class SlinitLogind(RealDaemon, Case):
             with self.subTest(gap=gap):
                 logins, _, starts = self.killed_with_a_queue(300, gap)
                 opened = [r for r in logins if r.opened == PAM_SUCCESS and "XDG_SESSION_ID" in r.env]
-                # What the module logged says why. One reason is not what
-                # this is about: on a busy enough machine the daemon needs
-                # more than the 25 seconds each login has to register them
-                # all. Those it did must still be more than 256.
+                # One failure is not what this is about: on a busy enough
+                # machine the daemon needs more than the 25 seconds that
+                # each login gives it to register them all, and the module
+                # is right to give up then. That is so only if the login did
+                # wait them all (its text says 25000 ms whatever it waited;
+                # the clock here runs from before it was started), and if
+                # the daemon was still at work: logins it answered were
+                # ending until shortly before. One that has long answered
+                # the others, and not this one, has lost its call. Those
+                # registered must still be more than 256.
                 slow = [r for r in logins if r not in opened and "did not answer CreateSession" in r.log]
                 self.assertEqual([r.log for r in logins if r not in opened and r not in slow], [])
                 self.assertEqual(starts, 1, "the daemon had to be started again")
                 self.assertGreater(len(opened), 256, "%d logins got no answer in time" % len(slow))
+                self.assertEqual(["%.1f" % r.seconds for r in slow if r.seconds < 25], [],
+                                 "logins gave up before their 25 seconds were over")
+                if slow:
+                    idle = min(r.ended for r in slow) - max(r.ended for r in opened)
+                    self.assertLess(idle, 5, "%d calls were never answered: the last login that was "
+                                             "ended %.1f s before the first gave up" % (len(slow), idle))
                 self.assertEqual(len({r.env["XDG_SESSION_ID"] for r in opened}), len(opened))
 
     def paused_login(self, data, tty, options="", pamenv=(), name="held", args=()):
