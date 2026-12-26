@@ -327,7 +327,7 @@ jobs:
       - name: Install dependencies
         run: |
           apk add --no-cache build-base pkgconf dbus-dev linux-pam-dev \
-            git dbus python3 py3-dbus py3-gobject3
+            git dbus python3 py3-dbus py3-gobject3 setpriv
 
       - uses: actions/checkout@v7
 

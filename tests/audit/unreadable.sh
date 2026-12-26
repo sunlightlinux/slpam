@@ -12,8 +12,9 @@ trap 'chmod -R u+rwX "$work"; rm -rf "$work"' EXIT
 cp "$audit" "$work/audit"
 as=
 if [ "$(id -u)" = 0 ]; then
-	command -v setpriv >/dev/null || { echo "skip: unreadable files (root, and no setpriv)"; exit 0; }
 	as="setpriv --reuid=65534 --regid=65534 --clear-groups"
+	# Not just any setpriv: BusyBox's cannot change the user.
+	$as true 2>/dev/null || { echo "skip: unreadable files (root, and no setpriv that changes the user)"; exit 0; }
 fi
 chmod 755 "$work" "$work/audit"
 fail=0
