@@ -578,13 +578,27 @@ with its leader.
   a user without a record is the passwd entry alone, as in `pam_systemd`.
   The file must be root's and writable by nobody else; `pam_systemd`
   trusts userdb to have checked. A record that cannot be used (broken
-  JSON, another user's, another uid than the passwd entry's or one that
-  is not a uid, a `secret` section, a file others may write) is logged and
-  the login goes on without it, where `pam_systemd` fails the login; a
+  JSON, another user's, another uid than the passwd entry's, a `secret`
+  section, a file others may write) is logged and the login goes on
+  without it, where `pam_systemd` fails the login; a
   field that cannot be used is left out, as `pam_systemd`'s permissive
   loading leaves it. An empty `capabilityBoundingSet` or
   `capabilityAmbientSet` array is an empty set; systemd reads it as a set
-  not given, and the module's argument, if any, decides. The home
+  not given, and the module's argument, if any, decides.
+  A record whose uid cannot be checked (it is not a uid, or only a
+  `perMachine` section or `binding` gives another) can only restrict, where
+  `pam_systemd` fails the login or, with a permissive load, falls back to an
+  earlier uid. Dropping it would hand the user every capability it takes
+  away, over a typo; applying it would grant things to an account it may
+  not be about. Its bounding set, limits, positive nice level and umask are
+  combined with what is in force, the stricter of each, by the same code
+  that a second line of the module goes through (`apply_record_limits()`);
+  the rest, the disposition included, is dropped
+  (`slpam_user_record_keep_restrictions()` lists what stays).
+  [USER-RECORDS.md](USER-RECORDS.md) has each field. A readable top-level
+  uid that is another's still drops the record whole, as it did in 1.14 to
+  1.16: it says that it is about another account, and somebody else's
+  limits on this one would be as wrong as somebody else's rights. The home
   directory is still the passwd entry's, not the record's
   `homeDirectory`, and the JSON reader refuses a leading byte-order mark.
 - **Resource limits hold only on a recent daemon.** The properties go out

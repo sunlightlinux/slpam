@@ -7,6 +7,8 @@
 /etc/userdb/erin.user:0: warning: user record: timeZone Mars/Olympus is not installed; pam_slinit.so does not set TZ
 /etc/userdb/erin.user:0: warning: user record: umask: not an access mode, 0 to 07777; pam_slinit.so leaves it out
 /etc/userdb/frank.user:0: error: user record: not JSON: expected a key at byte 20; pam_slinit.so does not use it
+/etc/userdb/gina.user:0: error: user record: its uid is not a uid; pam_slinit.so applies only what it restricts
+/etc/userdb/henry.user:0: error: user record gives uid 2006 on this machine, /etc/passwd 1006; pam_slinit.so applies only what it restricts
 /usr/lib/userdb/alice.user:0: note: user record for 'alice' is shadowed by one earlier in the search path
 /usr/lib/userdb/ghost.user:0: note: user record for 'ghost', who is not in /etc/passwd
-slpam-audit: 1 service, 1 with pam_slinit.so: 3 errors, 5 warnings, 3 notes
+slpam-audit: 1 service, 1 with pam_slinit.so: 5 errors, 5 warnings, 3 notes

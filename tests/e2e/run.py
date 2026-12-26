@@ -27,6 +27,7 @@ import json
 import os
 import pty
 import re
+import resource
 import select
 import signal
 import shutil
@@ -765,11 +766,79 @@ class UserRecord(Case):
         self.record({"emailAddress": "a@example.org", "perMachine": [dict(here, uid=os.getuid() + 1)]})
         self.assertNotIn("EMAIL", self.login().env)
 
-    def test_a_record_whose_uid_is_not_one_is_not_used(self):
-        self.record({"uid": str(os.getuid() + 1), "emailAddress": "a@example.org"})
-        r = self.login()
-        self.assertEqual(r.opened, PAM_SUCCESS)
-        self.assertNotIn("EMAIL", r.env)
+    # Ways to a uid that cannot be checked, or is another's here only.
+    ANYWHERE = {"matchNotHostname": "no-such-host.invalid"}
+    UNVERIFIED = {
+        "top level": {"uid": str(os.getuid())},
+        "section": {"uid": os.getuid(), "perMachine": [dict(ANYWHERE, uid=-1)]},
+        "section, another uid": {"uid": os.getuid(), "perMachine": [dict(ANYWHERE, uid=os.getuid() + 1)]},
+        "binding": {"binding": {"0123456789abcdef0123456789abcdef": {"uid": "x"}}},
+        "binding, another uid": {"binding": {"0123456789abcdef0123456789abcdef": {"uid": os.getuid() + 1}}},
+    }
+
+    def machine_id(self):
+        os.makedirs(os.path.join(USERDB, "etc"), exist_ok=True)
+        path = os.path.join(USERDB, "etc", "machine-id")
+        with open(path, "w") as f:
+            f.write("0123456789abcdef0123456789abcdef\n")
+        self.addCleanup(os.unlink, path)
+
+    def test_a_record_whose_uid_cannot_be_checked_still_restricts(self):
+        self.machine_id()
+        self.addCleanup(os.umask, os.umask(0o022))
+        base = self.login()
+        for name, uid in self.UNVERIFIED.items():
+            with self.subTest(name):
+                self.record(dict(uid, capabilityBoundingSet=[], umask=0o077, niceLevel=3,
+                                 resourceLimits={"RLIMIT_CORE": {"cur": 0, "max": 0}}))
+                r = self.login(capture_log=True)
+                self.assertEqual(r.opened, PAM_SUCCESS)
+                if os.geteuid() == 0:
+                    self.assertEqual(r.caps["CapBnd"], 0)
+                self.assertEqual((r.umask, r.nice, r.rlimits["CORE"]), (0o077, base.nice + 3, (0, 0)))
+                self.assertEqual(r.log.count("only what it restricts is applied"), 1, r.log)
+        # And without a session.
+        self.assertEqual(self.login(mode="denied").umask, 0o077)
+
+    def test_a_record_whose_uid_cannot_be_checked_grants_nothing(self):
+        self.machine_id()
+        self.addCleanup(os.umask, os.umask(0o022))
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, (soft, hard))
+        resource.setrlimit(resource.RLIMIT_NOFILE, (200, hard))
+        os.makedirs(os.path.join(self.home, "Areas", "work"), exist_ok=True)
+        base = self.login(fake_home=True)
+        create, = base.called("CreateSessionWithPIDFD")
+        self.assertEqual(base.rlimits["NOFILE"], (200, hard))
+        for name, uid in self.UNVERIFIED.items():
+            with self.subTest(name):
+                self.record(dict(uid, umask=0o005, niceLevel=-3, environment=["EDITOR=vi"],
+                                 emailAddress="a@example.org", timeZone="UTC", preferredLanguage="C.UTF-8",
+                                 additionalLanguages=["C"], defaultArea="work", disposition="regular",
+                                 capabilityAmbientSet=["CAP_CHOWN"],
+                                 resourceLimits={"RLIMIT_NOFILE": {"cur": 300, "max": hard}}))
+                r = self.login(fake_home=True)
+                self.assertEqual(r.opened, PAM_SUCCESS)
+                self.assertEqual(r.env, base.env)
+                self.assertEqual((r.umask, r.nice, r.rlimits), (0o027, base.nice, base.rlimits))
+                self.assertEqual(r.caps, base.caps)
+                self.assertEqual(r.called("CreateSessionWithPIDFD")[0]["class"], create["class"])
+
+    def test_a_record_that_only_restricts_leaves_the_lines_sets(self):
+        # The line's own sets are what the login has without the record: the
+        # record takes from them and puts nothing back.
+        if os.geteuid() != 0:
+            self.skipTest("changing capability sets needs root")
+        have = [b for b in range(64) if self.login().caps["CapBnd"] >> b & 1]
+        a, b, c = have[:3]
+        line = "default-capability-bounding-set=%d,%d default-capability-ambient-set=%d,%d" % (a, b, a, b)
+        self.assertEqual(self.login(options=line).caps["CapAmb"], 1 << a | 1 << b)
+        self.record({"uid": "0", "capabilityBoundingSet": [str(b), str(c)]})
+        r = self.login(options=line)
+        self.assertEqual((r.caps["CapBnd"], r.caps["CapAmb"]), (1 << b, 1 << b))
+        self.record({"uid": "0", "capabilityAmbientSet": [str(a), str(c)]})
+        r = self.login(options=line)
+        self.assertEqual((r.caps["CapBnd"], r.caps["CapAmb"]), (1 << a | 1 << b, 1 << a))
 
     def test_what_homed_notes_of_this_machine(self):
         # "binding" and "status" have a member for each machine, by its id.

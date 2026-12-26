@@ -128,7 +128,8 @@ static void record_warn(void *userdata, const char *field, const char *why)
  * module logs why and logs the user in without it: on Sunlight the record
  * is a file an administrator wrote, and a typo in it is not worth a locked
  * console. A record whose uid is not the user's is not this user's and is
- * not used.
+ * not used; one whose uid cannot be checked keeps what it restricts
+ * (slpam_user_record_use()).
  */
 static bool load_user_record(pam_handle_t *handle, const struct slpam_options *o, const char *user,
                              const struct passwd *pw, struct slpam_user_record *rec)
@@ -161,15 +162,29 @@ static bool load_user_record(pam_handle_t *handle, const struct slpam_options *o
                 free(path);
                 return false;
         }
-        if (rec->have_uid && rec->uid != pw->pw_uid) {
+        switch (slpam_user_record_use(rec, pw->pw_uid)) {
+        case SLPAM_RECORD_APPLIES:
+                if (o->debug)
+                        pam_syslog(handle, LOG_DEBUG, "user record %s applies", w.where);
+                break;
+        case SLPAM_RECORD_RESTRICTS:
+                if (rec->uid_unreadable)
+                        pam_syslog(handle, LOG_WARNING, "user record %s: its uid is not a uid: only what it "
+                                                        "restricts is applied", w.where);
+                else
+                        pam_syslog(handle, LOG_WARNING, "user record %s gives uid %u on this machine, the user is %u: "
+                                                        "only what it restricts is applied",
+                                   w.where, (unsigned) rec->uid, (unsigned) pw->pw_uid);
+                slpam_user_record_keep_restrictions(rec);
+                break;
+        case SLPAM_RECORD_NOT_USED:
+        default:
                 pam_syslog(handle, LOG_WARNING, "user record %s gives uid %u, the user is %u: not used",
-                           w.where, (unsigned) rec->uid, (unsigned) pw->pw_uid);
+                           w.where, (unsigned) (rec->have_uid ? rec->uid : rec->top_uid), (unsigned) pw->pw_uid);
                 slpam_user_record_free(rec);
                 free(path);
                 return false;
         }
-        if (o->debug)
-                pam_syslog(handle, LOG_DEBUG, "user record %s applies", w.where);
         free(path);
         return true;
 }
@@ -323,7 +338,11 @@ static enum record_turn record_turn(pam_handle_t *handle, int argc, const char *
         return line == &no_arguments ? RECORD_TIGHTEN : RECORD_APPLY;
 }
 
-/* The record's umask and resource limits; tighten: never more than is allowed now. */
+/*
+ * The record's umask and resource limits; tighten: never more than is
+ * allowed now. A line that may not be the first of its open asks for that,
+ * and so does a restrict_only record.
+ */
 static void apply_record_limits(pam_handle_t *handle, const struct slpam_options *o,
                                 const struct slpam_user_record *rec, bool tighten)
 {
@@ -370,6 +389,10 @@ static void apply_record_limits(pam_handle_t *handle, const struct slpam_options
  * session (record_turn()), and its nice level once for a handle: nice()
  * adds, and a session closed and opened again has it already.
  *
+ * A restrict_only record is combined with what is in force, the module's
+ * arguments included, and never replaces it: the login has nothing it would
+ * not have without the record.
+ *
  * argv is what libpam gave this line; session_open is for a line that finds
  * the session opened before it.
  */
@@ -384,7 +407,7 @@ static void apply_process_settings(pam_handle_t *handle, const struct slpam_opti
                 const void *niced = NULL;
 
                 if (turn != RECORD_DONE)
-                        apply_record_limits(handle, o, rec, turn == RECORD_TIGHTEN);
+                        apply_record_limits(handle, o, rec, turn == RECORD_TIGHTEN || rec->restrict_only);
                 if (rec->have_nice && !session_open && pam_get_data(handle, SLPAM_DATA_NICE, &niced) != PAM_SUCCESS) {
                         (void) pam_set_data(handle, SLPAM_DATA_NICE, (void *) "nice", NULL);
                         errno = 0;
@@ -395,10 +418,18 @@ static void apply_process_settings(pam_handle_t *handle, const struct slpam_opti
                                 pam_syslog(handle, LOG_DEBUG, "nice level %d from the user record",
                                            rec->nice_level);
                 }
-                if (rec->capability_ambient_set != SLPAM_CAPS_UNSET)
-                        ambient = rec->capability_ambient_set;
-                if (rec->capability_bounding_set != SLPAM_CAPS_UNSET)
-                        bounding = rec->capability_bounding_set;
+                if (rec->restrict_only) {
+                        /* SLPAM_CAPS_UNSET is every bit: a set not given takes nothing from the other. */
+                        bounding &= rec->capability_bounding_set;
+                        /* Only out of the line's own ambient set; without one, none is raised. */
+                        if (ambient != SLPAM_CAPS_UNSET)
+                                ambient &= rec->capability_ambient_set;
+                } else {
+                        if (rec->capability_ambient_set != SLPAM_CAPS_UNSET)
+                                ambient = rec->capability_ambient_set;
+                        if (rec->capability_bounding_set != SLPAM_CAPS_UNSET)
+                                bounding = rec->capability_bounding_set;
+                }
         }
         apply_capabilities(handle, o, ambient, bounding);
 }

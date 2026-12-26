@@ -1409,9 +1409,29 @@ static void audit_record(const char *path, const char *user, uid_t owner, const 
         uid = passwd_uid(user);
         if (uid < 0)
                 report(path, 0, NULL, NOTE, "user record for '%s', who is not in /etc/passwd", user);
-        else if (r.have_uid && (long) r.uid != uid)
-                report(path, 0, NULL, ERROR, "user record gives uid %u, /etc/passwd %ld; pam_slinit.so does not use it",
-                       (unsigned) r.uid, uid);
+        else {
+                switch (slpam_user_record_use(&r, (uint32_t) uid)) {
+                case SLPAM_RECORD_APPLIES:
+                        break;
+                case SLPAM_RECORD_RESTRICTS:
+                        if (r.uid_unreadable)
+                                report(path, 0, NULL, ERROR,
+                                       "user record: its uid is not a uid; pam_slinit.so applies only what it "
+                                       "restricts");
+                        else
+                                report(path, 0, NULL, ERROR,
+                                       "user record gives uid %u on this machine, /etc/passwd %ld; pam_slinit.so "
+                                       "applies only what it restricts",
+                                       (unsigned) r.uid, uid);
+                        slpam_user_record_keep_restrictions(&r);
+                        break;
+                case SLPAM_RECORD_NOT_USED:
+                default:
+                        report(path, 0, NULL, ERROR,
+                               "user record gives uid %u, /etc/passwd %ld; pam_slinit.so does not use it",
+                               (unsigned) (r.have_uid ? r.uid : r.top_uid), uid);
+                }
+        }
         if (r.time_zone != NULL) {
                 char *tz;
                 struct stat zst;

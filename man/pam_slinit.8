@@ -553,6 +553,15 @@ must be, if it has one, the user's uid: the one in a matching
 section over the top level's, and the one in this machine's
 .Sy binding
 over both.
+When that one is not a uid, or is another's while the top level does not
+itself name another account, the record only restricts: its
+.Sy umask ,
+.Sy resourceLimits ,
+.Sy niceLevel
+above 0 and capability sets apply where they are stricter than what is in
+force, the module's arguments included, no ambient capability is raised, and
+nothing else of it applies.
+A warning says so.
 A record that cannot be used is logged and the login goes on without it;
 a field that cannot be used is left out with a warning.
 .Sh FILES

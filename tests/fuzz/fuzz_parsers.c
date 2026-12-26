@@ -440,7 +440,9 @@ static void fuzz_userrecord(const char *data, size_t len)
         if (slpam_user_record_parse(data, len, "alice", "0123456789abcdef0123456789abcdef", "box", &r, NULL,
                                     NULL, NULL, 0) != 0)
                 return;
-        CHECK(r.user_name != NULL && strcmp(r.user_name, "alice") == 0);
+        /* Another name is one that has alice as an alias, and gives a uid. */
+        CHECK(r.user_name != NULL && r.by_name == (strcmp(r.user_name, "alice") == 0));
+        CHECK(r.by_name || r.have_uid);
         CHECK(!r.have_umask || r.umask <= 07777);
         CHECK(!r.have_nice || (r.nice_level >= -20 && r.nice_level <= 19));
         for (int i = 0; i < SLPAM_RLIMIT_COUNT; i++)
@@ -452,6 +454,10 @@ static void fuzz_userrecord(const char *data, size_t len)
                 CHECK(strchr(*l, '/') == NULL);
         CHECK(r.time_zone == NULL || (r.time_zone[0] != '/' && strstr(r.time_zone, "..") == NULL));
         CHECK(r.default_area == NULL || strchr(r.default_area, '/') == NULL);
+        CHECK(!r.uid_unreadable || slpam_user_record_use(&r, 1000) == SLPAM_RECORD_RESTRICTS);
+        slpam_user_record_keep_restrictions(&r);
+        CHECK(r.environment == NULL && r.languages == NULL && r.time_zone == NULL && r.default_area == NULL);
+        CHECK(!r.have_nice || r.nice_level > 0);
         slpam_user_record_free(&r);
 }
 

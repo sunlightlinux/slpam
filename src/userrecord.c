@@ -500,28 +500,27 @@ static bool access_mode(const struct slpam_json *v, mode_t *out)
 /*
  * The uid the record is for: the top level's, a matching perMachine
  * section's over it, this machine's binding over both, as in systemd. It is
- * no setting but what ties the record to the account, so one that cannot be
- * read is not left out like a field: the check would go with it, unseen.
+ * no setting but what ties the record to the account: one that is not a uid
+ * is remembered as such, over a good one it follows too, and
+ * slpam_user_record_use() decides.
  */
-static int dispatch_uid(const struct slpam_json *o, struct slpam_user_record *r, char *err, size_t errlen)
+static void dispatch_uid(const struct slpam_json *o, struct slpam_user_record *r)
 {
         const struct slpam_json *v = slpam_json_get(o, "uid");
         uint64_t u;
 
         if (v == NULL)
-                return 0;
-        if (slpam_json_type(v) == SLPAM_JSON_NULL) {
-                r->have_uid = false;
-                return 0;
-        }
+                return;
+        r->have_uid = r->uid_unreadable = false;
+        if (slpam_json_type(v) == SLPAM_JSON_NULL)
+                return;
         /* 65535 and 4294967295 are (uid_t) -1, in 16 bits and in 32: nobody's. */
         if (slpam_json_uint64(v, &u) < 0 || u >= UINT32_MAX || u == 65535) {
-                set_err(err, errlen, "its uid is not a uid");
-                return -EINVAL;
+                r->uid_unreadable = true;
+                return;
         }
         r->have_uid = true;
         r->uid = (uint32_t) u;
-        return 0;
 }
 
 /*
@@ -705,6 +704,46 @@ void slpam_user_record_free(struct slpam_user_record *r)
         r->capability_bounding_set = r->capability_ambient_set = SLPAM_CAPS_UNSET;
 }
 
+enum slpam_record_use slpam_user_record_use(const struct slpam_user_record *r, uint32_t uid)
+{
+        if (r->have_uid && r->uid == uid)
+                return SLPAM_RECORD_APPLIES;
+        if (!r->by_name)
+                return SLPAM_RECORD_NOT_USED;
+        if (r->uid_unreadable)
+                return SLPAM_RECORD_RESTRICTS;
+        if (r->have_top_uid && r->top_uid != uid)
+                return SLPAM_RECORD_NOT_USED;
+        return r->have_uid ? SLPAM_RECORD_RESTRICTS : SLPAM_RECORD_APPLIES;
+}
+
+void slpam_user_record_keep_restrictions(struct slpam_user_record *r)
+{
+        /* What is kept is listed, not what goes: a field added later grants nothing by being forgotten. */
+        struct slpam_user_record k = {
+                .user_name = r->user_name,
+                .by_name = r->by_name,
+                .have_uid = r->have_uid,
+                .uid = r->uid,
+                .uid_unreadable = r->uid_unreadable,
+                .have_top_uid = r->have_top_uid,
+                .top_uid = r->top_uid,
+                .restrict_only = true,
+                .have_umask = r->have_umask,
+                .umask = r->umask,
+                .have_nice = r->have_nice && r->nice_level > 0,
+                .nice_level = r->nice_level,
+                .capability_bounding_set = r->capability_bounding_set,
+                .capability_ambient_set = r->capability_ambient_set,
+        };
+
+        memcpy(k.have_rlimit, r->have_rlimit, sizeof(k.have_rlimit));
+        memcpy(k.rlimit, r->rlimit, sizeof(k.rlimit));
+        r->user_name = NULL; /* k's now */
+        slpam_user_record_free(r);
+        *r = k;
+}
+
 int slpam_user_record_parse(const char *text, size_t len, const char *user, const char *machine_id,
                             const char *hostname, struct slpam_user_record *out,
                             slpam_user_record_warn_fn wfn, void *ud, char *err, size_t errlen)
@@ -714,7 +753,6 @@ int slpam_user_record_parse(const char *text, size_t len, const char *user, cons
         const struct slpam_json *v, *status;
         char jerr[128] = "";
         const char *name;
-        bool by_name;
         int e;
 
         r.capability_bounding_set = r.capability_ambient_set = SLPAM_CAPS_UNSET;
@@ -730,7 +768,7 @@ int slpam_user_record_parse(const char *text, size_t len, const char *user, cons
         }
         name = slpam_json_string(slpam_json_get(root, "userName"));
         status = on_this_machine(slpam_json_get(root, "status"), machine_id);
-        if (name == NULL || !record_is_for(root, status, user, &by_name)) {
+        if (name == NULL || !record_is_for(root, status, user, &r.by_name)) {
                 set_err(err, errlen, name == NULL ? "no userName" : "a record for another user");
                 e = -EINVAL;
                 goto fail;
@@ -749,8 +787,9 @@ int slpam_user_record_parse(const char *text, size_t len, const char *user, cons
                 e = -ENOMEM;
                 goto fail;
         }
-        if ((e = dispatch_uid(root, &r, err, errlen)) < 0)
-                goto fail;
+        dispatch_uid(root, &r);
+        r.have_top_uid = r.have_uid;
+        r.top_uid = r.uid;
         if ((v = slpam_json_get(root, "disposition")) != NULL) {
                 r.disposition = disposition_from_name(slpam_json_string(v));
                 if (r.disposition == SLPAM_USER_UNKNOWN && slpam_json_type(v) != SLPAM_JSON_NULL)
@@ -769,21 +808,21 @@ int slpam_user_record_parse(const char *text, size_t len, const char *user, cons
                                         warn(wfn, ud, "perMachine", "an entry that is not an object");
                                         continue;
                                 }
-                                if (per_machine_applies(m, machine_id, hostname) &&
-                                    ((e = dispatch_uid(m, &r, err, errlen)) < 0 ||
-                                     (e = dispatch_section(m, &r, false, wfn, ud)) < 0))
+                                if (!per_machine_applies(m, machine_id, hostname))
+                                        continue;
+                                dispatch_uid(m, &r);
+                                if ((e = dispatch_section(m, &r, false, wfn, ud)) < 0)
                                         goto fail;
                         }
         }
-        if ((v = on_this_machine(slpam_json_get(root, "binding"), machine_id)) != NULL &&
-            (e = dispatch_uid(v, &r, err, errlen)) < 0)
-                goto fail;
+        dispatch_uid(on_this_machine(slpam_json_get(root, "binding"), machine_id), &r);
         /*
          * An alias and the user are the same account only if they have the
          * same uid, which the caller compares: there has to be one.
          */
-        if (!by_name && !r.have_uid) {
-                set_err(err, errlen, "it names the user as an alias or with a realm, and gives no uid");
+        if (!r.by_name && !r.have_uid) {
+                set_err(err, errlen, "it names the user as an alias or with a realm, and gives no uid%s",
+                        r.uid_unreadable ? " that is one" : "");
                 e = -EINVAL;
                 goto fail;
         }

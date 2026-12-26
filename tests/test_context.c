@@ -796,21 +796,97 @@ static void test_user_record(void)
                r.capability_ambient_set == 0 && record_warnings == 1);
         slpam_user_record_free(&r);
 
-        /* The uid ties the record to the account: one that is not a uid refuses the record. */
+        /*
+         * The uid ties the record to the account (alice's is 1000 here). One
+         * that is not a uid, or is another's only by what is said of this
+         * machine, leaves of the record what it restricts; the top level's
+         * own mismatch leaves nothing, as it always has.
+         */
         {
-                static const char *const bad[] = { "\"1001\"", "-1", "4294967295", "4294968296", "65535", "1e3", "[1000]" };
-                char json[128];
+#define HERE "\"0123456789abcdef0123456789abcdef\""
+#define SECTION(uid) "\"perMachine\":[{\"matchHostname\":\"box\",\"uid\":" uid "}]"
+#define BINDING(uid) "\"binding\":{" HERE ":{\"uid\":" uid "}}"
+                static const struct {
+                        const char *fields;
+                        enum slpam_record_use want;
+                } uses[] = {
+                        { "\"x\":1", SLPAM_RECORD_APPLIES },
+                        { "\"uid\":1000", SLPAM_RECORD_APPLIES },
+                        { "\"uid\":null", SLPAM_RECORD_APPLIES },
+                        { "\"uid\":\"1000\"", SLPAM_RECORD_RESTRICTS },
+                        { "\"uid\":\"1001\"", SLPAM_RECORD_RESTRICTS },
+                        { "\"uid\":-1", SLPAM_RECORD_RESTRICTS },
+                        { "\"uid\":4294967295", SLPAM_RECORD_RESTRICTS },
+                        /* 1000 in the low 32 bits. */
+                        { "\"uid\":4294968296", SLPAM_RECORD_RESTRICTS },
+                        { "\"uid\":65535", SLPAM_RECORD_RESTRICTS },
+                        { "\"uid\":1e3", SLPAM_RECORD_RESTRICTS },
+                        { "\"uid\":[1000]", SLPAM_RECORD_RESTRICTS },
+                        { "\"uid\":true", SLPAM_RECORD_RESTRICTS },
+                        { "\"uid\":1001", SLPAM_RECORD_NOT_USED },
+                        { SECTION("1000"), SLPAM_RECORD_APPLIES },
+                        { SECTION("1001"), SLPAM_RECORD_RESTRICTS },
+                        { SECTION("\"1000\""), SLPAM_RECORD_RESTRICTS },
+                        { "\"uid\":1000," SECTION("1001"), SLPAM_RECORD_RESTRICTS },
+                        { "\"uid\":1000," SECTION("\"1000\""), SLPAM_RECORD_RESTRICTS },
+                        { "\"uid\":1001," SECTION("1000"), SLPAM_RECORD_APPLIES },
+                        { "\"uid\":1001," SECTION("1002"), SLPAM_RECORD_NOT_USED },
+                        { "\"uid\":1001," SECTION("null"), SLPAM_RECORD_NOT_USED },
+                        { "\"uid\":1001," SECTION("-1"), SLPAM_RECORD_RESTRICTS },
+                        { "\"uid\":\"1000\"," SECTION("1000"), SLPAM_RECORD_APPLIES },
+                        { "\"uid\":\"1000\"," SECTION("1001"), SLPAM_RECORD_RESTRICTS },
+                        { BINDING("1000"), SLPAM_RECORD_APPLIES },
+                        { BINDING("1001"), SLPAM_RECORD_RESTRICTS },
+                        { BINDING("\"1000\""), SLPAM_RECORD_RESTRICTS },
+                        { "\"uid\":1000," BINDING("1001"), SLPAM_RECORD_RESTRICTS },
+                        { "\"uid\":1001," BINDING("1001"), SLPAM_RECORD_NOT_USED },
+                        { SECTION("\"1000\"") "," BINDING("1000"), SLPAM_RECORD_APPLIES },
+                        { "\"binding\":{\"ffffffffffffffffffffffffffffffff\":{\"uid\":\"1\"}}", SLPAM_RECORD_APPLIES },
+                };
+                char json[256];
 
-                for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
-                        int e;
-
-                        snprintf(json, sizeof(json), "{\"userName\":\"alice\",\"uid\":%s,\"umask\":0}", bad[i]);
-                        e = parse_record(json, NULL, NULL, &r);
-                        EXPECT(bad[i], e == -EINVAL);
-                        if (e == 0)
-                                slpam_user_record_free(&r);
+                for (size_t i = 0; i < SLPAM_TEST_N(uses); i++) {
+                        snprintf(json, sizeof(json), "{\"userName\":\"alice\",%s}", uses[i].fields);
+                        EXPECT(uses[i].fields, parse_record(json, id, "box", &r) == 0 && record_warnings == 0);
+                        EXPECT(uses[i].fields, slpam_user_record_use(&r, 1000) == uses[i].want);
+                        slpam_user_record_free(&r);
                 }
         }
+        /* The user by an alias alone: only with the uid, and nothing of the record without it. */
+        EXPECT("alias, a uid that is not one", parse_record(
+                "{\"userName\":\"bob\",\"aliases\":[\"alice\"],\"uid\":\"1000\"}", NULL, NULL, &r) == -EINVAL);
+        EXPECT("alias, another uid", parse_record(
+                "{\"userName\":\"bob\",\"aliases\":[\"alice\"],\"uid\":1000," BINDING("1001") "}", id, NULL, &r) == 0);
+        EXPECT("alias, another uid: not used", slpam_user_record_use(&r, 1000) == SLPAM_RECORD_NOT_USED);
+        slpam_user_record_free(&r);
+
+        /* What is left of a record that only restricts. */
+        EXPECT("restrictions", parse_record(
+                "{\"userName\":\"alice\",\"uid\":\"1000\",\"disposition\":\"system\",\"umask\":63,"
+                "\"environment\":[\"A=1\"],\"emailAddress\":\"a@b\",\"timeZone\":\"UTC\","
+                "\"preferredLanguage\":\"C\",\"additionalLanguages\":[\"POSIX\"],\"niceLevel\":5,"
+                "\"resourceLimits\":{\"RLIMIT_NOFILE\":{\"cur\":1,\"max\":2}},\"defaultArea\":\"w\","
+                "\"capabilityBoundingSet\":[],\"capabilityAmbientSet\":[\"CAP_NET_RAW\"]}", NULL, NULL, &r) == 0);
+        slpam_user_record_keep_restrictions(&r);
+        EXPECT("restrictions: kept", r.restrict_only && r.have_umask && r.umask == 077 && r.have_nice &&
+                                     r.nice_level == 5 && r.have_rlimit[6] && r.rlimit[6].rlim_cur == 1 &&
+                                     r.rlimit[6].rlim_max == 2 && r.capability_bounding_set == 0 &&
+                                     r.capability_ambient_set == UINT64_C(1) << 13);
+        EXPECT("restrictions: the rest gone", r.environment == NULL && r.email_address == NULL &&
+                                              r.time_zone == NULL && r.languages == NULL &&
+                                              r.preferred_language == NULL && r.additional_languages == NULL &&
+                                              r.default_area == NULL && r.disposition == SLPAM_USER_UNKNOWN);
+        slpam_user_record_free(&r);
+        EXPECT("restrictions: a nice level that raises", parse_record(
+                "{\"userName\":\"alice\",\"niceLevel\":-5}", NULL, NULL, &r) == 0);
+        slpam_user_record_keep_restrictions(&r);
+        EXPECT("restrictions: a nice level that raises is gone, sets not given stay so",
+               !r.have_nice && r.capability_bounding_set == SLPAM_CAPS_UNSET &&
+               r.capability_ambient_set == SLPAM_CAPS_UNSET);
+        slpam_user_record_free(&r);
+#undef HERE
+#undef SECTION
+#undef BINDING
         EXPECT("null uid and disposition", parse_record(
                 "{\"userName\":\"alice\",\"uid\":null,\"disposition\":null}", NULL, NULL, &r) == 0);
         EXPECT("null uid and disposition: not given, no warning", !r.have_uid && record_warnings == 0);

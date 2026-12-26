@@ -39,8 +39,9 @@ file found for the user is the one used, so a package can ship a record
 in `/usr/lib/userdb` and the administrator override it in `/etc/userdb`.
 
 `userName` must be the user's name. `uid` is optional; if it is given and
-is not the uid in `/etc/passwd`, or is not a uid at all (`"1000"` is a
-string), the record is not used.
+is not the uid in `/etc/passwd`, the record is not used. If it is not a uid
+at all (`"1000"` is a string), only what the record restricts is applied:
+see [below](#when-the-uid-cannot-be-checked).
 
 An account that `/etc/passwd` has under two names can have one record: list
 the other name in `aliases`, give the `uid`, and link the file
@@ -104,6 +105,38 @@ section they are ignored, without a warning.
 machine ID. This machine's `defaultArea` there goes over the others, and
 its `aliases` count too. Nothing else is read from either.
 
+## When the uid cannot be checked
+
+The `uid` is what ties a record to the account, and a record that cannot be
+tied to it grants nothing. What it takes away stays taken away, or a typo in
+`uid` would give the user back every capability. So a record has only its
+restrictions applied, and one warning is logged, when
+
+- the `uid` is not a uid: a string, a negative number, a fraction, 65535 or
+  one past 32 bits. That is the `uid` in effect on this machine: the top
+  level's, or the one a matching section or this machine's `binding` puts
+  over it;
+- a matching section or this machine's `binding` gives another uid than
+  `/etc/passwd`, and the top level gives none, the right one or one that is
+  not a uid.
+
+A readable `uid` at the top level that is another account's, and that nothing
+said of this machine corrects, is a record of another account: a former owner
+of the name, say. It is not used at all, as in earlier releases. A record that has the
+user only as an alias, or as `name@realm`, is not used without the right uid
+either.
+
+| Field | In such a record |
+|---|---|
+| `capabilityBoundingSet` | Taken from the module's `default-capability-bounding-set=`, if any: what neither has not is gone. |
+| `capabilityAmbientSet` | Raises nothing. Takes from the module's `default-capability-ambient-set=`, if any. |
+| `umask` | Its bits are added to the umask in force. |
+| `resourceLimits` | Each value applies where it is below the one in force. |
+| `niceLevel` | Applies above 0 (a lower priority). |
+| `environment`, `emailAddress`, `timeZone`, `preferredLanguage`, `additionalLanguages` | Not applied: nothing is exported. |
+| `defaultArea` | Not applied: it names a home and a runtime directory. |
+| `disposition` | Not applied: a class is neither more nor less than another. The uid in `/etc/passwd` decides it. |
+
 ## Check it before anyone logs in
 
 ```sh
@@ -111,9 +144,9 @@ slpam-audit
 ```
 
 reports a record the module would not use (an error: not root's,
-writable by others, not JSON, another user's, a uid that is not a uid
-or not passwd's), each field it would leave out (a warning), and a time
-zone that is not installed. On an installer's target, `slpam-audit --root
+writable by others, not JSON, another user's, a uid that is not passwd's),
+one it would take only the restrictions from (an error too), each field it
+would leave out (a warning), and a time zone that is not installed. On an installer's target, `slpam-audit --root
 /mnt` reads that system's `/etc/machine-id` and hostname for the
 `perMachine` sections.
 

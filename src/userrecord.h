@@ -32,8 +32,13 @@
 
 struct slpam_user_record {
         char *user_name;
+        bool by_name;                       /* the user is userName itself, not an alias or name@realm */
         bool have_uid;                      /* the uid in effect here: "binding" over perMachine over top */
         uint32_t uid;
+        bool uid_unreadable;                /* the uid in effect here is given and is not a uid */
+        bool have_top_uid;                  /* the top level's own, whatever goes over it */
+        uint32_t top_uid;
+        bool restrict_only;                 /* slpam_user_record_keep_restrictions() made it */
         enum slpam_disposition disposition; /* SLPAM_USER_UNKNOWN when not given */
         bool have_umask;
         mode_t umask;
@@ -67,17 +72,48 @@ typedef void (*slpam_user_record_warn_fn)(void *userdata, const char *field, con
  * itself it must give a uid.
  *
  * Returns 0 and fills *out; -EINVAL when the text is not a record for this
- * user (not JSON, not an object, another user's, a "uid" that is not a
- * uid, or a "secret" section, which a file that is not secret must not
- * carry), with a reason in err; -ENOMEM; -E2BIG. A field with a wrong type or a value
- * out of range is left out and reported to warn, as systemd's permissive
- * loading leaves it out: the rest of the record still applies.
+ * user (not JSON, not an object, another user's, or a "secret" section,
+ * which a file that is not secret must not carry), with a reason in err;
+ * -ENOMEM; -E2BIG. A field with a wrong type or a value out of range is left
+ * out and reported to warn, as systemd's permissive loading leaves it out:
+ * the rest of the record still applies. The uid is the exception: it is for
+ * slpam_user_record_use() to say what the record is good for.
  */
 int slpam_user_record_parse(const char *text, size_t len, const char *user, const char *machine_id,
                             const char *hostname, struct slpam_user_record *out,
                             slpam_user_record_warn_fn warn, void *userdata, char *err, size_t errlen);
 
 void slpam_user_record_free(struct slpam_user_record *r);
+
+/*
+ * What a record is good for when the user's uid is `uid`:
+ *
+ *  - APPLIES: the uid in effect here is that one, or none is given and the
+ *    record is the user's by its userName.
+ *  - RESTRICTS: the uid in effect here is not a uid, or is another one while
+ *    the top level gives no other. The record cannot be tied to the account,
+ *    so it must grant nothing; it may be the account's all the same, so what
+ *    it takes away must not come back.
+ *  - NOT_USED: the top level itself gives another uid, and nothing said of
+ *    this machine corrects it: a record of another account of that name. So
+ *    is one that has the user as an alias or name@realm without the uid.
+ */
+enum slpam_record_use {
+        SLPAM_RECORD_NOT_USED,
+        SLPAM_RECORD_RESTRICTS,
+        SLPAM_RECORD_APPLIES,
+};
+
+enum slpam_record_use slpam_user_record_use(const struct slpam_user_record *r, uint32_t uid);
+
+/*
+ * Leaves in the record what can only take from a login: the umask, a nice
+ * level above 0, the resource limits and the capability sets, and marks it
+ * restrict_only. Whoever applies it must combine these with what is in
+ * force and take the stricter: umask bits are added, limits only lowered,
+ * capabilities only removed.
+ */
+void slpam_user_record_keep_restrictions(struct slpam_user_record *r);
 
 /*
  * slpam_user_record_parse() with this machine's machine-id and hostname:
