@@ -416,9 +416,9 @@ static int dispatch_caps(const struct slpam_json *v, const char *field, uint64_t
                 return 0;
         }
         /*
-         * One name alone is a list of one, as systemd reads it. Leaving a
-         * bounding set out because of the missing brackets would leave the
-         * user every capability.
+         * One name alone is a list of one. Not in systemd: its user record
+         * wants an array, leaves a string out, and the user keeps every
+         * capability because of the missing brackets.
          */
         one = slpam_json_type(v) == SLPAM_JSON_STRING;
         if (!one && slpam_json_type(v) != SLPAM_JSON_ARRAY) {
@@ -475,6 +475,9 @@ static int dispatch_default_area(const struct slpam_json *section, struct slpam_
 /*
  * An access mode, 0 to 07777: a number, or a string of octal digits, which
  * systemd takes too and is how a umask is written everywhere but in JSON.
+ * systemd's bound for a umask is 0777, for both. Here it is higher, for both:
+ * the kernel ignores the bits above, and leaving the umask out for them would
+ * drop the ones that restrict.
  */
 static bool access_mode(const struct slpam_json *v, mode_t *out)
 {

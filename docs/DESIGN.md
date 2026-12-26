@@ -585,6 +585,11 @@ with its leader.
   loading leaves it. An empty `capabilityBoundingSet` or
   `capabilityAmbientSet` array is an empty set; systemd reads it as a set
   not given, and the module's argument, if any, decides.
+  One capability name as a string, `"CAP_NET_RAW"`, is a set of one; systemd
+  wants an array, leaves the field out, and the user keeps every capability. A
+  `umask` may be up to 07777, as a number or an octal string, where systemd
+  leaves out one above 0777: the kernel ignores the higher bits, and the
+  others still restrict.
   A record whose uid cannot be checked (it is not a uid, or only a
   `perMachine` section or `binding` gives another) can only restrict, where
   `pam_systemd` fails the login or, with a permissive load, falls back to an

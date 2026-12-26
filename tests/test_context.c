@@ -764,13 +764,14 @@ static void test_user_record(void)
                             NULL, NULL, &r) == 0 && !r.have_umask && !r.have_nice);
         slpam_user_record_free(&r);
 
-        /* A umask may be a string, which is octal, as in systemd. */
+        /* A umask may be a string, which is octal, as in systemd; the bound is one for both forms. */
         {
                 static const struct {
                         const char *json;
                         long want; /* -1: left out, with a warning */
                 } modes[] = {
                         { "\"027\"", 027 }, { "\"27\"", 027 }, { "\"0\"", 0 }, { "\"0077\"", 077 }, { "\"7777\"", 07777 },
+                        { "4095", 07777 }, { "4096", -1 }, { "511", 0777 }, { "\"0777\"", 0777 },
                         { "27", 27 }, { "\"\"", -1 }, { "\"028\"", -1 }, { "\"0x1f\"", -1 }, { "\" 27\"", -1 },
                         { "\"+27\"", -1 }, { "\"-27\"", -1 }, { "\"10000\"", -1 },
                         { "\"2000000000000000000022\"", -1 }, { "true", -1 }, { "[23]", -1 },
@@ -787,7 +788,7 @@ static void test_user_record(void)
                 }
         }
 
-        /* One capability without the brackets is a list of one, as in systemd. */
+        /* One capability without the brackets is a list of one; systemd leaves the field out. */
         EXPECT("one capability", parse_record(
                 "{\"userName\":\"alice\",\"capabilityBoundingSet\":\"CAP_NET_RAW\","
                 "\"capabilityAmbientSet\":\"CAP_NOPE\"}", NULL, NULL, &r) == 0);
