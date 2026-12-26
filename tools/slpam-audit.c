@@ -194,6 +194,11 @@ static void report(const char *file, int line, const char *service, enum level l
  * on the machine running the audit, or the audit reads the host's files
  * and reports on the wrong system. openat2(RESOLVE_IN_ROOT) does exactly
  * that; on a kernel without it (before 5.6) the plain path is used.
+ *
+ * EAGAIN is not about the file: the kernel gives up on a path with ".." in
+ * it when anything on the machine was renamed or mounted meanwhile, since
+ * it cannot tell whether that led out of the root (openat2(2)). Asked
+ * again it answers; the bound is for a kernel that never would.
  */
 #ifndef SYS_openat2
 #define SYS_openat2 437
@@ -216,11 +221,13 @@ static int open_in_root(const char *path, int flags)
                 .flags = (uint64_t) (flags | O_CLOEXEC),
                 .resolve = RESOLVE_IN_ROOT_ | RESOLVE_NO_MAGICLINKS_,
         };
-        int fd;
+        int fd, tries = 0;
 
         if (root_fd < 0 || strncmp(path, root, n) != 0 || path[n] != '/')
                 return open(path, flags | O_CLOEXEC);
-        fd = (int) syscall(SYS_openat2, root_fd, path + n, &how, sizeof(how));
+        do
+                fd = (int) syscall(SYS_openat2, root_fd, path + n, &how, sizeof(how));
+        while (fd < 0 && errno == EAGAIN && ++tries < 1000);
         if (fd < 0 && errno == ENOSYS)
                 return open(path, flags | O_CLOEXEC);
         return fd;

@@ -38,12 +38,13 @@ compares its output and exit code with what each case expects;
 the result and that a second run finds nothing; `userdb-perms.sh` makes a
 user record writable by others, which git cannot store, and expects it
 reported; `unreadable.sh` takes the read permission from a PAM file, an
-`sshd_config`, an included file and its directory; `migrate-no-module.sh` runs `--migrate` on a system
+`sshd_config`, an included file and its directory; `renames.sh` audits a
+tree while files are renamed; `migrate-no-module.sh` runs `--migrate` on a system
 without `pam_slinit.so`; `json.sh` runs `--json` on every fixture and checks it against
 the text run. [tests/audit/README.md](../tests/audit/README.md)
 describes the layout.
 
-`make test-san` runs the four unit programs and the six `slpam-audit`
+`make test-san` runs the four unit programs and the seven `slpam-audit`
 scripts again, built with ASan and UBSan.
 
 `tests/audit-differential/run.sh` checks how `slpam-audit` reads
