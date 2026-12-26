@@ -67,8 +67,14 @@ not on the running system
 (with
 .Xr openat2 2
 and
-.Dv RESOLVE_IN_ROOT ;
-on a kernel older than 5.6, as plain paths).
+.Dv RESOLVE_IN_ROOT ) .
+Where that call is not to be had, on a kernel older than 5.6 or in a sandbox
+that refuses it, a link could lead to the running system's files, so nothing
+is audited and the exit status is 2; run
+.Nm
+in a
+.Xr chroot 8
+there.
 .It Fl s , Fl -strict
 Exit with status 1 on a warning as well as on an error.
 .It Fl q , Fl -quiet
@@ -653,7 +659,7 @@ also a line that has to be changed by hand.
 There was nothing to audit, or no report to trust: no PAM services under
 the root, a
 .Fl -root
-directory that cannot be opened, the program used wrongly (an unknown
+directory that cannot be opened or kept to, the program used wrongly (an unknown
 option, an argument that is not an option, or
 .Fl -migrate
 with
@@ -696,8 +702,10 @@ slpam-audit --root /mnt --migrate | patch -d /mnt -p1
 .Ed
 .Sh SEE ALSO
 .Xr patch 1 ,
+.Xr openat2 2 ,
 .Xr pam.conf 5 ,
 .Xr sshd_config 5 ,
+.Xr chroot 8 ,
 .Xr pam_env 8 ,
 .Xr pam_slinit 8
 .Sh CAVEATS

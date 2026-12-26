@@ -28,7 +28,8 @@
 #include <dirent.h>
 #include <errno.h>
 #include <getopt.h>
-#include <glob.h>
+#include <limits.h>
+#include <fnmatch.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -200,7 +201,8 @@ static void report(const char *file, int line, const char *service, enum level l
  * /etc/pam.d is full of alternatives — must resolve inside the root, not
  * on the machine running the audit, or the audit reads the host's files
  * and reports on the wrong system. openat2(RESOLVE_IN_ROOT) does exactly
- * that; on a kernel without it (before 5.6) the plain path is used.
+ * that. Where there is none (a kernel before 5.6, a sandbox that does not
+ * know the call) the audit of another root is refused: see main().
  *
  * EAGAIN is not about the file: the kernel gives up on a path with ".." in
  * it when anything on the machine was renamed or mounted meanwhile, since
@@ -232,18 +234,16 @@ static int open_in_root(const char *path, int flags)
         };
         int fd, tries = 0;
 
-        if (root_fd < 0 || strncmp(path, root, n) != 0 || path[n] != '/')
+        if (root_fd < 0 || strncmp(path, root, n) != 0 || (path[n] != '/' && path[n] != '\0'))
                 return open(path, flags | O_CLOEXEC);
         do
-                fd = (int) syscall(SYS_openat2, root_fd, path + n, &how, sizeof(how));
+                fd = (int) syscall(SYS_openat2, root_fd, path[n] == '\0' ? "/" : path + n, &how, sizeof(how));
         while (fd < 0 && errno == EAGAIN && ++tries < 1000);
         if (fd < 0 && errno == EAGAIN) {
                 fprintf(stderr, "slpam-audit: %s: the kernel cannot look it up while files are being renamed\n",
                         path);
                 exit(2);
         }
-        if (fd < 0 && errno == ENOSYS)
-                return open(path, flags | O_CLOEXEC);
         return fd;
 }
 
@@ -258,20 +258,48 @@ static int stat_in_root(const char *path, struct stat *st)
         return r;
 }
 
+/*
+ * A regular file, open for reading. What it is is asked before it is
+ * opened: opening a device or a FIFO is already an act, that starts a
+ * watchdog or lets a writer go on, and a tree from elsewhere may have
+ * either where a file belongs. EINVAL when it is something else.
+ */
+static int open_regular(const char *path, struct stat *st)
+{
+        int seen = open_in_root(path, O_PATH), fd, saved;
+        char proc[64];
+
+        if (seen < 0)
+                return -1;
+        if (fstat(seen, st) < 0 || !S_ISREG(st->st_mode)) {
+                close(seen);
+                errno = EINVAL;
+                return -1;
+        }
+        /* The same file, whatever has the name by now. */
+        snprintf(proc, sizeof(proc), "/proc/self/fd/%d", seen);
+        fd = open(proc, O_RDONLY | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0 && errno == ENOENT)          /* no /proc here */
+                fd = open_in_root(path, O_RDONLY | O_NOCTTY | O_NONBLOCK);
+        saved = errno;
+        close(seen);
+        if (fd >= 0 && (fstat(fd, st) < 0 || !S_ISREG(st->st_mode))) {
+                close(fd);
+                fd = -1;
+                saved = EINVAL;
+        }
+        errno = saved;
+        return fd;
+}
+
 static FILE *fopen_in_root(const char *path)
 {
-        int fd = open_in_root(path, O_RDONLY | O_NOCTTY | O_NONBLOCK);
         struct stat st;
+        int fd = open_regular(path, &st);
         FILE *f;
 
         if (fd < 0)
                 return NULL;
-        /* A configuration file, not a FIFO or a device to hang on. */
-        if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) {
-                close(fd);
-                errno = EINVAL;
-                return NULL;
-        }
         f = fdopen(fd, "r");
         if (f == NULL) {
                 /* close() may set errno, and the caller reports fdopen()'s. */
@@ -1980,11 +2008,78 @@ static const char *const guarded[] = {
 
 static void sshd_file(const char *path, int depth);
 
-/* For glob(): a directory that is not there matches nothing; one that cannot be read is told. */
-static int glob_failed(const char *path, int error)
+/* The files an Include pattern names. */
+struct matches {
+        char **paths;
+        size_t n, cap;
+        bool unread;    /* a directory of the pattern could not be read */
+};
+
+static void add_match(struct matches *m, const char *path)
 {
-        (void) path;
-        return error != ENOENT;
+        if (grow(&m->paths, &m->cap, m->n, sizeof(*m->paths)))
+                m->paths[m->n++] = xstrdup(path);
+}
+
+/*
+ * glob(3) as sshd calls it, with its directories opened under the root:
+ * libc's follows their symlinks on the machine the audit runs on. dir is
+ * what is matched so far and ends in no slash, rest the pattern after it.
+ */
+static void expand(const char *dir, const char *rest, struct matches *m)
+{
+        size_t n;
+        char *part, *path;
+        struct dirent *e;
+        struct stat st;
+        DIR *dh;
+
+        rest += strspn(rest, "/");
+        n = strcspn(rest, "/");
+        part = strndup(rest, n);
+        if (part == NULL) {
+                oom = true;
+                return;
+        }
+        rest += n;
+        if (strpbrk(part, "*?[\\") == NULL) {
+                if (asprintf(&path, "%s/%s", dir, part) < 0)
+                        oom = true;
+                else {
+                        if (*rest != '\0')
+                                expand(path, rest, m);
+                        else if (stat_in_root(path, &st) == 0)
+                                add_match(m, path);
+                        free(path);
+                }
+                free(part);
+                return;
+        }
+        dh = opendir_in_root(dir);
+        /* One that is not there matches nothing. */
+        if (dh == NULL && errno != ENOENT && errno != ENOTDIR)
+                m->unread = true;
+        while (dh != NULL && (e = readdir(dh)) != NULL) {
+                if (fnmatch(part, e->d_name, FNM_PERIOD) != 0)
+                        continue;
+                if (asprintf(&path, "%s/%s", dir, e->d_name) < 0) {
+                        oom = true;
+                        break;
+                }
+                if (*rest != '\0')
+                        expand(path, rest, m);
+                else
+                        add_match(m, path);
+                free(path);
+        }
+        if (dh != NULL)
+                closedir(dh);
+        free(part);
+}
+
+static int compare_names(const void *a, const void *b)
+{
+        return strcmp(*(char *const *) a, *(char *const *) b);
 }
 
 /* PermitUserEnvironment: sshd keeps the first value it reads (servconf.c). */
@@ -2017,9 +2112,8 @@ static void sshd_line(const char *path, int lineno, char *line, int depth)
 
         if (strcasecmp(keyword, "Include") == 0) {
                 for (int i = 0; i < ac && !sshd_aborted; i++) {
+                        struct matches m = { 0 };
                         char *pattern;
-                        glob_t g;
-                        int r;
 
                         if (av[i][0] == '\0')
                                 continue;
@@ -2030,27 +2124,25 @@ static void sshd_line(const char *path, int lineno, char *line, int depth)
                                 continue;
                         }
                         /* Relative to SSHDIR, as sshd does, under the root. */
-                        if (asprintf(&pattern, "%s%s%s", strcmp(root, "/") == 0 ? "" : root,
-                                     av[i][0] == '/' ? "" : "/etc/ssh/", av[i]) < 0) {
+                        if (asprintf(&pattern, "%s%s", av[i][0] == '/' ? "" : "/etc/ssh/", av[i]) < 0) {
                                 oom = true;
                                 break;
                         }
-                        r = glob(pattern, 0, glob_failed, &g);
-                        if (r == 0)
-                                for (size_t k = 0; k < g.gl_pathc; k++)
-                                        sshd_file(g.gl_pathv[k], depth + 1);
-                        else if (r == GLOB_ABORTED)
+                        /* A longer path names no file. */
+                        if (strlen(pattern) < PATH_MAX)
+                                expand(strcmp(root, "/") == 0 ? "" : root, pattern, &m);
+                        free(pattern);
+                        if (m.unread)
                                 report(path, lineno, NULL, ERROR,
                                        "cannot read the directory of Include %s; what it includes was not "
                                        "checked", av[i]);
-                        else if (r != GLOB_NOMATCH) {
-                                report(path, lineno, NULL, WARNING, "Include %s cannot be read: sshd "
-                                                                    "refuses to start with this configuration",
-                                       av[i]);
-                                sshd_aborted = true;
+                        if (m.n > 0)
+                                qsort(m.paths, m.n, sizeof(*m.paths), compare_names);
+                        for (size_t k = 0; k < m.n; k++) {
+                                sshd_file(m.paths[k], depth + 1);
+                                free(m.paths[k]);
                         }
-                        globfree(&g);
-                        free(pattern);
+                        free(m.paths);
                 }
         } else if (strcasecmp(keyword, "AcceptEnv") == 0) {
                 /* session.c: each name the client sends, against each pattern with match_pattern(). */
@@ -2413,16 +2505,13 @@ static void audit_record(const char *path, const char *user, uid_t owner, const 
         long uid;
         int fd, e;
 
-        fd = open_in_root(path, O_RDONLY | O_NOCTTY | O_NONBLOCK);
-        if (fd < 0 || fstat(fd, &st) < 0) {
-                report(path, 0, NULL, WARNING, "user record: cannot read: %s", strerror(errno));
-                if (fd >= 0)
-                        close(fd);
-                return;
-        }
-        if (!S_ISREG(st.st_mode)) {
-                report(path, 0, NULL, ERROR, "user record: not a regular file; pam_slinit.so does not use it");
-                close(fd);
+        fd = open_regular(path, &st);
+        if (fd < 0) {
+                if (errno == EINVAL)
+                        report(path, 0, NULL, ERROR,
+                               "user record: not a regular file; pam_slinit.so does not use it");
+                else
+                        report(path, 0, NULL, WARNING, "user record: cannot read: %s", strerror(errno));
                 return;
         }
         if (st.st_uid != owner || (st.st_mode & (S_IWGRP | S_IWOTH)) != 0) {
@@ -2670,11 +2759,6 @@ static int compare_findings(const void *a, const void *b)
         return strcmp(x->message, y->message);
 }
 
-static int compare_names(const void *a, const void *b)
-{
-        return strcmp(*(char *const *) a, *(char *const *) b);
-}
-
 /*
  * What a package manager, patch or an editor leaves beside a file it did
  * not want to overwrite: "sshd.new-9.9p1_1" (xbps), "sshd.rpmnew". libpam
@@ -2786,7 +2870,7 @@ int main(int argc, char **argv)
         FILE *out = stdout;
         bool json = false;
         char **names, *sshd;
-        int c;
+        int c, asked;
 
         while ((c = getopt_long(argc, argv, "r:sqmjh", longopts, NULL)) != -1) {
                 switch (c) {
@@ -2829,6 +2913,14 @@ int main(int argc, char **argv)
                         fprintf(stderr, "slpam-audit: %s: %s\n", root, strerror(errno));
                         return 2;
                 }
+                /* Without it a link there would lead to this machine's files, and their words into the report. */
+                asked = open_in_root(root, O_PATH);
+                if (asked < 0) {
+                        fprintf(stderr, "slpam-audit: cannot keep to the files under %s: openat2: %s (it takes "
+                                "Linux 5.6, and a sandbox that lets it through)\n", root, strerror(errno));
+                        return 2;
+                }
+                close(asked);
         }
         find_libpam();
         names = services(&n_services);

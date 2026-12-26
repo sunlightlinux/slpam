@@ -117,6 +117,9 @@ reach all three outputs.
   that is not installed. Includes may nest 100 deep, not 16. An include loop is
   an error wherever it is, on `password` lines too: depending on the limits
   the login program runs with, libpam fails that include or crashes.
+- `slpam-audit --root` needs `openat2()` and exits 2 without it, on a
+  kernel before 5.6 or in a sandbox that refuses the call. It followed
+  absolute links under the root to the running system's files there.
 - `slpam-audit` warns when the `sshd` service loads `pam_slinit.so` and
   `sshd_config` does not say `UsePAM yes`, about a file with an upper-case
   name, which libpam never opens as a service, and about a directory or a
@@ -150,6 +153,10 @@ reach all three outputs.
   again, which the module cannot tell from a later line.
 - With no session opened by the first of two lines, each wrote a
   session-start marker to the terminal and only one was ended.
+- `slpam-audit --root` followed links in the directory part of an sshd
+  `Include` on the running system, and so missed files the audited one
+  reads. It also opened a device or a FIFO that stood in place of a file
+  before looking at what it was.
 - A login into an area that failed in a session which already existed
   (elogind) kept `HOME` in the area and `XDG_AREA`.
 - A VT that another session holds failed the login over Varlink, where
