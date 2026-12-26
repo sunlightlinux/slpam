@@ -1098,6 +1098,17 @@ class Terminal(Case):
         self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
         self.assertEqual([m[0] for m in OSC.findall(r.terminal)], [b"start", b"end"])
 
+    def test_one_start_marker_when_no_session_was_opened(self):
+        # su from inside a session, with the module twice in the stack: a
+        # second start would have no end, and the terminal would take the
+        # rest of the caller's session for a part of that one.
+        for mode, options in (("busy", ""), ("ok", "class=none")):
+            r = self.login(mode=mode, options=options, on_pty=True, repeat=2)
+            self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+            marks = OSC.findall(r.terminal)
+            self.assertEqual([m[0] for m in marks], [b"start", b"end"], r.terminal)
+            self.assertEqual(marks[0][1], marks[1][1])
+
     def test_no_markers_for_a_dumb_terminal(self):
         r = self.login(on_pty=True, environ={"TERM": "dumb"})
         self.assertEqual(r.opened, PAM_SUCCESS)

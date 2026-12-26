@@ -64,10 +64,19 @@ void slpam_marker_open(pam_handle_t *handle, const struct slpam_options *o,
                                           .session_id = session_id };
         char host[256], machine[64], boot[64], link[64];
         const struct passwd *self;
+        const void *pinned = NULL;
         const char *term;
         uint8_t *id;
         char *seq;
         int pidfd, tty;
+
+        /*
+         * A second line of the module, with no session opened by the first
+         * (su inside a session): the start is out already, and there is one
+         * end for it.
+         */
+        if (pam_get_data(handle, SLPAM_DATA_OSC_FD, &pinned) == PAM_SUCCESS && SLPAM_PTR_TO_FD(pinned) >= 0)
+                return;
 
         term = pam_getenv(handle, "TERM");
         if (term == NULL)
