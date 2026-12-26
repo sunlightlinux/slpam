@@ -1197,6 +1197,18 @@ static void test_notify(void)
         /* Not started by a manager: nothing to wait for, not an error. */
         CHECK_EQ(sd_notify_barrier(0, 1000), 0);
         CHECK_EQ(sd_pid_notify_barrier(0, 0, 1000), 0);
+        /* Unset when asked to, also when the pipe cannot be made. */
+        setenv("NOTIFY_SOCKET", path, 1);
+        fds_full(true);
+        n = sd_notify_barrier(0, 1000);
+        fds_full(false);
+        CHECK_EQ(n, -EMFILE);
+        CHECK(getenv("NOTIFY_SOCKET") != NULL);
+        fds_full(true);
+        n = sd_notify_barrier(1, 1000);
+        fds_full(false);
+        CHECK_EQ(n, -EMFILE);
+        CHECK(getenv("NOTIFY_SOCKET") == NULL);
 
         setenv("NOTIFY_SOCKET", path, 1);
         CHECK_EQ(sd_notify(0, "READY=1"), 1);

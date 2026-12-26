@@ -679,8 +679,12 @@ SL_PUBLIC int sd_pid_notify_barrier(pid_t pid, int unset_environment, uint64_t t
         /* The manager closes its copy of the write end once it has
          * processed everything sent before it; the read end then hangs
          * up. */
-        if (pipe2(pipefd, O_CLOEXEC) < 0)
-                return -errno;
+        if (pipe2(pipefd, O_CLOEXEC) < 0) {
+                r = -errno;
+                if (unset_environment)
+                        unsetenv("NOTIFY_SOCKET");
+                return r;
+        }
         r = sd_pid_notify_with_fds(pid, unset_environment, "BARRIER=1", &pipefd[1], 1);
         close(pipefd[1]);
         if (r <= 0) {
