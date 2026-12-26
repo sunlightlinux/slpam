@@ -516,6 +516,15 @@ which are read from the top level only.
 .Pp
 The file must be a regular file owned by root and writable by nobody
 else.
+Its
+.Sy userName
+must be the user's, and its
+.Sy uid ,
+if it has one, the user's uid: the one in a matching
+.Sy perMachine
+section over the top level's, and the one in this machine's
+.Sy binding
+over both.
 A record that cannot be used is logged and the login goes on without it;
 a field that cannot be used is left out with a warning.
 .Sh FILES

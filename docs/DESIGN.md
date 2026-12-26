@@ -549,10 +549,10 @@ with its leader.
   a user without a record is the passwd entry alone, as in `pam_systemd`.
   The file must be root's and writable by nobody else; `pam_systemd`
   trusts userdb to have checked. A record that cannot be used (broken
-  JSON, another user's, another uid than the passwd entry's, a `secret`
-  section, a file others may write) is logged and the login goes on
-  without it, where `pam_systemd` fails the login; a field that cannot be
-  used is left out, as `pam_systemd`'s permissive loading leaves it. The
+  JSON, another user's, another uid than the passwd entry's or one that
+  is not a uid, a `secret` section, a file others may write) is logged and
+  the login goes on without it, where `pam_systemd` fails the login; a
+  field that cannot be used is left out, as `pam_systemd`'s permissive loading leaves it. The
   home directory is still the passwd entry's, not the record's
   `homeDirectory`, and the JSON reader refuses a leading byte-order mark.
 - **Resource limits hold only on a recent daemon.** The properties go out

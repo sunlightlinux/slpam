@@ -650,14 +650,14 @@ static void test_user_record(void)
 
         /* A field that is wrong goes, with a warning; the rest stays. */
         EXPECT("bad fields", parse_record(
-                "{\"userName\":\"alice\",\"umask\":4096,\"niceLevel\":20,\"uid\":-1,"
+                "{\"userName\":\"alice\",\"umask\":4096,\"niceLevel\":20,"
                 "\"environment\":[\"OK=1\",\"=x\",\"1A=x\",\"NL=a\\nb\",7],"
                 "\"timeZone\":\"../etc/shadow\",\"preferredLanguage\":\"a/b\",\"defaultArea\":\"..\","
                 "\"resourceLimits\":{\"RLIMIT_NOPE\":{\"cur\":1,\"max\":1},\"RLIMIT_NPROC\":{\"cur\":5,\"max\":2},"
                 "\"RLIMIT_AS\":{\"cur\":18446744073709551615,\"max\":null},\"RLIMIT_STACK\":{\"cur\":1}},"
                 "\"capabilityAmbientSet\":[\"CAP_NOPE\",\"CAP_WAKE_ALARM\"],\"disposition\":\"other\","
                 "\"emailAddress\":\"a\\\"b\"}", NULL, NULL, &r) == 0);
-        EXPECT("bad fields left out", !r.have_umask && !r.have_nice && !r.have_uid && r.time_zone == NULL &&
+        EXPECT("bad fields left out", !r.have_umask && !r.have_nice && r.time_zone == NULL &&
                                       r.languages == NULL && r.default_area == NULL && r.email_address == NULL &&
                                       r.disposition == SLPAM_USER_UNKNOWN);
         EXPECT("bad env entries left out", r.environment != NULL && strcmp(r.environment[0], "OK=1") == 0 &&
@@ -665,7 +665,7 @@ static void test_user_record(void)
         EXPECT("bad rlimits left out", !r.have_rlimit[8] && !r.have_rlimit[7] && !r.have_rlimit[3]);
         EXPECT("an unknown capability left out, the known kept",
                r.capability_ambient_set == (UINT64_C(1) << 35));
-        EXPECT("each bad thing warned about", record_warnings == 17);
+        EXPECT("each bad thing warned about", record_warnings == 16);
         slpam_user_record_free(&r);
 
         /* perMachine: this machine's sections override, in order; others do not. */
@@ -689,6 +689,38 @@ static void test_user_record(void)
                parse_record("{\"userName\":\"alice\",\"perMachine\":[{\"matchMachineId\":\"0123456789abcdef0123456789abcdef\","
                             "\"umask\":63},{\"matchNotMachineId\":\"0123456789abcdef0123456789abcdef\",\"niceLevel\":3}]}",
                             NULL, NULL, &r) == 0 && !r.have_umask && !r.have_nice);
+        slpam_user_record_free(&r);
+
+        /* The uid ties the record to the account: one that is not a uid refuses the record. */
+        {
+                static const char *const bad[] = { "\"1001\"", "-1", "4294967295", "4294968296", "65535", "1e3", "[1000]" };
+                char json[128];
+
+                for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+                        int e;
+
+                        snprintf(json, sizeof(json), "{\"userName\":\"alice\",\"uid\":%s,\"umask\":0}", bad[i]);
+                        e = parse_record(json, NULL, NULL, &r);
+                        EXPECT(bad[i], e == -EINVAL);
+                        if (e == 0)
+                                slpam_user_record_free(&r);
+                }
+        }
+        EXPECT("null uid and disposition", parse_record(
+                "{\"userName\":\"alice\",\"uid\":null,\"disposition\":null}", NULL, NULL, &r) == 0);
+        EXPECT("null uid and disposition: not given, no warning", !r.have_uid && record_warnings == 0);
+        slpam_user_record_free(&r);
+        EXPECT("uid per machine", parse_record(
+                "{\"userName\":\"alice\",\"uid\":1000,\"perMachine\":["
+                "{\"matchHostname\":\"box\",\"uid\":2000},{\"matchHostname\":\"other\",\"uid\":3000}]}",
+                id, "box", &r) == 0);
+        EXPECT("uid per machine: the matching section's", r.have_uid && r.uid == 2000);
+        slpam_user_record_free(&r);
+        EXPECT("uid from the binding", parse_record(
+                "{\"userName\":\"alice\",\"perMachine\":[{\"matchHostname\":\"box\",\"uid\":2000}],"
+                "\"binding\":{\"ffffffffffffffffffffffffffffffff\":{\"uid\":60002},"
+                "\"0123456789abcdef0123456789abcdef\":{\"uid\":60001}}}", id, "box", &r) == 0);
+        EXPECT("uid from the binding: this machine's, over perMachine", r.have_uid && r.uid == 60001);
         slpam_user_record_free(&r);
 
         /* A machine ID may be written as a UUID, in every form systemd takes. */

@@ -32,7 +32,7 @@
 
 struct slpam_user_record {
         char *user_name;
-        bool have_uid;
+        bool have_uid;                      /* the uid in effect here: "binding" over perMachine over top */
         uint32_t uid;
         enum slpam_disposition disposition; /* SLPAM_USER_UNKNOWN when not given */
         bool have_umask;
@@ -61,9 +61,9 @@ typedef void (*slpam_user_record_warn_fn)(void *userdata, const char *field, con
  * sections apply; theirs override the top level, in order.
  *
  * Returns 0 and fills *out; -EINVAL when the text is not a record for this
- * user (not JSON, not an object, a "userName" that is another user's, or
- * a "secret" section, which a file that is not secret must not carry), with
- * a reason in err; -ENOMEM; -E2BIG. A field with a wrong type or a value
+ * user (not JSON, not an object, a "userName" that is another user's, a
+ * "uid" that is not a uid, or a "secret" section, which a file that is not
+ * secret must not carry), with a reason in err; -ENOMEM; -E2BIG. A field with a wrong type or a value
  * out of range is left out and reported to warn, as systemd's permissive
  * loading leaves it out: the rest of the record still applies.
  */

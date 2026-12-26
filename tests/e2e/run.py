@@ -680,6 +680,21 @@ class UserRecord(Case):
         self.assertEqual(r.opened, PAM_SUCCESS)
         self.assertNotIn("EMAIL", r.env)
 
+    def test_the_uid_of_a_matching_section_counts(self):
+        # A section that matches every host but one nobody has.
+        here = {"matchNotHostname": "no-such-host.invalid"}
+        self.record({"uid": os.getuid() + 1, "emailAddress": "a@example.org",
+                     "perMachine": [dict(here, uid=os.getuid())]})
+        self.assertEqual(self.login().env.get("EMAIL"), "a@example.org")
+        self.record({"emailAddress": "a@example.org", "perMachine": [dict(here, uid=os.getuid() + 1)]})
+        self.assertNotIn("EMAIL", self.login().env)
+
+    def test_a_record_whose_uid_is_not_one_is_not_used(self):
+        self.record({"uid": str(os.getuid() + 1), "emailAddress": "a@example.org"})
+        r = self.login()
+        self.assertEqual(r.opened, PAM_SUCCESS)
+        self.assertNotIn("EMAIL", r.env)
+
     def test_a_record_others_may_write_is_not_used(self):
         self.record({"emailAddress": "a@example.org"}, mode=0o666)
         r = self.login()

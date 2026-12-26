@@ -442,6 +442,48 @@ static enum slpam_disposition disposition_from_name(const char *s)
 }
 
 /*
+ * The uid the record is for: the top level's, a matching perMachine
+ * section's over it, this machine's binding over both, as in systemd. It is
+ * no setting but what ties the record to the account, so one that cannot be
+ * read is not left out like a field: the check would go with it, unseen.
+ */
+static int dispatch_uid(const struct slpam_json *o, struct slpam_user_record *r, char *err, size_t errlen)
+{
+        const struct slpam_json *v = slpam_json_get(o, "uid");
+        uint64_t u;
+
+        if (v == NULL)
+                return 0;
+        if (slpam_json_type(v) == SLPAM_JSON_NULL) {
+                r->have_uid = false;
+                return 0;
+        }
+        /* 65535 and 4294967295 are (uid_t) -1, in 16 bits and in 32: nobody's. */
+        if (slpam_json_uint64(v, &u) < 0 || u >= UINT32_MAX || u == 65535) {
+                set_err(err, errlen, "its uid is not a uid");
+                return -EINVAL;
+        }
+        r->have_uid = true;
+        r->uid = (uint32_t) u;
+        return 0;
+}
+
+/*
+ * What systemd-homed notes about the user on this machine: "binding" is an
+ * object with a member for each machine, named by its ID.
+ */
+static const struct slpam_json *binding_for(const struct slpam_json *binding, const char *machine_id)
+{
+        for (size_t i = 0; machine_id != NULL && i < slpam_json_length(binding); i++) {
+                const char *key = slpam_json_key_at(binding, i);
+
+                if (key != NULL && strcasecmp(key, machine_id) == 0)
+                        return slpam_json_at(binding, i);
+        }
+        return NULL;
+}
+
+/*
  * The fields a "perMachine" section may set too. Each wrong one is left
  * out with a warning; only allocation failures stop the record.
  */
@@ -620,19 +662,11 @@ int slpam_user_record_parse(const char *text, size_t len, const char *user, cons
                 e = -ENOMEM;
                 goto fail;
         }
-        if ((v = slpam_json_get(root, "uid")) != NULL) {
-                uint64_t u;
-
-                if (slpam_json_uint64(v, &u) < 0 || u >= UINT32_MAX)
-                        warn(wfn, ud, "uid", "not a uid");
-                else {
-                        r.have_uid = true;
-                        r.uid = (uint32_t) u;
-                }
-        }
+        if ((e = dispatch_uid(root, &r, err, errlen)) < 0)
+                goto fail;
         if ((v = slpam_json_get(root, "disposition")) != NULL) {
                 r.disposition = disposition_from_name(slpam_json_string(v));
-                if (r.disposition == SLPAM_USER_UNKNOWN)
+                if (r.disposition == SLPAM_USER_UNKNOWN && slpam_json_type(v) != SLPAM_JSON_NULL)
                         warn(wfn, ud, "disposition", "not one systemd knows");
         }
         if ((e = dispatch_section(root, &r, true, wfn, ud)) < 0)
@@ -649,10 +683,14 @@ int slpam_user_record_parse(const char *text, size_t len, const char *user, cons
                                         continue;
                                 }
                                 if (per_machine_applies(m, machine_id, hostname) &&
-                                    (e = dispatch_section(m, &r, false, wfn, ud)) < 0)
+                                    ((e = dispatch_uid(m, &r, err, errlen)) < 0 ||
+                                     (e = dispatch_section(m, &r, false, wfn, ud)) < 0))
                                         goto fail;
                         }
         }
+        if ((v = binding_for(slpam_json_get(root, "binding"), machine_id)) != NULL &&
+            (e = dispatch_uid(v, &r, err, errlen)) < 0)
+                goto fail;
         if ((e = join_languages(&r)) < 0)
                 goto fail;
         slpam_json_free(root);

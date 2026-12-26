@@ -39,7 +39,8 @@ file found for the user is the one used, so a package can ship a record
 in `/usr/lib/userdb` and the administrator override it in `/etc/userdb`.
 
 `userName` must be the user's name. `uid` is optional; if it is given and
-is not the uid in `/etc/passwd`, the record is not used.
+is not the uid in `/etc/passwd`, or is not a uid at all (`"1000"` is a
+string), the record is not used.
 
 ## What it sets, at each login
 
@@ -86,9 +87,11 @@ A `perMachine` array holds sections that apply only where they match:
 `matchNotHostname` and `matchNotMachineId`: a section applies when any
 of its conditions holds, and its fields replace the top level's. A machine
 ID is written as in `/etc/machine-id` or as a UUID, with dashes. A field
-set to `null` there clears it. slpam reads `emailAddress`, `uid` and
-`disposition` from the top level only: in a section they are ignored,
-without a warning.
+set to `null` there clears it. A section's `uid` is the one that is
+compared with `/etc/passwd` where the section applies, and the `uid`
+systemd-homed notes for this machine under `binding` goes over both.
+slpam reads `emailAddress` and `disposition` from the top level only: in a
+section they are ignored, without a warning.
 
 ## Check it before anyone logs in
 
@@ -97,9 +100,9 @@ slpam-audit
 ```
 
 reports a record the module would not use (an error: not root's,
-writable by others, not JSON, another user's, a uid that is not
-passwd's), each field it would leave out (a warning), and a time zone
-that is not installed. On an installer's target, `slpam-audit --root
+writable by others, not JSON, another user's, a uid that is not a uid
+or not passwd's), each field it would leave out (a warning), and a time
+zone that is not installed. On an installer's target, `slpam-audit --root
 /mnt` reads that system's `/etc/machine-id` and hostname for the
 `perMachine` sections.
 
