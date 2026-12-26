@@ -31,8 +31,11 @@ bool elf_same_kind(const struct elf_file *a, const struct elf_file *b);
  */
 int elf_defines(const struct elf_file *f, const char *name);
 
-/* The i-th library f needs, inside its data; NULL after the last. */
-const char *elf_needed(const struct elf_file *f, size_t i);
+/*
+ * The next library f needs, inside its data, from the entry *at of its
+ * dynamic section, *at moved past it; NULL after the last.
+ */
+const char *elf_next_needed(const struct elf_file *f, size_t *at);
 
 /*
  * The next string of printable characters at or after *at, NUL-terminated

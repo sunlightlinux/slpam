@@ -139,15 +139,15 @@ int elf_defines(const struct elf_file *f, const char *name)
         return 0;
 }
 
-const char *elf_needed(const struct elf_file *f, size_t i)
+const char *elf_next_needed(const struct elf_file *f, size_t *at)
 {
         struct section dynamic, strings;
         size_t size = f->class == ELFCLASS64 ? sizeof(Elf64_Dyn) : sizeof(Elf32_Dyn);
 
         if (!find_section(f, SHT_DYNAMIC, &dynamic, &strings))
                 return NULL;
-        for (uint64_t at = 0; dynamic.size - at >= size; at += size) {
-                const unsigned char *p = f->data + dynamic.offset + at;
+        while (*at < dynamic.size / size) {
+                const unsigned char *p = f->data + dynamic.offset + (*at)++ * size;
                 uint64_t value;
                 int64_t tag;
 
@@ -166,7 +166,7 @@ const char *elf_needed(const struct elf_file *f, size_t i)
                 }
                 if (tag == DT_NULL)
                         break;
-                if (tag == DT_NEEDED && value < strings.size && i-- == 0)
+                if (tag == DT_NEEDED && value < strings.size)
                         return (const char *) f->data + strings.offset + value;
         }
         return NULL;

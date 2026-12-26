@@ -31,7 +31,7 @@ build it static and copy it there (it needs only a directory to write in,
 make -B TEST_UNIXSOCK_LDFLAGS=-static tests/test_unixsock
 ```
 
-`make test-audit` runs eight scripts against `tools/slpam-audit`:
+`make test-audit` runs nine scripts against `tools/slpam-audit`:
 `tests/audit/run.sh` runs it over the fixture trees in `tests/audit/` and
 compares its output and exit code with what each case expects;
 `migrate-apply.sh` applies `--migrate`'s diff with patch(1) and checks
@@ -41,12 +41,13 @@ reported; `unreadable.sh` takes the read permission from a PAM file, an
 `sshd_config`, an included file and its directory; `renames.sh` audits a
 tree while files are renamed, and on a kernel that never resolves a path;
 `containment.sh` has links that lead out of `--root`, no `openat2()`, and
-FIFOs in place of files; `migrate-no-module.sh` runs `--migrate` on a system
+FIFOs in place of files; `bounds.py` has small trees that ask for much time
+or memory, and holds the audit to a few seconds; `migrate-no-module.sh` runs `--migrate` on a system
 without `pam_slinit.so`; `json.sh` runs `--json` on every fixture and checks it against
 the text run. [tests/audit/README.md](../tests/audit/README.md)
 describes the layout.
 
-`make test-san` runs the four unit programs and the eight `slpam-audit`
+`make test-san` runs the four unit programs and the nine `slpam-audit`
 scripts again, built with ASan and UBSan.
 
 `tests/audit-differential/run.sh` checks how `slpam-audit` reads

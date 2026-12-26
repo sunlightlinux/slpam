@@ -222,6 +222,7 @@ usable module-without-session pam_nologin.so; check out
 usable module-optional-without-session pam_nologin.so; sed -i 's/required pam_nologin/optional pam_nologin/' \
 	"$c/etc/pam.d/svc"; check in
 usable module-session-in-its-library pam_front.so; check in
+usable module-session-in-its-librarys-library pam_fronts.so; check in
 fresh module-without-setcred; w /etc/pam.d/svc "auth required pam_onlyauth.so
 account required pam_permit.so
 $SESSION"; check out

@@ -299,6 +299,8 @@ static void visit(struct walk *w, size_t i, state s)
         take(w, i, s, h->actions[h->answer], h->answer == ANSWER_SUCCESS ? SUCCEEDED : ERRED);
 }
 
+unsigned long pam_stack_steps;
+
 enum pam_verdict pam_stack_run(const struct pam_handler *h, size_t n, const struct pam_run *run,
                                unsigned char *lines)
 {
@@ -330,6 +332,7 @@ enum pam_verdict pam_stack_run(const struct pam_handler *h, size_t n, const stru
                         w.gave_up = w.gave_up || w.work >= MAX_WORK;
                 }
         }
+        pam_stack_steps += n + w.work;
         if (w.gave_up)
                 verdict = STACK_TOO_LARGE;
         else

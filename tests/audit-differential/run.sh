@@ -169,14 +169,19 @@ else
 fi
 mkdir -p "$base/etc"
 echo 'root:x:0:0:root:/root:/bin/sh' > "$base/etc/passwd"
-# One module that has pam_sm_authenticate() only, and one whose session
-# functions are in a library it needs.
+# One module that has pam_sm_authenticate() only, one whose session
+# functions are in a library it needs, and one where they are in a library
+# that one needs.
 echo 'int pam_sm_authenticate(void) { return 0; }' > "$work/onlyauth.c"
 echo 'int pam_sm_open_session(void) { return 0; }' > "$work/back.c"
 echo 'extern int pam_sm_open_session(void); int (*front)(void) = pam_sm_open_session;' > "$work/front.c"
 cc -shared -fPIC "$work/onlyauth.c" -o "$base$basemod/pam_onlyauth.so" &&
 	cc -shared -fPIC -Wl,-soname,libback.so.1 "$work/back.c" -o "$base/usr/lib/libback.so.1" &&
-	cc -shared -fPIC "$work/front.c" "$base/usr/lib/libback.so.1" -o "$base$basemod/pam_front.so" || exit 2
+	cc -shared -fPIC "$work/front.c" "$base/usr/lib/libback.so.1" -o "$base$basemod/pam_front.so" &&
+	cc -shared -fPIC -Wl,-soname,libmiddle.so.1 "$work/front.c" "$base/usr/lib/libback.so.1" \
+		-o "$base/usr/lib/libmiddle.so.1" &&
+	echo 'extern int (*front)(void); int (**fronts)(void) = &front;' > "$work/fronts.c" &&
+	cc -shared -fPIC "$work/fronts.c" "$base/usr/lib/libmiddle.so.1" -o "$base$basemod/pam_fronts.so" || exit 2
 "$here/trees.sh" "$base" "$basemod" "$work/stackapp-tree" "$root/tools/slpam-audit" || fail=$((fail + 1))
 
 # sshd_config, against sshd itself where it is installed: `sshd -T` prints

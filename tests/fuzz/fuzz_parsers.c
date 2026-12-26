@@ -231,8 +231,9 @@ static void fuzz_pammod(const char *data, size_t len)
 
                 CHECK(r >= -1 && r <= 1);
                 CHECK(elf_same_kind(&f, &f));
-                for (size_t i = 0; i < 8 && (str = elf_needed(&f, i)) != NULL; i++)
+                while ((str = elf_next_needed(&f, &at)) != NULL)
                         CHECK(str + strlen(str) < copy + len);
+                at = 0;
                 while ((str = elf_next_string(&f, &at)) != NULL) {
                         CHECK(at > was && at <= len && *str != '\0' && str + strlen(str) + 1 == copy + at);
                         was = at;

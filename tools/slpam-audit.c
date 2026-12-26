@@ -29,6 +29,7 @@
 #include <errno.h>
 #include <getopt.h>
 #include <limits.h>
+#include <search.h>
 #include <fnmatch.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -55,7 +56,10 @@
 #define MAX_DEPTH 16        /* sshd's Include nesting, its own limit */
 #define PAM_DEPTH 100       /* include nesting; libpam's only limit is what the process may use */
 #define MAX_LINES 100000    /* lines read for one stack, includes and all */
-#define MAX_MODULE (64 << 20) /* bytes of a shared object looked into */
+#define MAX_FILE (64 << 20)  /* bytes of a file; a larger one is no configuration, and no module either */
+#define MAX_NEEDS 100       /* libraries one shared object may name */
+#define MAX_LIBRARIES 200   /* and all of those, with what they need */
+#define MAX_EFFORT 10000000 /* about microseconds, for the whole run: a full system takes some thousands */
 #define MAX_TOKENS 256      /* words on one line; more is reported, not dropped silently */
 
 enum level { NOTE, WARNING, ERROR };
@@ -68,16 +72,36 @@ struct finding {
         char *where;    /* file:line, relative to the root */
         enum level level;
         char *message;
-        char *services; /* the services it was reached from, comma-separated */
+        char *services; /* the services it was reached from, a '/' after each: no name has one */
+        size_t n_services, cap_services;        /* bytes */
 };
 
 static unsigned budget;   /* lines left for the stack being loaded */
 static bool budget_spent; /* and whether they ran out, reported once */
-static struct finding *findings;
+static struct finding **findings;
+static void *findings_seen; /* the same, as a tree */
 static size_t n_findings, cap_findings;
 static const char *root = "/";
 static bool oom;
 static bool muted;        /* a stack is read for one thing, and its other mistakes are not a login's */
+
+/*
+ * A small file can ask for work without end: includes that fan out, a
+ * library named a thousand times, a file with a hole of gigabytes. Each
+ * thing the audit does counts towards one limit, far past any real system,
+ * and beyond it there is no report rather than half of one.
+ */
+static void spend(unsigned long units)
+{
+        static unsigned long effort;
+
+        effort += units;
+        if (effort > MAX_EFFORT) {
+                fprintf(stderr, "slpam-audit: reading this configuration would take too long: stopped, with no "
+                                "report\n");
+                exit(2);
+        }
+}
 
 /*
  * Room for n + 1 elements in *array, growing it if needed. On failure the
@@ -123,20 +147,31 @@ static const char *shown(const char *path)
         return path;
 }
 
-/* Whether name is one of the entries of a ", "-separated list. */
-static bool listed(const char *list, const char *name)
+/* Services are audited one after another, so one that has the finding already is the last on its list. */
+static void add_service(struct finding *f, const char *service)
 {
-        size_t n = strlen(name);
+        size_t n = strlen(service);
 
-        for (const char *p = list; *p != '\0';) {
-                size_t len = strcspn(p, ",");
+        if (f->n_services > n && f->services[f->n_services - n - 2] == '/' &&
+            strncmp(f->services + f->n_services - n - 1, service, n) == 0)
+                return;
+        while (f->cap_services < f->n_services + n + 2)
+                if (!grow(&f->services, &f->cap_services, f->cap_services, 1))
+                        return;
+        /* One '/' in front too, so that the comparison above has an end. */
+        if (f->n_services == 0)
+                f->services[f->n_services++] = '/';
+        memcpy(f->services + f->n_services, service, n);
+        f->n_services += n;
+        f->services[f->n_services++] = '/';
+}
 
-                if (len == n && strncmp(p, name, n) == 0)
-                        return true;
-                p += len;
-                p += strspn(p, ", ");
-        }
-        return false;
+static int same_finding(const void *a, const void *b)
+{
+        const struct finding *x = a, *y = b;
+        int r = strcmp(x->where, y->where);
+
+        return r != 0 ? r : strcmp(x->message, y->message);
 }
 
 static void report(const char *file, int line, const char *service, enum level level,
@@ -146,6 +181,7 @@ static void report(const char *file, int line, const char *service, enum level l
                    const char *fmt, ...)
 {
         char where[4096], *message;
+        struct finding new, *f, **seen;
         va_list ap;
 
         if (muted)
@@ -160,37 +196,28 @@ static void report(const char *file, int line, const char *service, enum level l
         va_end(ap);
 
         /* One line in a shared file is one finding, however many services reach it. */
-        for (size_t i = 0; i < n_findings; i++) {
-                struct finding *f = &findings[i];
-
-                if (strcmp(f->where, where) == 0 && strcmp(f->message, message) == 0) {
-                        char *more;
-
+        new = (struct finding) { .where = where, .message = message };
+        seen = tfind(&new, &findings_seen, same_finding);
+        if (seen != NULL) {
+                f = *seen;
+                free(message);
+                /* An error for one of them is an error. */
+                if (f->level < level)
+                        f->level = level;
+        } else {
+                if (!grow(&findings, &cap_findings, n_findings, sizeof(*findings)) ||
+                    (f = calloc(1, sizeof(*f))) == NULL) {
+                        oom = true;
                         free(message);
-                        /* An error for one of them is an error. */
-                        if (f->level < level)
-                                f->level = level;
-                        if (service == NULL || listed(f->services, service))
-                                return;
-                        if (asprintf(&more, "%s, %s", f->services, service) < 0) {
-                                oom = true;
-                                return;
-                        }
-                        free(f->services);
-                        f->services = more;
                         return;
                 }
+                *f = (struct finding) { .where = xstrdup(where), .level = level, .message = message };
+                findings[n_findings++] = f;
+                if (tsearch(f, &findings_seen, same_finding) == NULL)
+                        oom = true;
         }
-        if (!grow(&findings, &cap_findings, n_findings, sizeof(*findings))) {
-                free(message);
-                return;
-        }
-        findings[n_findings++] = (struct finding) {
-                .where = xstrdup(where),
-                .level = level,
-                .message = message,
-                .services = xstrdup(service != NULL ? service : ""),
-        };
+        if (service != NULL)
+                add_service(f, service);
 }
 
 /* --- files under the root ------------------------------------------------ */
@@ -234,14 +261,20 @@ static int open_in_root(const char *path, int flags)
         };
         int fd, tries = 0;
 
+        spend(2);
         if (root_fd < 0 || strncmp(path, root, n) != 0 || (path[n] != '/' && path[n] != '\0'))
-                return open(path, flags | O_CLOEXEC);
-        do
+                fd = open(path, flags | O_CLOEXEC);
+        else do
                 fd = (int) syscall(SYS_openat2, root_fd, path[n] == '\0' ? "/" : path + n, &how, sizeof(how));
         while (fd < 0 && errno == EAGAIN && ++tries < 1000);
         if (fd < 0 && errno == EAGAIN) {
                 fprintf(stderr, "slpam-audit: %s: the kernel cannot look it up while files are being renamed\n",
                         path);
+                exit(2);
+        }
+        /* Nor is a file that this process has no room for one that is not there. */
+        if (fd < 0 && (errno == ENOMEM || errno == EMFILE || errno == ENFILE)) {
+                fprintf(stderr, "slpam-audit: %s: %s\n", path, strerror(errno));
                 exit(2);
         }
         return fd;
@@ -262,7 +295,8 @@ static int stat_in_root(const char *path, struct stat *st)
  * A regular file, open for reading. What it is is asked before it is
  * opened: opening a device or a FIFO is already an act, that starts a
  * watchdog or lets a writer go on, and a tree from elsewhere may have
- * either where a file belongs. EINVAL when it is something else.
+ * either where a file belongs. EINVAL when it is something else, EFBIG
+ * past MAX_FILE.
  */
 static int open_regular(const char *path, struct stat *st)
 {
@@ -288,6 +322,13 @@ static int open_regular(const char *path, struct stat *st)
                 fd = -1;
                 saved = EINVAL;
         }
+        if (fd >= 0 && st->st_size > MAX_FILE) {
+                close(fd);
+                fd = -1;
+                saved = EFBIG;
+        }
+        if (fd >= 0)
+                spend((unsigned long) st->st_size / 512);
         errno = saved;
         return fd;
 }
@@ -306,6 +347,7 @@ static FILE *fopen_in_root(const char *path)
                 int saved = errno;
 
                 close(fd);
+                oom = oom || saved == ENOMEM;
                 errno = saved;
         }
         return f;
@@ -323,6 +365,7 @@ static DIR *opendir_in_root(const char *path)
                 int saved = errno;
 
                 close(fd);
+                oom = oom || saved == ENOMEM;
                 errno = saved;
         }
         return d;
@@ -338,7 +381,7 @@ struct pamline {
         char *module;   /* the basename */
         char *path;     /* the module as the line names it */
         size_t handler; /* its place in the stack's handlers */
-        char *args[MAX_TOKENS];
+        char **args;
         int nargs;
 };
 
@@ -373,6 +416,7 @@ static void stack_free(struct stack *s)
                 free(s->lines[i].path);
                 for (int k = 0; k < s->lines[i].nargs; k++)
                         free(s->lines[i].args[k]);
+                free(s->lines[i].args);
         }
         free(s->lines);
         for (size_t i = 0; i < s->n_origins; i++) {
@@ -427,7 +471,7 @@ static const char *const lib_dirs[] = {
  * directories, and Debian's where there is an /etc/debian_version.
  */
 static struct {
-        struct elf_file elf;    /* data is NULL when there is none, and points nowhere otherwise */
+        struct elf_file elf;    /* its kind, an order of 0 when there is none; the data is gone */
         bool debian;
         bool at_include;
         char *modules[N_LIB_DIRS + 1];
@@ -469,17 +513,29 @@ static bool reads_empty(const struct stat *st)
 /* The bytes of a regular file; NULL, with errno, when it cannot be read. */
 static unsigned char *read_object(const char *path, size_t *len)
 {
-        FILE *f = fopen_in_root(path);
         unsigned char *data = NULL;
+        FILE *f = fopen_in_root(path);
         struct stat st;
+        int saved;
 
         if (f == NULL)
                 return NULL;
-        if (fstat(fileno(f), &st) < 0 || st.st_size > MAX_MODULE)
-                errno = EFBIG;
-        else if ((data = malloc((size_t) st.st_size + 1)) != NULL)
-                *len = fread(data, 1, (size_t) st.st_size, f);
+        if (fstat(fileno(f), &st) == 0) {
+                if (st.st_size > MAX_FILE)
+                        errno = EFBIG;
+                else if ((data = malloc((size_t) st.st_size + 1)) == NULL)
+                        oom = true;
+                else {
+                        *len = fread(data, 1, (size_t) st.st_size, f);
+                        if (ferror(f)) {
+                                free(data);
+                                data = NULL;
+                        }
+                }
+        }
+        saved = errno;
         fclose(f);
+        errno = saved;
         return data;
 }
 
@@ -579,7 +635,7 @@ static void find_libpam(void)
         free(data);
         if (found)
                 return;
-        libpam.elf.data = NULL;
+        libpam.elf = (struct elf_file) { 0 };
         libpam.debian = exists("/etc/debian_version", false);
         /* With neither, nothing says whose libpam will read these files. */
         libpam.at_include = libpam.debian || !exists("/etc/os-release", false);
@@ -617,64 +673,200 @@ static const char *const functions[] = {
 };
 enum { AUTHENTICATE, SETCRED, ACCT_MGMT, OPEN_SESSION, N_FUNCTIONS };
 
-/* A file a line may name as its module, looked at once. */
+/* A shared object, module or library, looked into once whatever its names. */
+struct object {
+        dev_t dev;
+        ino_t ino;
+        const char *unusable;           /* why libpam cannot load it */
+        struct elf_file elf;            /* its kind; the data is gone */
+        int has[N_FUNCTIONS];           /* 1, 0, or -1: cannot tell */
+        char **needs;
+        size_t n_needs;
+        bool needs_more;                /* than the audit looks at */
+        unsigned long search;           /* the last search that came by */
+};
+
+/* A file a line may name as its module. */
 struct module {
         char *path;
         bool there;
-        const char *unusable;           /* why libpam cannot load it */
-        int has[N_FUNCTIONS];           /* 1, 0, or -1: cannot tell */
-        struct module *next;
+        const char *unusable;
+        int has[N_FUNCTIONS];           /* it, or a library it needs */
 };
 
-static struct module *modules;
+/* A library by the name others need it by, and for which kind of them. */
+struct library {
+        char *name;
+        struct object *object;          /* NULL when there is none */
+};
+
+static void *objects, *modules, *libraries;
+
+static int same_object(const void *a, const void *b)
+{
+        const struct object *x = a, *y = b;
+
+        if (x->dev != y->dev)
+                return x->dev < y->dev ? -1 : 1;
+        return x->ino == y->ino ? 0 : x->ino < y->ino ? -1 : 1;
+}
+
+/* Both start with their name. */
+static int same_name(const void *a, const void *b)
+{
+        return strcmp(*(char *const *) a, *(char *const *) b);
+}
+
+/* What the bytes of an object say. */
+static void look_into(struct object *o, const char *path)
+{
+        unsigned char *data;
+        const char *name;
+        size_t len = 0, at = 0, cap = 0;
+
+        /* One this user cannot read, or that is out of all proportion, is taken to be in order. */
+        data = read_object(path, &len);
+        if (data == NULL)
+                return;
+        if (!elf_open(&o->elf, data, len))
+                o->unusable = "is not a shared object";
+        else {
+                for (int i = 0; i < N_FUNCTIONS; i++)
+                        o->has[i] = elf_defines(&o->elf, functions[i]);
+                while (!o->needs_more && (name = elf_next_needed(&o->elf, &at)) != NULL)
+                        if (o->n_needs == MAX_NEEDS)
+                                o->needs_more = true;
+                        else if (grow(&o->needs, &cap, o->n_needs, sizeof(*o->needs)))
+                                o->needs[o->n_needs++] = xstrdup(name);
+        }
+        o->elf.data = NULL;
+        free(data);
+}
+
+/* The object at path, under the root. NULL when nothing is there, or when out of memory. */
+static struct object *object_at(const char *path)
+{
+        struct object key, *o, **seen;
+        struct stat st;
+
+        if (stat_in_root(path, &st) < 0)
+                return NULL;
+        key.dev = st.st_dev;
+        key.ino = st.st_ino;
+        seen = tfind(&key, &objects, same_object);
+        if (seen != NULL)
+                return *seen;
+        o = calloc(1, sizeof(*o));
+        if (o == NULL) {
+                oom = true;
+                return NULL;
+        }
+        o->dev = st.st_dev;
+        o->ino = st.st_ino;
+        if (tsearch(o, &objects, same_object) == NULL) {
+                oom = true;
+                free(o);
+                return NULL;
+        }
+        for (int i = 0; i < N_FUNCTIONS; i++)
+                o->has[i] = -1;
+        if (S_ISDIR(st.st_mode))
+                o->unusable = "is a directory";
+        else if (!S_ISREG(st.st_mode))
+                o->unusable = "is not a regular file";
+        else if (st.st_size == 0)
+                o->unusable = "is an empty file";
+        else
+                look_into(o, path);
+        return o;
+}
+
+/* The library `name` that an object of f's kind gets, where distributions keep them. */
+static struct object *find_library(const char *name, const struct elf_file *f)
+{
+        struct library key, *l, **seen;
+
+        if (asprintf(&key.name, "%u %u %u %s", f->class, f->order, f->machine, name) < 0) {
+                oom = true;
+                return NULL;
+        }
+        seen = tfind(&key, &libraries, same_name);
+        if (seen != NULL) {
+                free(key.name);
+                return (*seen)->object;
+        }
+        l = calloc(1, sizeof(*l));
+        if (l != NULL)
+                l->name = key.name;
+        if (l == NULL || tsearch(l, &libraries, same_name) == NULL) {
+                oom = true;
+                free(key.name);
+                free(l);
+                return NULL;
+        }
+        for (size_t d = 0; l->object == NULL && d < N_LIB_DIRS && strchr(name, '/') == NULL; d++) {
+                struct object *o;
+                char *path;
+
+                if (asprintf(&path, "%s%s/%s", strcmp(root, "/") == 0 ? "" : root, lib_dirs[d], name) < 0) {
+                        oom = true;
+                        break;
+                }
+                o = object_at(path);
+                free(path);
+                if (o != NULL && o->unusable == NULL && elf_same_kind(&o->elf, f))
+                        l->object = o;
+        }
+        return l->object;
+}
 
 /*
- * dlsym() looks in the libraries a module needs as well. Whether one of
- * them has the function, -1 when one cannot be looked into.
+ * Whether dlsym() finds the function in o: it looks in the libraries o
+ * needs as well, and in what those need. -1 when one cannot be looked into.
  */
-static int needed_defines(const struct elf_file *f, const char *function)
+static int defines(struct object *o, int function)
 {
-        const char *name;
-        int r = 0;
+        static unsigned long search;
+        struct object *queue[MAX_LIBRARIES] = { o };
+        bool unknown = false;
+        size_t n = 1;
 
-        for (size_t i = 0; r == 0 && (name = elf_needed(f, i)) != NULL; i++) {
-                /* These two have none, and every module needs them. */
-                if (strcmp(name, "libc.so.6") == 0 || strcmp(name, "libpam.so.0") == 0)
-                        continue;
-                r = -1;
-                for (size_t d = 0; r < 0 && d < N_LIB_DIRS && strchr(name, '/') == NULL; d++) {
-                        struct elf_file lib;
-                        unsigned char *data;
-                        size_t len = 0;
-                        char *path;
+        o->search = ++search;
+        for (size_t i = 0; i < n; i++) {
+                if (queue[i]->has[function] == 1)
+                        return 1;
+                unknown = unknown || queue[i]->has[function] < 0 || queue[i]->needs_more;
+                for (size_t k = 0; k < queue[i]->n_needs; k++) {
+                        const char *name = queue[i]->needs[k];
+                        struct object *lib;
 
-                        if (asprintf(&path, "%s%s/%s", strcmp(root, "/") == 0 ? "" : root, lib_dirs[d], name) < 0) {
-                                oom = true;
-                                return -1;
+                        spend(1);
+                        /* These have none, and every module needs them. */
+                        if (strcmp(name, "libc.so.6") == 0 || strcmp(name, "libpam.so.0") == 0 ||
+                            strncmp(name, "ld-linux", 8) == 0 || strncmp(name, "libc.musl-", 10) == 0)
+                                continue;
+                        lib = find_library(name, &o->elf);
+                        if (lib == NULL || (lib->search != search && n == MAX_LIBRARIES))
+                                unknown = true;
+                        else if (lib->search != search) {
+                                lib->search = search;
+                                queue[n++] = lib;
                         }
-                        data = read_object(path, &len);
-                        free(path);
-                        if (data != NULL && elf_open(&lib, data, len) && elf_same_kind(&lib, f))
-                                r = elf_defines(&lib, function);
-                        free(data);
                 }
         }
-        return r;
+        return unknown ? -1 : 0;
 }
 
 /* The module at path, on the audited system. NULL when out of memory. */
 static const struct module *look_at(const char *path)
 {
-        struct module *m;
-        struct elf_file f;
-        unsigned char *data;
-        struct stat st;
-        size_t len = 0;
+        struct module key = { .path = (char *) path }, *m, **seen;
+        struct object *o;
         char *p;
 
-        for (m = modules; m != NULL; m = m->next)
-                if (strcmp(m->path, path) == 0)
-                        return m;
+        seen = tfind(&key, &modules, same_name);
+        if (seen != NULL)
+                return *seen;
         p = rooted(path);
         m = p != NULL ? calloc(1, sizeof(*m)) : NULL;
         if (m == NULL) {
@@ -683,46 +875,60 @@ static const struct module *look_at(const char *path)
                 return NULL;
         }
         m->path = xstrdup(path);
-        m->next = modules;
-        modules = m;
+        if (tsearch(m, &modules, same_name) == NULL) {
+                oom = true;
+                free(m->path);
+                free(m);
+                free(p);
+                return NULL;
+        }
+        o = object_at(p);
+        free(p);
+        m->there = o != NULL;
         for (int i = 0; i < N_FUNCTIONS; i++)
                 m->has[i] = -1;
-        m->there = stat_in_root(p, &st) == 0;
-        if (!m->there)
+        if (o == NULL)
                 m->unusable = "is not installed";
-        else if (S_ISDIR(st.st_mode))
-                m->unusable = "is a directory";
-        else if (!S_ISREG(st.st_mode))
-                m->unusable = "is not a regular file";
-        else if (st.st_size == 0)
-                m->unusable = "is an empty file";
-        /* One this user cannot read, or that is out of all proportion, is taken to be in order. */
-        else if ((data = read_object(p, &len)) != NULL) {
-                if (!elf_open(&f, data, len))
-                        m->unusable = "is not a shared object";
-                else if (libpam.elf.data != NULL && !elf_same_kind(&f, &libpam.elf))
+        else if (o->unusable != NULL)
+                m->unusable = o->unusable;
+        /* An order of 0 is one that was not looked into. */
+        else if (o->elf.order != 0) {
+                if (libpam.elf.order != 0 && !elf_same_kind(&o->elf, &libpam.elf))
                         m->unusable = "is built for another kind of machine than libpam";
                 else
-                        for (int i = 0; i < N_FUNCTIONS; i++) {
-                                m->has[i] = elf_defines(&f, functions[i]);
-                                if (m->has[i] == 0)
-                                        m->has[i] = needed_defines(&f, functions[i]);
-                        }
-                free(data);
+                        for (int i = 0; i < N_FUNCTIONS; i++)
+                                m->has[i] = defines(o, i);
         }
-        free(p);
         return m;
+}
+
+static void forget_object(void *p)
+{
+        struct object *o = p;
+
+        for (size_t i = 0; i < o->n_needs; i++)
+                free(o->needs[i]);
+        free(o->needs);
+        free(o);
+}
+
+/* A struct module or library. */
+static void forget_named(void *p)
+{
+        free(*(char **) p);
+        free(p);
+}
+
+static void forget_nothing(void *p)
+{
+        (void) p;
 }
 
 static void forget_modules(void)
 {
-        while (modules != NULL) {
-                struct module *next = modules->next;
-
-                free(modules->path);
-                free(modules);
-                modules = next;
-        }
+        tdestroy(modules, forget_named);
+        tdestroy(libraries, forget_named);
+        tdestroy(objects, forget_object);
 }
 
 /*
@@ -776,7 +982,9 @@ static void add_line(struct stack *out, const char *file, int lineno, bool dash,
         l->module = xstrdup(basename_of(module));
         l->path = xstrdup(module);
         l->handler = out->n_handlers - 1;
-        for (int k = 0; k < nargs && l->nargs < MAX_TOKENS; k++)
+        if (nargs > 0 && (l->args = calloc((size_t) nargs, sizeof(*l->args))) == NULL)
+                oom = true;
+        for (int k = 0; l->args != NULL && k < nargs; k++)
                 l->args[l->nargs++] = xstrdup(args[k]);
 }
 
@@ -1018,6 +1226,7 @@ static bool load_file(const char *name, const struct loading *l, const char *fro
                         break;
                 }
                 budget--;
+                spend(1);
 
                 /* Not a blank to libpam: it is part of the last word, most often the module's name. */
                 if (!crlf && ends_in_cr(buf)) {
@@ -1211,6 +1420,9 @@ static bool load_file(const char *name, const struct loading *l, const char *fro
                        PAM_BUF_SIZE);
                 ok = false;
         }
+        if (ferror(f))
+                report(path, 0, l->service, ERROR, "cannot read all of it: %s; the rest was not checked",
+                       strerror(errno));
         fclose(f);
         free(path);
         return ok;
@@ -1267,7 +1479,8 @@ struct target {
 };
 
 static bool migrating;
-static struct target *targets;
+static struct target **targets;
+static void *targets_seen;       /* the same, as a tree */
 static size_t n_targets, cap_targets;
 static bool locks_out;  /* the change would leave a service that refuses every login */
 
@@ -1306,8 +1519,17 @@ static char *resolved(const char *path)
         return r;
 }
 
+static int same_target(const void *a, const void *b)
+{
+        const struct target *x = a, *y = b;
+        int r = strcmp(x->path, y->path);
+
+        return r != 0 ? r : x->lineno - y->lineno;
+}
+
 static void add_target(const struct pamline *l, bool missing)
 {
+        struct target key, *t, **seen;
         char *path = resolved(l->file);
 
         if (path == NULL) {
@@ -1315,16 +1537,20 @@ static void add_target(const struct pamline *l, bool missing)
                        "cannot tell which file this is; change %s here by hand", l->module);
                 return;
         }
-        for (size_t i = 0; i < n_targets; i++)
-                if (targets[i].lineno == l->lineno && strcmp(targets[i].path, path) == 0) {
-                        free(path);
-                        return;
-                }
-        if (!grow(&targets, &cap_targets, n_targets, sizeof(*targets))) {
-                free(path);
+        key = (struct target) { .path = path, .lineno = l->lineno };
+        seen = tfind(&key, &targets_seen, same_target);
+        t = seen == NULL ? malloc(sizeof(*t)) : NULL;
+        if (t != NULL && grow(&targets, &cap_targets, n_targets, sizeof(*targets))) {
+                *t = (struct target) { path, l->lineno, xstrdup(l->module), missing };
+                if (tsearch(t, &targets_seen, same_target) == NULL)
+                        oom = true;
+                targets[n_targets++] = t;
                 return;
         }
-        targets[n_targets++] = (struct target) { path, l->lineno, xstrdup(l->module), missing };
+        if (seen == NULL)
+                oom = true;
+        free(t);
+        free(path);
 }
 
 /* --- what the stacks do to a login --------------------------------------- */
@@ -1340,13 +1566,16 @@ static void add_target(const struct pamline *l, bool missing)
  */
 static enum pam_verdict run_stack(const struct stack *s, bool auth, struct pam_run run, unsigned char *lines)
 {
+        unsigned long before = pam_stack_steps;
         enum pam_verdict v = pam_stack_run(s->handlers, s->n_handlers, &run, lines);
 
-        if (v != STACK_LETS_IN || !auth)
-                return v;
-        run.setcred = true;
-        run.jump_is_ok = !libpam.debian;
-        return pam_stack_run(s->handlers, s->n_handlers, &run, lines);
+        if (v == STACK_LETS_IN && auth) {
+                run.setcred = true;
+                run.jump_is_ok = !libpam.debian;
+                v = pam_stack_run(s->handlers, s->n_handlers, &run, lines);
+        }
+        spend((pam_stack_steps - before) / 128);
+        return v;
 }
 
 /* Whether the stack lets nobody in when the line of handler `which` fails with PAM_SESSION_ERR. */
@@ -1416,6 +1645,13 @@ struct edge {
         unsigned types;
 };
 
+/* Where in nodes a name is. */
+struct place {
+        char *name;
+        size_t at;
+};
+
+static void *places;
 static struct node *nodes;
 static struct edge *edges;
 static size_t n_nodes, cap_nodes, n_edges, cap_edges;
@@ -1423,6 +1659,8 @@ static size_t n_nodes, cap_nodes, n_edges, cap_edges;
 /* The node of a name, made when there is none; n_nodes when out of memory. */
 static size_t node_of(const char *name)
 {
+        struct place key, *place, **seen;
+
         /* The same file by its path. */
         for (size_t i = 0; name[0] == '/' && i < libpam.n_conf; i++) {
                 size_t n = strlen(libpam.conf[i]);
@@ -1432,12 +1670,24 @@ static size_t node_of(const char *name)
                         break;
                 }
         }
-        for (size_t i = 0; i < n_nodes; i++)
-                if (strcmp(nodes[i].name, name) == 0)
-                        return i;
+        key.name = (char *) name;
+        seen = tfind(&key, &places, same_name);
+        if (seen != NULL)
+                return (*seen)->at;
         if (!grow(&nodes, &cap_nodes, n_nodes, sizeof(*nodes)))
                 return n_nodes;
-        nodes[n_nodes] = (struct node) { .name = xstrdup(name) };
+        place = malloc(sizeof(*place));
+        if (place == NULL) {
+                oom = true;
+                return n_nodes;
+        }
+        *place = (struct place) { xstrdup(name), n_nodes };
+        if (tsearch(place, &places, same_name) == NULL) {
+                oom = true;
+                forget_named(place);
+                return n_nodes;
+        }
+        nodes[n_nodes] = (struct node) { .name = place->name };
         return n_nodes++;
 }
 
@@ -1455,6 +1705,7 @@ static void read_includes(size_t i)
         if (f == NULL)
                 return;
         while (pam_assemble_line(f, buf, sizeof(buf), &phys, &first, &split) > 0) {
+                spend(1);
                 char *next = NULL, *t = pam_strtok(buf, &next), *control, *target;
                 unsigned types;
                 size_t to;
@@ -1518,6 +1769,7 @@ static void find_fragments(char *const *names, size_t n)
         }
         while (more) {
                 more = false;
+                spend(n_edges / 256);
                 for (size_t i = 0; i < n_edges; i++) {
                         unsigned types = edges[i].types & nodes[edges[i].from].reached;
 
@@ -1533,8 +1785,7 @@ static void find_fragments(char *const *names, size_t n)
 
 static void forget_nodes(void)
 {
-        for (size_t i = 0; i < n_nodes; i++)
-                free(nodes[i].name);
+        tdestroy(places, forget_named);
         free(nodes);
         free(edges);
 }
@@ -1561,6 +1812,7 @@ static bool optional_method(const char *service)
 
         if (strcmp(service, "fingerprint-auth") == 0 || strcmp(service, "smartcard-auth") == 0)
                 return true;
+        spend(n_nodes / 256);
         for (size_t i = 0; n > 0 && i < n_nodes; i++) {
                 const char *other = nodes[i].name;
 
@@ -2017,6 +2269,7 @@ struct matches {
 
 static void add_match(struct matches *m, const char *path)
 {
+        spend(10 + strlen(path));       /* all of them are held at once */
         if (grow(&m->paths, &m->cap, m->n, sizeof(*m->paths)))
                 m->paths[m->n++] = xstrdup(path);
 }
@@ -2187,10 +2440,9 @@ static void sshd_line(const char *path, int lineno, char *line, int depth)
  */
 static void sshd_file(const char *path, int depth)
 {
-        char *buf = NULL, *all = NULL, *cursor, *line;
-        size_t cap = 0, used = 0, room = 0;
+        char *all, *cursor, *line;
+        size_t len = 0, used = 0;
         int lineno = 0;
-        FILE *f;
 
         if (sshd_aborted)
                 return;
@@ -2205,41 +2457,31 @@ static void sshd_file(const char *path, int depth)
                 sshd_aborted = true;
                 return;
         }
-        f = fopen_in_root(path);
-        if (f == NULL) {
+        all = (char *) read_object(path, &len);
+        if (all == NULL) {
                 /* No sshd_config is no sshd; anything else is a file sshd reads and the audit did not. */
                 if (errno != ENOENT)
                         report(path, 0, NULL, ERROR, "cannot read: %s; it was not checked", strerror(errno));
                 return;
         }
-        while (getline(&buf, &cap, f) >= 0) {
-                char *cp = buf + strspn(buf, " \t\r");
-                size_t n = strlen(cp);
+        /* In place: what is kept of a line is no longer than it. */
+        for (size_t at = 0, end; at < len; at = end) {
+                char *newline = memchr(all + at, '\n', len - at);
+                size_t n;
 
-                if (used + n + 1 > room) {
-                        size_t want = (used + n + 1) * 2;
-                        char *grown = realloc(all, want);
-
-                        if (grown == NULL) {
-                                oom = true;
-                                break;
-                        }
-                        all = grown;
-                        room = want;
-                }
-                if (all == NULL)        /* not reachable: the first line grows it; for the analyser */
-                        break;
-                memcpy(all + used, cp, n);
+                end = newline != NULL ? (size_t) (newline - all) + 1 : len;
+                while (at < end && (all[at] == ' ' || all[at] == '\t' || all[at] == '\r'))
+                        at++;
+                n = strnlen(all + at, end - at);
+                memmove(all + used, all + at, n);
                 used += n;
         }
-        free(buf);
-        fclose(f);
-        if (all == NULL)
-                return;
         all[used] = '\0';
         cursor = all;
-        while ((line = strsep(&cursor, "\n")) != NULL)
+        while ((line = strsep(&cursor, "\n")) != NULL) {
+                spend(1);
                 sshd_line(path, ++lineno, line, depth);
+        }
         free(all);
 }
 
@@ -2250,10 +2492,7 @@ static void sshd_file(const char *path, int depth)
 
 static int compare_targets(const void *a, const void *b)
 {
-        const struct target *x = a, *y = b;
-        int r = strcmp(x->path, y->path);
-
-        return r != 0 ? r : x->lineno - y->lineno;
+        return same_target(*(struct target *const *) a, *(struct target *const *) b);
 }
 
 /* The whole file, its lines split in place; NULL when it cannot be read. */
@@ -2327,7 +2566,7 @@ static void diff_line(char mark, const char *text, bool last, bool final_newline
  */
 static unsigned migrate_file(size_t from, size_t to, unsigned *changed)
 {
-        const char *path = targets[from].path, *name = shown(path);
+        const char *path = targets[from]->path, *name = shown(path);
         char *data, **lines = NULL, **repl;
         size_t n = 0;
         bool final_newline = true;
@@ -2346,14 +2585,14 @@ static unsigned migrate_file(size_t from, size_t to, unsigned *changed)
                 return (unsigned) (to - from);
         }
         for (size_t t = from; t < to; t++) {
-                size_t i = (size_t) targets[t].lineno - 1;
-                int r = targets[t].lineno >= 1 && i < n ? slpam_migrate_line(lines[i], &repl[i]) : 0;
+                size_t i = (size_t) targets[t]->lineno - 1;
+                int r = targets[t]->lineno >= 1 && i < n ? slpam_migrate_line(lines[i], &repl[i]) : 0;
 
                 if (r == -2)
                         oom = true;
                 if (r != 1) {
                         fprintf(stderr, "%s:%d: %s: change it to pam_slinit.so by hand\n", name,
-                                targets[t].lineno,
+                                targets[t]->lineno,
                                 r == -1 ? "the module is on a continuation line" :
                                 "the file changed since it was read, or the line is not one --migrate can rewrite");
                         by_hand++;
@@ -2397,6 +2636,20 @@ static unsigned migrate_file(size_t from, size_t to, unsigned *changed)
         return by_hand;
 }
 
+static void forget_targets(void)
+{
+        tdestroy(targets_seen, forget_nothing);
+        targets_seen = NULL;
+        for (size_t i = 0; i < n_targets; i++) {
+                free(targets[i]->path);
+                free(targets[i]->module);
+                free(targets[i]);
+        }
+        free(targets);
+        targets = NULL;
+        n_targets = 0;
+}
+
 /* Every target, file by file. Returns the lines left for a person. */
 static unsigned migrate(unsigned *changed, unsigned *files)
 {
@@ -2407,17 +2660,12 @@ static unsigned migrate(unsigned *changed, unsigned *files)
         for (size_t from = 0, to; from < n_targets; from = to) {
                 unsigned before = *changed;
 
-                for (to = from + 1; to < n_targets && strcmp(targets[to].path, targets[from].path) == 0; to++)
+                for (to = from + 1; to < n_targets && strcmp(targets[to]->path, targets[from]->path) == 0; to++)
                         ;
                 by_hand += migrate_file(from, to, changed);
                 if (*changed > before)
                         (*files)++;
         }
-        for (size_t i = 0; i < n_targets; i++) {
-                free(targets[i].path);
-                free(targets[i].module);
-        }
-        free(targets);
         return by_hand;
 }
 
@@ -2444,35 +2692,59 @@ static void record_field_warning(void *userdata, const char *field, const char *
         report(w->path, 0, NULL, WARNING, "user record: %s: %s; pam_slinit.so leaves it out", field, why);
 }
 
-/* The uid of `user` in the audited system's /etc/passwd, or -1. */
-static long passwd_uid(const char *user)
+/* A user in the audited system's /etc/passwd. */
+struct user {
+        char *name;
+        long uid;
+};
+
+/* All of them, the first of a name. */
+static void *read_passwd(void)
 {
-        char *path, line[1024];
-        long uid = -1;
-        FILE *f;
+        char *path = rooted("/etc/passwd"), line[1024];
+        FILE *f = path != NULL ? fopen_in_root(path) : NULL;
+        void *users = NULL;
+        bool whole = true;
 
-        if (asprintf(&path, "%s/etc/passwd", strcmp(root, "/") == 0 ? "" : root) < 0)
-                return -1;
-        f = fopen_in_root(path);
-        free(path);
-        if (f == NULL)
-                return -1;
-        while (fgets(line, sizeof(line), f) != NULL) {
-                char *colon = strchr(line, ':'), *u;
+        if (f == NULL && path != NULL && errno != ENOENT)
+                report(path, 0, NULL, ERROR, "cannot read: %s; no user record was checked against it",
+                       strerror(errno));
+        while (f != NULL && fgets(line, sizeof(line), f) != NULL) {
+                char *colon = strchr(line, ':'), *uid;
+                bool start = whole;
+                struct user *u;
 
-                if (colon == NULL)
+                whole = strchr(line, '\n') != NULL;
+                if (!start || colon == NULL)
                         continue;
+                spend(1);
                 *colon = '\0';
-                if (strcmp(line, user) != 0)
-                        continue;
                 /* name:password:uid: */
-                u = strchr(colon + 1, ':');
-                if (u != NULL)
-                        uid = strtol(u + 1, NULL, 10);
-                break;
+                uid = strchr(colon + 1, ':');
+                u = malloc(sizeof(*u));
+                if (u == NULL) {
+                        oom = true;
+                        break;
+                }
+                *u = (struct user) { xstrdup(line), uid != NULL ? strtol(uid + 1, NULL, 10) : -1 };
+                if (tfind(u, &users, same_name) != NULL)
+                        forget_named(u);
+                else if (tsearch(u, &users, same_name) == NULL) {
+                        oom = true;
+                        forget_named(u);
+                }
         }
-        fclose(f);
-        return uid;
+        if (f != NULL)
+                fclose(f);
+        free(path);
+        return users;
+}
+
+static long passwd_uid(void *const *users, const char *name)
+{
+        struct user key = { .name = (char *) name }, **u = tfind(&key, users, same_name);
+
+        return u != NULL ? (*u)->uid : -1;
 }
 
 /* A small file under the root, trimmed at the first newline, or "". */
@@ -2495,7 +2767,7 @@ static void read_small(const char *rel, char *out, size_t n)
 }
 
 static void audit_record(const char *path, const char *user, uid_t owner, const char *machine_id,
-                         const char *hostname)
+                         const char *hostname, void *const *users)
 {
         struct record_report w = { path };
         struct slpam_user_record r;
@@ -2521,7 +2793,9 @@ static void audit_record(const char *path, const char *user, uid_t owner, const 
                 close(fd);
                 return;
         }
-        if (st.st_size > 0 && st.st_size <= (1 << 20) && (buf = malloc((size_t) st.st_size)) != NULL) {
+        if (st.st_size > 0 && st.st_size <= (1 << 20) && (buf = malloc((size_t) st.st_size)) == NULL)
+                oom = true;
+        if (buf != NULL) {
                 ssize_t n;
 
                 while (len < (size_t) st.st_size && (n = read(fd, buf + len, (size_t) st.st_size - len)) > 0)
@@ -2537,7 +2811,7 @@ static void audit_record(const char *path, const char *user, uid_t owner, const 
                        err[0] != '\0' ? err : strerror(-e));
                 return;
         }
-        uid = passwd_uid(user);
+        uid = passwd_uid(users, user);
         if (uid < 0)
                 report(path, 0, NULL, NOTE, "user record for '%s', who is not in /etc/passwd", user);
         else {
@@ -2581,8 +2855,9 @@ static void audit_record(const char *path, const char *user, uid_t owner, const 
 static void audit_userdb(void)
 {
         const char *prefix = strcmp(root, "/") == 0 ? "" : root;
-        char machine_id[64], hostname[256], *etc, **seen = NULL;
-        size_t n_seen = 0, cap_seen = 0;
+        char machine_id[64], hostname[256], *etc;
+        void *seen = NULL, *users = NULL;
+        bool have_users = false;
         struct stat st;
         uid_t owner = 0;
 
@@ -2609,7 +2884,7 @@ static void audit_userdb(void)
                 while ((e = readdir(dh)) != NULL) {
                         size_t len = strlen(e->d_name);
                         char *user, *path;
-                        bool shadowed = false;
+                        struct user *u;
 
                         if (len <= 5 || strcmp(e->d_name + len - 5, ".user") != 0 || e->d_name[0] == '.')
                                 continue;
@@ -2631,15 +2906,19 @@ static void audit_userdb(void)
                                 free(user);
                                 continue;
                         }
-                        for (size_t i = 0; i < n_seen && !shadowed; i++)
-                                shadowed = strcmp(seen[i], user) == 0;
-                        if (shadowed)
+                        if (tfind(&user, &seen, same_name) != NULL)
                                 report(path, 0, NULL, NOTE,
                                        "user record for '%s' is shadowed by one earlier in the search path", user);
                         else {
-                                audit_record(path, user, owner, machine_id, hostname);
-                                if (grow(&seen, &cap_seen, n_seen, sizeof(*seen)))
-                                        seen[n_seen++] = xstrdup(user);
+                                if (!have_users)
+                                        users = read_passwd();
+                                have_users = true;
+                                audit_record(path, user, owner, machine_id, hostname, &users);
+                                u = calloc(1, sizeof(*u));
+                                if (u != NULL)
+                                        u->name = xstrdup(user);
+                                if (u == NULL || tsearch(u, &seen, same_name) == NULL)
+                                        oom = true;
                         }
                         free(path);
                         free(user);
@@ -2647,9 +2926,8 @@ static void audit_userdb(void)
                 closedir(dh);
                 free(dir);
         }
-        for (size_t i = 0; i < n_seen; i++)
-                free(seen[i]);
-        free(seen);
+        tdestroy(seen, forget_named);
+        tdestroy(users, forget_named);
 }
 
 /* --- --json --------------------------------------------------------------- */
@@ -2705,6 +2983,12 @@ static void json_string(FILE *f, const char *s, size_t n)
         fputc('"', f);
 }
 
+/* The length of the service that starts at `at` in a finding's list. */
+static size_t service_length(const struct finding *f, size_t at)
+{
+        return (size_t) ((char *) memchr(f->services + at, '/', f->n_services - at) - (f->services + at));
+}
+
 static void json_findings(FILE *f, bool quiet, size_t n_services, unsigned checked, const size_t counts[3])
 {
         bool first = true;
@@ -2714,8 +2998,8 @@ static void json_findings(FILE *f, bool quiet, size_t n_services, unsigned check
         fprintf(f, ",\"services\":%zu,\"with_pam_slinit\":%u,\"errors\":%zu,\"warnings\":%zu,\"notes\":%zu,"
                    "\"findings\":[", n_services, checked, counts[ERROR], counts[WARNING], counts[NOTE]);
         for (size_t i = 0; i < n_findings; i++) {
-                const struct finding *fd = &findings[i];
-                const char *colon = strrchr(fd->where, ':'), *s;
+                const struct finding *fd = findings[i];
+                const char *colon = strrchr(fd->where, ':');
 
                 if (quiet && fd->level == NOTE)
                         continue;
@@ -2727,14 +3011,11 @@ static void json_findings(FILE *f, bool quiet, size_t n_services, unsigned check
                         level_names[fd->level]);
                 json_string(f, fd->message, strlen(fd->message));
                 fputs(",\"services\":[", f);
-                for (s = fd->services; *s != '\0';) {
-                        size_t len = strcspn(s, ",");
-
-                        if (s != fd->services)
+                for (size_t at = 1, len; at < fd->n_services; at += len + 1) {
+                        len = service_length(fd, at);
+                        if (at > 1)
                                 fputc(',', f);
-                        json_string(f, s, len);
-                        s += len;
-                        s += strspn(s, ", ");
+                        json_string(f, fd->services + at, len);
                 }
                 fputs("]}", f);
         }
@@ -2746,7 +3027,7 @@ static void json_findings(FILE *f, bool quiet, size_t n_services, unsigned check
 /* Findings in file order, then line order, so a file reads top to bottom. */
 static int compare_findings(const void *a, const void *b)
 {
-        const struct finding *x = a, *y = b;
+        const struct finding *x = *(struct finding *const *) a, *y = *(struct finding *const *) b;
         const char *cx = strrchr(x->where, ':'), *cy = strrchr(y->where, ':');
         size_t lx = (size_t) (cx - x->where), ly = (size_t) (cy - y->where);
         int r = strncmp(x->where, y->where, lx < ly ? lx : ly);
@@ -2788,7 +3069,7 @@ static bool leftover(const char *name)
 static char **services(size_t *count)
 {
         char **names = NULL;
-        size_t n = 0, cap = 0;
+        size_t n = 0, cap = 0, kept = 0;
 
         for (size_t d = 0; d < libpam.n_conf; d++) {
                 char *dir;
@@ -2802,13 +3083,7 @@ static char **services(size_t *count)
                 if (dh == NULL)
                         continue;
                 while ((e = readdir(dh)) != NULL) {
-                        bool seen = false;
-
                         if (leftover(e->d_name))
-                                continue;
-                        for (size_t i = 0; i < n && !seen; i++)
-                                seen = strcmp(names[i], e->d_name) == 0;
-                        if (seen)
                                 continue;
                         if (!grow(&names, &cap, n, sizeof(*names)))
                                 break;
@@ -2818,7 +3093,12 @@ static char **services(size_t *count)
         }
         if (n > 0)
                 qsort(names, n, sizeof(*names), compare_names);
-        *count = n;
+        for (size_t i = 0; i < n; i++)
+                if (kept > 0 && strcmp(names[kept - 1], names[i]) == 0)
+                        free(names[i]);
+                else
+                        names[kept++] = names[i];
+        *count = kept;
         return names;
 }
 
@@ -2963,21 +3243,23 @@ int main(int argc, char **argv)
         if (n_findings > 0)
                 qsort(findings, n_findings, sizeof(*findings), compare_findings);
         for (size_t i = 0; i < n_findings; i++) {
-                const struct finding *f = &findings[i];
+                const struct finding *f = findings[i];
 
                 counts[f->level]++;
                 if ((quiet && f->level == NOTE) || json)
                         continue;
                 fprintf(out, "%s: %s: %s", f->where, level_names[f->level], f->message);
-                if (*f->services != '\0')
-                        fprintf(out, " [%s]", f->services);
-                fputc('\n', out);
+                for (size_t at = 1, len; at < f->n_services; at += len + 1) {
+                        len = service_length(f, at);
+                        fprintf(out, "%s%.*s", at == 1 ? " [" : ", ", (int) len, f->services + at);
+                }
+                fputs(f->n_services > 0 ? "]\n" : "\n", out);
         }
         if (migrating) {
                 bool refused = locks_out, missing = false;
 
                 for (size_t i = 0; i < n_targets; i++)
-                        missing = missing || targets[i].missing;
+                        missing = missing || targets[i]->missing;
                 /* A patch that would leave no one able to log in is not printed. */
                 if (missing) {
                         fprintf(stderr, "slpam-audit: pam_slinit.so is not installed; %s\n",
@@ -2985,16 +3267,10 @@ int main(int argc, char **argv)
                                           "diff is printed: install it first" :
                                           "install it before applying the diff, or logins get no session");
                 }
-                if (refused) {
-                        for (size_t i = 0; i < n_targets; i++) {
-                                free(targets[i].path);
-                                free(targets[i].module);
-                        }
-                        free(targets);
-                        targets = NULL;
-                        n_targets = 0;
-                }
+                if (refused)
+                        forget_targets();
                 by_hand = migrate(&changed, &files);
+                forget_targets();
                 if (refused)
                         by_hand = 1;
                 else if (changed == 0 && by_hand == 0)
@@ -3021,10 +3297,12 @@ int main(int argc, char **argv)
                                "pam_elogind.so or pam_systemd.so, and were checked for that\n", candidates);
         }
 
+        tdestroy(findings_seen, forget_nothing);
         for (size_t i = 0; i < n_findings; i++) {
-                free(findings[i].where);
-                free(findings[i].message);
-                free(findings[i].services);
+                free(findings[i]->where);
+                free(findings[i]->message);
+                free(findings[i]->services);
+                free(findings[i]);
         }
         free(findings);
         for (size_t i = 0; i < n_services; i++)

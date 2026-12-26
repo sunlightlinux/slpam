@@ -95,6 +95,9 @@ enum pam_verdict {
 #define LINE_REACHED 1
 #define LINE_FAILS 2            /* a broken line, or pam_deny.so, whose control fails the stack over it */
 
+/* The steps all walks have taken. */
+extern unsigned long pam_stack_steps;
+
 /* `lines`, of n elements or NULL, has the LINE_ bits added. */
 enum pam_verdict pam_stack_run(const struct pam_handler *h, size_t n, const struct pam_run *run,
                                unsigned char *lines);

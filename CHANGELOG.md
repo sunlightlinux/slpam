@@ -157,6 +157,12 @@ reach all three outputs.
   `Include` on the running system, and so missed files the audited one
   reads. It also opened a device or a FIFO that stood in place of a file
   before looking at what it was.
+- `slpam-audit` could be kept busy for minutes, or made to take gigabytes,
+  by a small tree: includes that fan out in `sshd_config`, a module that
+  names one library a thousand times, a file with a large hole. The whole
+  run is bounded now, and one that would take too long exits 2, as does
+  one that runs out of memory: that could exit 0. A module whose function
+  is in a library of a library it needs is no longer said to lack it.
 - A login into an area that failed in a session which already existed
   (elogind) kept `HOME` in the area and `XDG_AREA`.
 - A VT that another session holds failed the login over Varlink, where

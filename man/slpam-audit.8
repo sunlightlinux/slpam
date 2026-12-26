@@ -532,6 +532,7 @@ what it says was not checked.
 Run the audit as root on a system whose
 .Pa sshd_config
 only root reads.
+So is one larger than 64 MiB.
 .Pp
 Each build of libpam looks for modules in the one directory it was
 configured with, and Debian's in a second one,
@@ -667,7 +668,8 @@ with
 .Fl -quiet
 or
 .Fl -json ) ,
-or memory ran out and the report is incomplete, or files are renamed so
+memory or file descriptors ran out, the files would take too long to read, as
+includes that fan out do, or files are renamed so
 fast that the kernel never resolves a link under
 .Ar dir .
 .El
