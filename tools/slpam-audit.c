@@ -796,10 +796,15 @@ static void find_libpam(void)
                 found = read_libpam(&libpam.elf);
         free(data);
         libpam.elf.data = NULL;
+        /* Beside one that is in order; without one, below. */
+        if (found && bad != NULL)
+                report(bad, 0, NULL,
+                       programs.order != 0 && !elf_same_kind(&libpam.elf, &programs) ? ERROR : WARNING,
+                       "libpam %s: a program that gets this one does not start", problem);
         if (found && programs.order != 0 && !elf_same_kind(&libpam.elf, &programs))
                 report(at, 0, NULL, WARNING,
-                       "this libpam is for another kind of machine than the programs here, and there is none for "
-                       "theirs: modules were looked for where this one does");
+                       "this libpam is for another kind of machine than the programs here, and none in order is "
+                       "for theirs: modules were looked for where this one does");
         else if (found && programs.order == 0 && kinds)
                 report(at, 0, NULL, NOTE,
                        "of the libpams here, for more than one kind of machine, this one was taken: there is no "

@@ -582,8 +582,10 @@ When the root has no module directory either, as in a copy of
 alone, every module is taken to be installed.
 All of that is said: an
 .Sy error
-when libpam is there and damaged, or a link to nothing, since no program
-that uses it starts; a
+when the libpam of the programs is damaged, or a link to nothing, since none
+that uses it starts, and a
+.Sy warning
+when that is another one; a
 .Sy warning
 when it is missing from a system with modules or programs, or does not say
 where its modules are; and a

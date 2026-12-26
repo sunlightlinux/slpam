@@ -73,6 +73,16 @@ object x86_64 "$r/usr/lib/security/pam_unix.so"
 object aarch64 "$r/usr/bin/login"
 expect 0 "warning: this libpam is for another kind"
 
+fresh "the libpam for the programs cut short and another in order"
+libpam x86_64 /usr/lib64
+truncate -s 200 "$r/usr/lib64/libpam.so.0"
+libpam aarch64 /usr/lib
+object aarch64 "$r/usr/lib/security/pam_unix.so"
+object x86_64 "$r/usr/bin/login"
+expect 1 "/usr/lib64/libpam.so.0:0: error: libpam is cut short"
+object aarch64 "$r/usr/bin/login"
+expect 0 "/usr/lib64/libpam.so.0:0: warning: libpam is cut short"
+
 fresh "a second libpam where Debian looks last"
 libpam x86_64 /usr/lib
 libpam x86_64 /usr/lib/x86_64-linux-gnu
