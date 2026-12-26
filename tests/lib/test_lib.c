@@ -1785,6 +1785,17 @@ static void test_is(void)
 
         other.sin_addr.s_addr = htonl(0x7f000002);
         CHECK_EQ(sd_is_socket_sockaddr(fd, SOCK_STREAM, (struct sockaddr *)&other, sizeof(other), 1), 0);
+
+        /* What is wrong with a call: the descriptor first, then the rest. */
+        CHECK_EQ(sd_is_socket(-1, -1, 0, -1), -EBADF);
+        CHECK_EQ(sd_is_socket(fd, -1, 0, -1), -EINVAL);
+        CHECK_EQ(sd_is_socket(fd, 0, -1, -1), -EINVAL);
+        CHECK_EQ(sd_is_socket_inet(-1, AF_UNIX, 0, -1, 0), -EBADF);
+        CHECK_EQ(sd_is_socket_unix(fd, -1, -1, NULL, 0), -EINVAL);
+        CHECK_EQ(sd_is_socket_sockaddr(-1, 0, NULL, 0, -1), -EBADF);
+        CHECK_EQ(sd_is_socket_sockaddr(fd, 0, NULL, 0, -1), -EINVAL);
+        CHECK_EQ(sd_is_socket_sockaddr(fd, 0, (struct sockaddr *)&in, 1, -1), -ENOBUFS);
+        CHECK_EQ(sd_is_socket_sockaddr(fd, 0, (struct sockaddr *)&sa, sizeof(sa), -1), -EPFNOSUPPORT);
         close(fd);
 }
 

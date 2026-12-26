@@ -288,8 +288,13 @@ static int socket_common(int fd, int type, int listening)
 {
         int v;
         socklen_t l;
-        int r = is_type(fd, S_IFSOCK, NULL);
+        int r;
 
+        if (fd < 0)
+                return -EBADF;
+        if (type < 0)
+                return -EINVAL;
+        r = is_type(fd, S_IFSOCK, NULL);
         if (r <= 0)
                 return r;
         if (type != 0) {
@@ -319,6 +324,8 @@ SL_PUBLIC int sd_is_socket(int fd, int family, int type, int listening)
         socklen_t l = sizeof(sa);
         int r;
 
+        if (fd < 0)
+                return -EBADF;
         if (family < 0)
                 return -EINVAL;
         r = socket_common(fd, type, listening);
@@ -338,6 +345,8 @@ SL_PUBLIC int sd_is_socket_inet(int fd, int family, int type, int listening, uin
         socklen_t l = sizeof(sa);
         int r;
 
+        if (fd < 0)
+                return -EBADF;
         if (family != 0 && family != AF_INET && family != AF_INET6)
                 return -EINVAL;
         r = socket_common(fd, type, listening);
@@ -369,8 +378,12 @@ SL_PUBLIC int sd_is_socket_sockaddr(int fd, int type, const struct sockaddr *add
         socklen_t l = sizeof(sa);
         int r;
 
-        if (!addr || addr_len < sizeof(sa_family_t))
+        if (fd < 0)
+                return -EBADF;
+        if (!addr)
                 return -EINVAL;
+        if (addr_len < sizeof(sa_family_t))
+                return -ENOBUFS;
         if (addr->sa_family != AF_INET && addr->sa_family != AF_INET6)
                 return -EPFNOSUPPORT;
         r = socket_common(fd, type, listening);

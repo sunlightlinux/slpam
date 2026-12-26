@@ -368,6 +368,14 @@ static void journal_and_daemon(const char *dir)
         int (*is_mq)(int, const char *) = (int (*)(int, const char *))sym("sd_is_mq");
         int (*is_fifo)(int, const char *) = (int (*)(int, const char *))sym("sd_is_fifo");
         int (*is_socket)(int, int, int, int) = (int (*)(int, int, int, int))sym("sd_is_socket");
+        int (*is_inet)(int, int, int, int, uint16_t) =
+                (int (*)(int, int, int, int, uint16_t))sym("sd_is_socket_inet");
+        int (*is_unix)(int, int, int, const char *, size_t) =
+                (int (*)(int, int, int, const char *, size_t))sym("sd_is_socket_unix");
+        int (*is_sockaddr)(int, int, const struct sockaddr *, unsigned, int) =
+                (int (*)(int, int, const struct sockaddr *, unsigned, int))sym("sd_is_socket_sockaddr");
+        struct sockaddr in = { .sa_family = AF_INET };
+        int inet_fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
         char pid[32], **names = NULL;
         uint64_t u = 0;
 
@@ -376,6 +384,27 @@ static void journal_and_daemon(const char *dir)
         J(is_fifo(-1, NULL));
         J(is_socket(log_fd, AF_UNIX, SOCK_DGRAM, -1));
         J(is_socket(log_fd, AF_UNIX, SOCK_STREAM, -1));
+        J(is_socket(log_fd, AF_UNIX, -1, -1));
+        J(is_socket(-1, -1, 0, -1));
+        J(is_socket(log_fd, -1, 0, -1));
+        J(is_inet(-1, AF_UNIX, 0, -1, 0));
+        J(is_inet(log_fd, AF_UNIX, 0, -1, 0));
+        J(is_inet(log_fd, 0, 0, -1, 0));
+        J(is_unix(-1, -1, -1, NULL, 0));
+        J(is_unix(log_fd, -1, -1, NULL, 0));
+        J(is_unix(log_fd, 0, -1, "", 0));
+        J(is_unix(log_fd, SOCK_DGRAM, 0, "/x", 0));
+        J(is_sockaddr(-1, 0, NULL, 0, -1));
+        J(is_sockaddr(log_fd, 0, NULL, 0, -1));
+        J(is_sockaddr(log_fd, 0, &in, 1, -1));
+        J(is_sockaddr(log_fd, 0, &in, sizeof(in), -1));
+        J(is_sockaddr(inet_fd, 0, &in, sizeof(sa_family_t), -1));
+        J(is_sockaddr(inet_fd, -1, &in, sizeof(in), -1));
+        J(is_sockaddr(inet_fd, SOCK_DGRAM, &in, sizeof(in), 0));
+        in.sa_family = AF_UNIX;
+        J(is_sockaddr(-1, 0, &in, sizeof(in), -1));
+        J(is_sockaddr(inet_fd, 0, &in, sizeof(in), -1));
+        close(inet_fd);
         unsetenv("NOTIFY_SOCKET");
         J(notify(0, "READY=1"));
         J(barrier(0, 1000));
