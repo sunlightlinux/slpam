@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 
 #include <errno.h>
+#include <poll.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -53,7 +54,8 @@ static void __attribute__((format(printf, 3, 4))) bus_error(pam_handle_t *handle
 }
 
 /*
- * Authentication and Hello, within timeout_ms, by hand.
+ * Authentication and Hello, until deadline, by hand. timeout_ms is what
+ * the deadline was made from, for the log.
  *
  * dbus_bus_register() would do both, but libdbus arms the timeout of a
  * call only once the message has gone out, and nothing goes out before
@@ -65,9 +67,9 @@ static void __attribute__((format(printf, 3, 4))) bus_error(pam_handle_t *handle
  * dbus_connection_read_write() at a time, and Hello is an ordinary call
  * with what is left of the deadline.
  */
-static bool bus_register(pam_handle_t *handle, DBusConnection *conn, int timeout_ms, bool quiet)
+static bool bus_register(pam_handle_t *handle, DBusConnection *conn, long long deadline, int timeout_ms,
+                         bool quiet)
 {
-        const long long deadline = now_ms() + timeout_ms;
         DBusMessage *m, *reply;
         DBusError err;
         const char *name;
@@ -129,21 +131,56 @@ static bool bus_register(pam_handle_t *handle, DBusConnection *conn, int timeout
  * secure_getenv(); this module does not read it at all.
  */
 /*
- * Whether the bus can take a connection now, without waiting. libdbus
- * connects with a blocking connect() and bounds nothing until after it:
- * when dbus-daemon has stopped accepting and its listen queue is full,
- * that connect() waits for ever, before the ten-second handshake bound
- * (bus_register) can start, and every login waits with it. A
- * non-blocking connect() to a unix socket with a full queue fails at once
- * with EAGAIN instead. libdbus cannot be handed this socket, so the probe
- * is closed and libdbus connects on its own: the window between the two
- * remains, but a queue that is already full is reported, not waited on.
- * false only for that case; anything else is left for libdbus to report.
+ * Whether the bus answers on fd, a connection of the probe's own: false
+ * when it has said nothing by deadline. "AUTH" with no mechanism asks a
+ * server which ones it has, before any authentication, and every one must
+ * answer. A connection that failed is an answer too: libdbus's will say
+ * how.
  */
-static bool bus_accepting(pam_handle_t *handle, bool quiet)
+static bool bus_answers(int fd, long long deadline)
+{
+        /* The NUL is the byte every client starts with. */
+        static const char hello[] = "\0AUTH\r\n";
+        char reply[64];
+
+        /* Seven bytes into an empty socket buffer: whole, or not at all. */
+        if (send(fd, hello, sizeof(hello) - 1, MSG_NOSIGNAL) < 0)
+                return true;
+        for (;;) {
+                struct pollfd p = { .fd = fd, .events = POLLIN };
+                long long left = deadline - now_ms();
+
+                if (recv(fd, reply, sizeof(reply), 0) >= 0 || (errno != EAGAIN && errno != EINTR))
+                        return true;
+                if (left <= 0)
+                        return false;
+                (void) poll(&p, 1, (int) left);
+        }
+}
+
+/*
+ * Whether the bus takes connections, by deadline. libdbus connects with a
+ * blocking connect() and bounds nothing until after it: when dbus-daemon
+ * has stopped accepting and its listen queue is full, that connect() waits
+ * for ever, before the ten-second handshake bound (bus_register) can
+ * start, and every login waits with it. A non-blocking connect() to a unix
+ * socket with a full queue fails at once with EAGAIN instead.
+ *
+ * That it succeeds is not enough. A place in the queue is taken until the
+ * connection is accepted, closed or not, so the probe may have had the
+ * last one, and libdbus's connect() would be the one to wait. So the probe
+ * waits for an answer: then it has been accepted, and by a bus that is
+ * running. libdbus cannot be handed this socket, so the probe is closed
+ * and libdbus connects on its own; a bus that stops between the two, with
+ * its queue filled by others, is what remains.
+ *
+ * false, logged, when the queue is full or no answer came; anything else
+ * is left for libdbus to report.
+ */
+static bool bus_accepting(pam_handle_t *handle, long long deadline, int timeout_ms, bool quiet)
 {
         struct sockaddr_un sa = { .sun_family = AF_UNIX };
-        bool abstract = false;
+        bool abstract = false, ok = true;
         socklen_t len;
         int fd, r;
 
@@ -163,19 +200,23 @@ static bool bus_accepting(pam_handle_t *handle, bool quiet)
         if (r < 0 && errno == EAGAIN) {
                 bus_error(handle, quiet, "the system bus is not accepting connections (its listen "
                                          "queue is full); not waiting for it");
-                close(fd);
-                return false;
+                ok = false;
+        } else if (r == 0 && !bus_answers(fd, deadline)) {
+                bus_error(handle, quiet, "the system bus did not complete authentication within %d ms",
+                          timeout_ms);
+                ok = false;
         }
         close(fd);
-        return true;
+        return ok;
 }
 
 DBusConnection *slpam_bus_open(pam_handle_t *handle, int timeout_ms, bool quiet)
 {
+        const long long deadline = now_ms() + timeout_ms;
         DBusError err;
         DBusConnection *conn;
 
-        if (!bus_accepting(handle, quiet))
+        if (!bus_accepting(handle, deadline, timeout_ms, quiet))
                 return NULL;
         dbus_error_init(&err);
         conn = dbus_connection_open_private(SLPAM_SYSTEM_BUS_ADDRESS, &err);
@@ -186,7 +227,7 @@ DBusConnection *slpam_bus_open(pam_handle_t *handle, int timeout_ms, bool quiet)
         }
         /* libdbus's default is to _exit() the process on disconnect. */
         dbus_connection_set_exit_on_disconnect(conn, FALSE);
-        if (!bus_register(handle, conn, timeout_ms, quiet)) {
+        if (!bus_register(handle, conn, deadline, timeout_ms, quiet)) {
                 dbus_connection_close(conn);
                 dbus_connection_unref(conn);
                 return NULL;

@@ -78,8 +78,9 @@ module is. The plan is in sldocs:
   it reads what systemd-cryptsetup leaves in root's keyring, and nothing
   on Sunlight puts it there (dracut's crypt module without systemd does
   not). Port it with whatever starts to.
-- **A connect() that blocks after the probe.** The full-queue probe
-  narrows the window, it does not close it: libdbus cannot take over a
+- **A connect() that blocks after the probe.** The probe, which waits
+  for the bus to answer it, narrows the window to a bus that stops just
+  then; it does not close it: libdbus cannot take over a
   socket the module connected. Closing it means connecting without
   libdbus (`dbus_connection_open` has no fd variant).
 

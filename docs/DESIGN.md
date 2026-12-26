@@ -459,10 +459,15 @@ with its leader.
   and blocking: once a wedged dbus-daemon's listen queue is full, it
   waits for ever. So the module first connects without blocking to the
   same socket and, if the kernel says the queue is full (`EAGAIN`),
-  fails the call at once. libdbus cannot take over that socket, so the
-  probe is closed and libdbus connects again; a queue that fills between
-  the two still blocks, but one already full is reported, not waited
-  on.
+  fails the call at once. A connection keeps its place in the queue until
+  it is accepted, closed or not, so a probe that got in may have taken the
+  last place, and libdbus's connect would wait for ever behind it. The
+  probe therefore also asks the bus which authentication mechanisms it
+  has (`AUTH`, which any server answers before authentication) and waits
+  for the answer, within the same ten seconds: a bus that answers has
+  accepted the probe and is running. libdbus cannot take over that socket,
+  so the probe is closed and libdbus connects again. What still blocks is
+  a bus that stops between the two with its queue filled by others.
 - **Control characters.** A newline, tab or DEL in any string the
   module sends (type, class, desktop, seat, tty, display, the remote user
   and host, the inhibit strings) is logged and left out, as invalid

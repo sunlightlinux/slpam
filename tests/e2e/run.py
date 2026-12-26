@@ -944,13 +944,9 @@ class NotTrusted(Case):
         self.assertLess(r.seconds, 20, "the login waited %.1f s on a bus that never answered" % r.seconds)
         self.assertGreater(r.seconds, 9, "gave up before the deadline")
 
-    def test_a_bus_whose_queue_is_full_does_not_hold_the_login(self):
-        # The ten seconds above bound the handshake, not libdbus's connect(),
-        # which blocks for as long as the bus's listen queue stays full: a
-        # dbus-daemon that stopped accepting fills it with the logins that
-        # give up. A module whose bus is a socket nobody accepts on, with
-        # its queue full, must fail the login at once (a probe connect()
-        # that does not block), not wait for ever.
+    def login_on_a_bus_nobody_accepts_on(self, free):
+        """A login whose bus is a socket nobody accepts on, with room for
+        `free` more connections in its listen queue."""
         d = tempfile.mkdtemp(prefix="slpam-q", dir="/tmp")  # short: sun_path, and libdbus's 99 bytes
         self.addCleanup(shutil.rmtree, d)
         sock = os.path.join(d, "bus")
@@ -959,36 +955,59 @@ class NotTrusted(Case):
         listener.bind(sock)
         listener.listen(0)
         queued = []
-        for _ in range(4):
+        while True:
             c = socket.socket(socket.AF_UNIX)
+            self.addCleanup(c.close)
             c.setblocking(False)
             try:
                 c.connect(sock)
             except BlockingIOError:
-                c.close()
                 break
             queued.append(c)
-            self.addCleanup(c.close)
+        self.assertTrue(queued, "could not fill the listen queue")
+        # Linux refuses a connection when there are more than the backlog
+        # in the queue, so each one more in the backlog is one more place.
+        listener.listen(free)
         module = os.path.join(BUILD, "pam_slinit_fullqueue.so")
         run(os.environ.get("MAKE", "make"), "-B", "-s", "-C", ROOT, "MODULE=" + module,
             "SYSTEM_BUS_ADDRESS=unix:path=" + sock, "USERDB_ROOT=" + USERDB,
             "VARLINK_LOGIN_ADDRESS=" + BUS.varlink, module)
         pamd = os.path.join(self.dir, "pam.d-queue")
-        os.makedirs(pamd)
+        os.makedirs(pamd, exist_ok=True)
         with open(os.path.join(pamd, "svc"), "w") as f:
             f.write("session required %s\n" % module)
         report = os.path.join(self.dir, "report-queue")
         started = time.monotonic()
-        proc = subprocess.run([os.path.join(BUILD, "pamapp"), USER, pamd, report, "--tty", "tty3"],
-                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                              timeout=60)
-        seconds = time.monotonic() - started
+        try:
+            proc = subprocess.run([os.path.join(BUILD, "pamapp"), USER, pamd, report, "--tty", "tty3"],
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, timeout=30)
+        except subprocess.TimeoutExpired:
+            self.fail("the login still waited after 30 s on a bus with %d free places in its queue" % free)
         with open(report) as f:
-            r = Login(proc.returncode, f.read(), [], b"", seconds)
-        self.assertTrue(queued, "could not fill the listen queue")
+            r = Login(proc.returncode, f.read(), [], b"", time.monotonic() - started)
         self.assertEqual(r.status, 0)
         self.assertNotEqual(r.opened, PAM_SUCCESS)
-        self.assertLess(seconds, 5, "the login waited %.1f s on a bus with a full queue" % seconds)
+        return r
+
+    def test_a_bus_whose_queue_is_full_does_not_hold_the_login(self):
+        # The ten seconds above bound the handshake, not libdbus's connect(),
+        # which blocks for as long as the bus's listen queue stays full: a
+        # dbus-daemon that stopped accepting fills it with the logins that
+        # give up. The module must fail the login at once (a probe connect()
+        # that does not block), not wait for ever.
+        r = self.login_on_a_bus_nobody_accepts_on(free=0)
+        self.assertLess(r.seconds, 5, "the login waited %.1f s on a bus with a full queue" % r.seconds)
+
+    def test_the_last_places_in_the_queue_of_a_wedged_bus(self):
+        # A connection that was closed keeps its place until it is
+        # accepted. With one place left the probe takes it, and libdbus's
+        # connect(), which has no bound, would wait for the next.
+        for free in (1, 2, 3):
+            with self.subTest(free=free):
+                r = self.login_on_a_bus_nobody_accepts_on(free)
+                self.assertGreater(r.seconds, 9, "gave up before the deadline")
+                self.assertLess(r.seconds, 15)
 
     def test_an_x_server_that_does_not_answer_holds_the_login_two_seconds(self):
         display = 7391
