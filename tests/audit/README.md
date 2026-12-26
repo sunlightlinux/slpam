@@ -27,6 +27,8 @@ Where the configuration comes from:
   would leave out, one shadowed, one for a user not in passwd;
   `userdb-perms.sh` makes one of them writable by others, which git
   cannot store.
+- `unreadable.sh`: a PAM file, `sshd_config`, an included file and its
+  directory that the audit may not read; also not something git can store.
 - `json.sh` runs `--json` on every fixture above: valid JSON, the text
   run's counts and exit status, and a file name that is not UTF-8.
 - `bad-session-args`: a `class=`, `type=` and `desktop=` the daemon

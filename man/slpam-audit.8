@@ -319,6 +319,15 @@ stacks are read for this as well as the
 and
 .Cm auth
 ones.
+A configuration file, or the directory of an sshd
+.Cm Include ,
+that exists and cannot be read is an
+.Sy error :
+what it says was not checked.
+Run the audit as root on a system whose
+.Pa sshd_config
+only root reads.
+.Pp
 When the root has no module directory at all, as in a copy of
 .Pa /etc
 alone, every module is taken to be installed.

@@ -529,7 +529,7 @@ static void load(const char *name, const char *type, const char *service, int de
         }
         f = fopen_in_root(path);
         if (f == NULL) {
-                report(path, 0, service, WARNING, "cannot read: %s", strerror(errno));
+                report(path, 0, service, ERROR, "cannot read: %s; it was not checked", strerror(errno));
                 free(path);
                 return;
         }
@@ -933,6 +933,13 @@ static const char *const guarded[] = {
 
 static void sshd_file(const char *path, int depth);
 
+/* For glob(): a directory that is not there matches nothing; one that cannot be read is told. */
+static int glob_failed(const char *path, int error)
+{
+        (void) path;
+        return error != ENOENT;
+}
+
 /* PermitUserEnvironment: sshd keeps the first value it reads (servconf.c). */
 static bool pue_seen;
 /* UsePAM, likewise the first: whether it is yes, and whether any line set it. */
@@ -981,10 +988,14 @@ static void sshd_line(const char *path, int lineno, char *line, int depth)
                                 oom = true;
                                 break;
                         }
-                        r = glob(pattern, 0, NULL, &g);
+                        r = glob(pattern, 0, glob_failed, &g);
                         if (r == 0)
                                 for (size_t k = 0; k < g.gl_pathc; k++)
                                         sshd_file(g.gl_pathv[k], depth + 1);
+                        else if (r == GLOB_ABORTED)
+                                report(path, lineno, NULL, ERROR,
+                                       "cannot read the directory of Include %s; what it includes was not "
+                                       "checked", av[i]);
                         else if (r != GLOB_NOMATCH) {
                                 report(path, lineno, NULL, WARNING, "Include %s cannot be read: sshd "
                                                                     "refuses to start with this configuration",
@@ -1056,8 +1067,12 @@ static void sshd_file(const char *path, int depth)
                 return;
         }
         f = fopen_in_root(path);
-        if (f == NULL)
+        if (f == NULL) {
+                /* No sshd_config is no sshd; anything else is a file sshd reads and the audit did not. */
+                if (errno != ENOENT)
+                        report(path, 0, NULL, ERROR, "cannot read: %s; it was not checked", strerror(errno));
                 return;
+        }
         while (getline(&buf, &cap, f) >= 0) {
                 char *cp = buf + strspn(buf, " \t\r");
                 size_t n = strlen(cp);
