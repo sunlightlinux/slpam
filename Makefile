@@ -373,6 +373,6 @@ clean:
 	rm -f $(TEST_VARLINK) $(TEST_VARLINK_SAN) $(TEST_UNIXSOCK) $(TEST_UNIXSOCK_SAN)
 	rm -f $(LIB) $(TEST_LIB) $(TEST_LIB_SAN)
 	rm -rf tests/fuzz/corpus
-	rm -rf tests/e2e/_build
+	rm -rf tests/e2e/_build tests/e2e/__pycache__
 
 .PHONY: all audit check check-lib lib test-lib install-elogind-compat fuzz fuzz-gcc integration test test-san test-audit e2e bench install lint-man clean
