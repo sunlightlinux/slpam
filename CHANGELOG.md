@@ -66,7 +66,20 @@ reach all three outputs.
 - `libslinit-login`: `sd_pid_notify_barrier()`,
   `sd_pid_notifyf_with_fds()` and `sd_pidfd_get_inode_id()`, sd-daemon
   calls newer than libelogind 252, each in the symbol node systemd gives
-  it (102 symbols in all).
+  it.
+- `libslinit-login`: `sd_notify()` and its relatives send to an `AF_VSOCK`
+  `NOTIFY_SOCKET` (`vsock:CID:PORT`, `vsock-stream:`, `vsock-dgram:`,
+  `vsock-seqpacket:`), by which a virtual machine tells its host that it
+  is up. A host that does not close within 10 seconds is `-ETIMEDOUT`;
+  systemd waits without a limit. Descriptors are not sent over it.
+- `libslinit-login`: `sd_journal_stream_fd_with_namespace()`, `-ENOSYS`
+  like `sd_journal_stream_fd()`, so that a program linked against systemd
+  256 or newer loads. The library has 103 symbols.
+- `make soak LOGIND=...` runs thousands of logins against a real
+  slinit-logind, over Varlink and D-Bus, closed, killed, refused and with
+  the daemon restarted under them, and fails if anything of them is left:
+  descriptors, memory, PAM data, records, bus objects, inhibitors or
+  cgroups. Not part of any other target (docs/TESTING.md).
 - `make bench` measures what `pam_open_session()` and
   `pam_close_session()` cost on each path through the module, against a
   stand-in login daemon. It is not a test.
@@ -186,6 +199,17 @@ reach all three outputs.
   errors.
 - `sd_listen_fds()` checks `LISTEN_PIDFDID`, and unsets it with the other
   `LISTEN_*` variables.
+- `libslinit-login`: a stray quote in a field of a login record
+  (`REMOTE_USER=a'b`) no longer hides the fields after it, and an empty
+  field is unset, as in libelogind: `sd_seat_get_active()` for a seat with
+  an empty `ACTIVE=` is `-ENODATA`, not the session `""`.
+- `libslinit-login`: numbers are read as libelogind reads them. `UID=010`
+  is an error, not user 10; `WATCHDOG_USEC=0x10` is 16, not an error.
+- `libslinit-login`: `sd_pid_notify()` for another process, from a uid not
+  mapped in its user namespace, sends the message without the credentials
+  instead of failing.
+- `libslinit-login`: `sd_is_socket*()` answer a negative type with
+  `-EINVAL`, and a bad descriptor with `-EBADF` whatever else is wrong.
 - `CPPFLAGS` reaches the module, the library and `slpam-audit`, and
   `LDFLAGS` the last two as well. A `-D_FORTIFY_SOURCE` set there was
   dropped.
@@ -220,6 +244,15 @@ reach all three outputs.
 - **`libslinit-login`: `sd_peer_get_*()` could answer for a pid that had
   been reused**, as another session or user. The peer is now held by a
   pidfd (Linux 6.5 and later), and one that is gone is `-ESRCH`.
+- **`libslinit-login`: a login record no login daemon wrote is refused.**
+  One with a NUL in it or that is not UTF-8 is `-EINVAL`, as in libelogind,
+  and so is one with a field set twice or a control character outside
+  quotes. Before, the last `ACTIVE=` or `UID=` won. These files tell
+  polkit who is active.
+- **`libslinit-login`: the owner of a process outside the caller's cgroup
+  namespace is no longer read from a file outside
+  `/run/systemd/sessions`.** A cgroup or seat name with `..` in it is
+  refused.
 
 ## 1.16.0 — 2026-12-18
 
