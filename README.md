@@ -180,6 +180,7 @@ make test            # session rules, options, capabilities, limits, OSC, areas,
 make test-san        # the same under ASan and UBSan
 make test-audit      # slpam-audit against the fixture trees in tests/audit
 make e2e             # the module in a real PAM application, against a mock daemon
+make bench           # what a login costs, in microseconds, against a stand-in daemon; not a test
 make integration LOGIND=...      # login(1) and sshd against slinit-logind, in Docker
 tests/integration/pam-elogind.sh LOGIND  # elogind's own pam_elogind.so against slinit-logind, in Docker
 tests/audit-differential/run.sh  # slpam-audit against libpam and sshd -T (root, in a container)
@@ -194,8 +195,8 @@ tests/lib/differential.sh LIBELOGIND  # libslinit-login against libelogind, answ
 with `SLPAM_E2E_LOGIND` or `SLPAM_E2E_ELOGIND` naming a daemon, and as
 root in a privileged container, it runs the same cases against the real
 slinit-logind or elogind. Nothing touches the machine's own `/etc/pam.d`
-or bus. CI runs all of it, except `make fuzz-gcc` (its `fuzz` job has
-clang) and `tests/lib/differential -p` (a live
+or bus. CI runs all of it, except `make bench`, `make fuzz-gcc` (its `fuzz` job
+has clang) and `tests/lib/differential -p` (a live
 system), on every pull request and every push to `main`, with gcc and
 clang, two static analysers and on musl. None of it shows a display manager or a console
 login on a real VT. [docs/TESTING.md](docs/TESTING.md) has what each

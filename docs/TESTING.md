@@ -92,6 +92,31 @@ and the Varlink socket's path compiled in, since neither is read from the
 environment. The socket path must be: by default it is the machine's own
 systemd-logind's, where a test login would register a real session.
 
+## What a login costs
+
+`make bench` (`tests/bench/run.py`) is not a test and no other target
+runs it. It logs in 500 times for each path through the module (Varlink,
+D-Bus, `class=none`, with a user record, with `debug`, on a terminal,
+with an inhibitor), each login a process of its own, and prints the
+minimum, p50, p95, p99 and maximum wall time of `pam_open_session()` and
+of `pam_close_session()`, and the p50 of the login process's CPU time. The
+dbus-daemon is a real one; `tests/bench/responder.c` answers for the login
+daemon with constants, since the Python mock takes longer than the module
+does. So the numbers are the module's own share, libpam's audit message
+included: what slinit-logind needs to make a session comes on top.
+
+All paths run three times in turn, and the p50 of each run is printed: a
+difference smaller than the spread of those says nothing. To compare two
+versions, name another checkout, whose module is then measured in turn
+with this one:
+
+```sh
+BENCH_AGAINST=/path/to/other/slpam BENCH_ONLY=dbus make bench
+```
+
+`BENCH_N` and `BENCH_RUNS` change the 500 and the 3. Run it in a
+container: the `debug` paths write to `/dev/log`.
+
 ## End to end, against the real daemons
 
 With `SLPAM_E2E_LOGIND` naming a slinit-logind binary, or

@@ -295,6 +295,12 @@ PYTHON ?= python3
 e2e:
 	MAKE='$(MAKE)' CC='$(CC)' $(PYTHON) tests/e2e/run.py
 
+# What the module costs a login, in microseconds: not a test, and not part
+# of any. BENCH_N, BENCH_RUNS, BENCH_ONLY and BENCH_AGAINST are read from the
+# environment; tests/bench/run.py describes them.
+bench:
+	MAKE='$(MAKE)' CC='$(CC)' PKGCONF='$(PKGCONF)' $(PYTHON) tests/bench/run.py
+
 # Logins through login(1) and sshd against slinit-logind, in a throwaway
 # privileged Docker container (it rewrites /etc/pam.d there):
 #   make integration LOGIND=/path/to/slinit-logind
@@ -363,4 +369,4 @@ clean:
 	rm -rf tests/fuzz/corpus
 	rm -rf tests/e2e/_build
 
-.PHONY: all audit check check-lib lib test-lib install-elogind-compat fuzz fuzz-gcc integration test test-san test-audit e2e install lint-man clean
+.PHONY: all audit check check-lib lib test-lib install-elogind-compat fuzz fuzz-gcc integration test test-san test-audit e2e bench install lint-man clean

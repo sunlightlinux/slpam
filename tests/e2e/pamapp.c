@@ -9,7 +9,7 @@
  *   pamapp USER CONFDIR REPORT [--tty T] [--rhost H] [--ruser U]
  *          [--display D] [--env K=V]... [--cycles N] [--flags F] [--opens N]
  *          [--leave 1] [--child R] [--linger 1] [--pause 1] [--setcred 1]
- *          [--endchild 1] [--service S] [--reopen 1] [--retry N]
+ *          [--endchild 1] [--service S] [--reopen 1] [--retry N] [--bench N]
  *
  * --service is the PAM service to start, instead of "svc".
  * --flags is passed to pam_open_session (PAM_SILENT is 0x8000); --opens
@@ -32,6 +32,10 @@
  * reported; --retry N calls pam_open_session() up to N times more while it
  * fails.
  *
+ * --bench N forks N processes one after the other, as sshd and su do for a
+ * login, and each logs in once: "time" and the nanoseconds of wall and of
+ * CPU time its pam_start, open and close took (tests/bench/run.py).
+ *
  * Arguments are passed through byte for byte, so a test can hand the
  * module a string that is not UTF-8.
  */
@@ -49,6 +53,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include <security/pam_appl.h>
 
@@ -157,10 +162,80 @@ static int open_fds(void)
 
 struct args {
         const char *user, *confdir, *tty, *rhost, *ruser, *display, *child, *service;
-        int leave, linger, pause, setcred, endchild;
+        int leave, linger, pause, setcred, endchild, bench;
         const char *env[32];
         int n_env, cycles, flags, opens, reopen, retry;
 };
+
+struct stamp {
+        long long wall, cpu;
+};
+
+static struct stamp stamp_now(void)
+{
+        struct timespec w, c;
+
+        clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &c);
+        clock_gettime(CLOCK_MONOTONIC, &w);
+        return (struct stamp) { w.tv_sec * 1000000000LL + w.tv_nsec, c.tv_sec * 1000000000LL + c.tv_nsec };
+}
+
+/* One login in this process, timed; only the libpam calls are inside the times. */
+static int timed_login(const struct args *a)
+{
+        struct pam_conv c = { conv, NULL };
+        struct stamp t[6];
+        pam_handle_t *h;
+        int r;
+
+        t[0] = stamp_now();
+        r = pam_start_confdir(a->service != NULL ? a->service : "svc", a->user, &c, a->confdir, &h);
+        t[1] = stamp_now();
+        if (r != PAM_SUCCESS)
+                return r;
+        if (a->tty != NULL)
+                pam_set_item(h, PAM_TTY, a->tty);
+        for (int i = 0; i < a->n_env; i++)
+                pam_putenv(h, a->env[i]);
+        t[2] = stamp_now();
+        r = pam_open_session(h, a->flags);
+        t[3] = stamp_now();
+        if (r == PAM_SUCCESS) {
+                t[4] = stamp_now();
+                r = pam_close_session(h, 0);
+                t[5] = stamp_now();
+        }
+        pam_end(h, r);
+        if (r == PAM_SUCCESS) {
+                fprintf(report, "time");
+                for (int i = 0; i < 6; i += 2)
+                        fprintf(report, " %lld %lld", t[i + 1].wall - t[i].wall, t[i + 1].cpu - t[i].cpu);
+                fprintf(report, "\n");
+        }
+        return r;
+}
+
+static int bench(const struct args *a)
+{
+        for (int i = 0; i < a->bench; i++) {
+                int status;
+                pid_t pid;
+
+                fflush(report);
+                pid = fork();
+                if (pid == 0) {
+                        int r = timed_login(a);
+
+                        fflush(report);
+                        _exit(r == PAM_SUCCESS ? 0 : 1);
+                }
+                if (pid < 0 || waitpid(pid, &status, 0) != pid || status != 0) {
+                        fprintf(report, "login %d failed\n", i);
+                        return 1;
+                }
+        }
+        return 0;
+}
 
 static int one_login(const struct args *a, int verbose)
 {
@@ -307,6 +382,8 @@ int main(int argc, char **argv)
                         a.linger = atoi(argv[i + 1]);
                 else if (strcmp(argv[i], "--leave") == 0)
                         a.leave = atoi(argv[i + 1]);
+                else if (strcmp(argv[i], "--bench") == 0)
+                        a.bench = atoi(argv[i + 1]);
                 else if (strcmp(argv[i], "--opens") == 0)
                         a.opens = atoi(argv[i + 1]);
                 else if (strcmp(argv[i], "--reopen") == 0)
@@ -319,6 +396,11 @@ int main(int argc, char **argv)
                         return 2;
         }
 
+        if (a.bench > 0) {
+                r = bench(&a);
+                fclose(report);
+                return r;
+        }
         if (a.cycles == 0)
                 r = one_login(&a, 1);
         for (int i = 0; i <= a.cycles && a.cycles > 0; i++) {
