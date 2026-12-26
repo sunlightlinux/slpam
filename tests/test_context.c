@@ -124,6 +124,22 @@ static void test_options(void)
                 expect_str("options unknown", "last warning", w.last, "cannot parse: debug=maybe");
         }
         {
+                /* An area that cannot be one is no answer; an empty one is. */
+                const char *argv[] = { "area=work", "area=../etc", "area=.." };
+                const char *empty[] = { "area=work", "area=" };
+                struct slpam_options o = { 0 };
+                struct warned w = { 0 };
+
+                slpam_options_parse(&o, 3, argv, 0, count_warning, &w);
+                expect_str("options bad area", "area", o.area, "work");
+                expect_int("options bad area warnings", w.n, 2);
+                slpam_options_parse(&o, 1, argv + 1, 0, NULL, NULL);
+                expect_str("options bad area alone", "area", o.area, NULL);
+                slpam_options_parse(&o, 2, empty, 0, count_warning, &w);
+                expect_str("options empty area", "area", o.area, "");
+                expect_int("options empty area warnings", w.n, 2);
+        }
+        {
                 /* Later wins; debug=no turns off an earlier debug; empty is a value. */
                 const char *argv[] = { "debug", "class=user", "debug=no", "class=", "desktop=a",
                                        "desktop=b" };

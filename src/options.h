@@ -29,7 +29,8 @@ struct slpam_options {
 
 /*
  * Told about each argument that is ignored: `arg` is the argument as
- * given, `why` a short reason ("unknown option", "cannot parse").
+ * given, `why` a short reason ("unknown option", "cannot parse",
+ * "not a valid area name").
  */
 typedef void (*slpam_options_warn_fn)(void *userdata, const char *arg, const char *why);
 

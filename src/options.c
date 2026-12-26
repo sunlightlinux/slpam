@@ -4,6 +4,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "area.h"
 #include "caps.h"
 #include "options.h"
 
@@ -91,6 +92,12 @@ void slpam_options_parse(struct slpam_options *o, int argc, const char *const *a
                 }
                 if ((v = value_of(arg, "default-capability-ambient-set")) != NULL) {
                         slpam_caps_parse(v, all_caps, &o->capability_ambient_set, warn_capability, &cw);
+                        continue;
+                }
+                /* Empty says no area. Another that cannot be one says nothing: the user record may. */
+                if ((v = value_of(arg, "area")) != NULL && *v != '\0' && !slpam_area_name_ok(v)) {
+                        if (warn != NULL)
+                                warn(userdata, arg, "not a valid area name");
                         continue;
                 }
                 for (size_t k = 0; k < sizeof(strings) / sizeof(strings[0]); k++)

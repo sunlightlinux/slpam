@@ -742,6 +742,9 @@ static void warn_option(void *userdata, const char *arg, const char *why)
 {
         const struct option_warning *w = userdata;
 
+        /* audit_service() says this one, with what it means for the login. */
+        if (strncmp(arg, "area=", 5) == 0)
+                return;
         report(w->line->file, w->line->lineno, w->service, WARNING,
                "pam_slinit.so: %s '%s', which the module ignores", why, arg);
 }
@@ -908,7 +911,7 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
                 if (area != NULL && *area != '\0' && !has_area)
                         report(slinit->file, slinit->lineno, service, WARNING,
                                "pam_slinit.so: area=%s is not the name of a directory in ~/Areas; "
-                               "the module ignores it and logs into the home directory", area);
+                               "the module ignores it and logs into the home directory, or the area the user record names", area);
                 if (o.inhibit != NULL && *o.inhibit != '\0' && !slpam_inhibit_known(o.inhibit))
                         report(slinit->file, slinit->lineno, service, WARNING,
                                "pam_slinit.so: inhibit=%s is not a ':'-separated list of what can be "

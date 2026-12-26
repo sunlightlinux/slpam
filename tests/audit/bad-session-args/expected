@@ -1,4 +1,4 @@
-/etc/pam.d/area:1: warning: pam_slinit.so: area=../x is not the name of a directory in ~/Areas; the module ignores it and logs into the home directory [area]
+/etc/pam.d/area:1: warning: pam_slinit.so: area=../x is not the name of a directory in ~/Areas; the module ignores it and logs into the home directory, or the area the user record names [area]
 /etc/pam.d/area:1: warning: pam_slinit.so: inhibit=shutdown:suspend is not a ':'-separated list of what can be inhibited (shutdown, sleep, idle, handle-power-key, ...): the lock is refused, and logins go on without it [area]
 /etc/pam.d/locked:1: note: pam_slinit.so is required: when slinit-logind cannot be reached nobody logs in through 'locked'; 'optional' lets the login go on unregistered [locked]
 /etc/pam.d/locked:1: error: pam_slinit.so: class=Admin is not a session class systemd-logind and slinit-logind accept (user, greeter, lock-screen, background, ...): CreateSession is refused, so every login through this line fails [locked]

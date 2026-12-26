@@ -741,6 +741,13 @@ class UserRecord(Case):
         os.makedirs(os.path.join(self.home, "Areas", "play"), exist_ok=True)
         r = self.login(options="area=play", fake_home=True)
         self.assertEqual(r.env.get("XDG_AREA"), "play")
+        # One that cannot be an area is ignored, not taken for "no area";
+        # that is what an empty one says, and what a bad XDG_AREA comes to.
+        r = self.login(options="area=../play", fake_home=True, capture_log=True)
+        self.assertEqual(r.env.get("XDG_AREA"), "work")
+        self.assertIn("not a valid area name: area=../play, ignoring", r.log)
+        self.assertNotIn("XDG_AREA", self.login(options="area=", fake_home=True).env)
+        self.assertNotIn("XDG_AREA", self.login(pamenv=["XDG_AREA=../play"], fake_home=True).env)
 
     def test_a_drop_in_further_down_is_found(self):
         d = os.path.join(USERDB, "usr", "lib", "userdb")

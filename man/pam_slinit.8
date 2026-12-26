@@ -269,7 +269,9 @@ becomes
 .Pa <runtime>/Areas/ Ns Ar area ,
 created if needed.
 Empty, it asks for no area, also when the user record has a
-.Sy defaultArea .
+.Sy defaultArea ;
+a name that cannot be a directory's is logged and ignored, and the
+record's applies.
 .It Cm inhibit= Ns Ar what
 A colon-separated list of
 .Ql shutdown ,
