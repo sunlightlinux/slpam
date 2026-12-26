@@ -10,6 +10,7 @@
  * "refuses" if SO_PASSRIGHTS was turned off on the socket before it and
  * "accepts" if not, then the path, an abstract one with '@' for its NUL.
  * It is the call that is seen, so an older kernel's refusal does not matter.
+ * SLPAM_OPENS names one for the files it opens with open().
  */
 
 #define _GNU_SOURCE
@@ -40,6 +41,28 @@ int getpwnam_r(const char *name, struct passwd *pw, char *buf, size_t len, struc
         if (r == 0 && *res != NULL && times != NULL && found++ >= atoi(times))
                 *res = NULL;
         return r;
+}
+
+int open(const char *file, int flags, ...);
+int open(const char *file, int flags, ...)
+{
+        static int (*real)(const char *, int, ...);
+        const char *path = getenv("SLPAM_OPENS");
+        FILE *f = path != NULL ? fopen(path, "ae") : NULL;
+        unsigned mode;
+        va_list ap;
+
+        if (real == NULL)
+                real = dlsym(RTLD_NEXT, "open");
+        if (f != NULL) {
+                fprintf(f, "%s\n", file);
+                fclose(f);
+        }
+        /* Read whether or not there is one, as libc's own passes it on. */
+        va_start(ap, flags);
+        mode = va_arg(ap, unsigned);
+        va_end(ap);
+        return real(file, flags, mode);
 }
 
 static void append(const char *format, va_list ap)

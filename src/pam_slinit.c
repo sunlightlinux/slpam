@@ -51,12 +51,14 @@ static void warn_option(void *userdata, const char *arg, const char *why)
         pam_syslog(userdata, LOG_WARNING, "%s: %s, ignoring", why, arg);
 }
 
-static void parse_args(pam_handle_t *handle, int argc, const char **argv, struct slpam_options *o)
+/* apply_caps: whether the capability sets will be used, or only read past, as at close. */
+static void parse_args(pam_handle_t *handle, int argc, const char **argv, bool apply_caps,
+                       struct slpam_options *o)
 {
         uint64_t all = 0;
 
         /* /proc is read only for a line that has a capability list on it. */
-        for (int i = 0; i < argc; i++)
+        for (int i = 0; apply_caps && i < argc; i++)
                 if (argv[i] != NULL && strncmp(argv[i], "default-capability-", 19) == 0) {
                         all = slpam_caps_all();
                         break;
@@ -81,6 +83,8 @@ static void parse_args(pam_handle_t *handle, int argc, const char **argv, struct
 static void apply_capabilities(pam_handle_t *handle, const struct slpam_options *o, uint64_t ambient,
                                uint64_t bounding)
 {
+        /* 0, which every set covers, when there is none to apply. */
+        const uint64_t all = bounding != SLPAM_CAPS_UNSET ? slpam_caps_all() : 0;
         int e;
 
         if (ambient != SLPAM_CAPS_UNSET && ambient != 0) {
@@ -93,7 +97,7 @@ static void apply_capabilities(pam_handle_t *handle, const struct slpam_options 
                         pam_syslog(handle, LOG_DEBUG, "ambient capabilities set to %#llx",
                                    (unsigned long long) ambient);
         }
-        if (bounding != SLPAM_CAPS_UNSET && (bounding & slpam_caps_all()) != slpam_caps_all()) {
+        if ((bounding & all) != all) {
                 e = slpam_caps_drop_bounding(bounding);
                 if (e < 0)
                         pam_syslog(handle, LOG_ERR, "cannot set the bounding capabilities, ignoring: %s",
@@ -888,7 +892,7 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags,
         DBusConnection *conn = NULL;
         int r;
 
-        parse_args(handle, argc, argv, &o);
+        parse_args(handle, argc, argv, true, &o);
 
         if (open_again(handle, &o, argc, argv))
                 return PAM_SUCCESS;
@@ -1119,7 +1123,7 @@ SLPAM_PUBLIC PAM_EXTERN int pam_sm_close_session(pam_handle_t *handle, int flags
         int r;
 
         (void) flags;
-        parse_args(handle, argc, argv, &o);
+        parse_args(handle, argc, argv, false, &o);
 
         /* The next open on this handle is a new one: the user record applies to it. */
         (void) pam_set_data(handle, SLPAM_DATA_APPLIED, NULL, NULL);

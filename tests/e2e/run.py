@@ -146,6 +146,7 @@ class Login:
         self.umask = self.nice = self.endchild = None
         self.log = ""                 # what the module logged, with capture_log
         self.connects = []            # the sockets it connected to, with capture_log
+        self.opens = []               # the files it opened with open(), likewise
         self.sigpipe = []             # after the open, then after the close
         self.rlimits = {}
         for line in report.splitlines():
@@ -265,9 +266,12 @@ class Case(unittest.TestCase):
         open(syslog, "w").close()
         sockets = os.path.join(self.dir, "sockets")
         open(sockets, "w").close()
+        opens = os.path.join(self.dir, "opens")
+        open(opens, "w").close()
         if capture_log:
             env["SLPAM_SYSLOG"] = syslog
             env["SLPAM_SOCKETS"] = sockets
+            env["SLPAM_OPENS"] = opens
         if fake_home or capture_log:
             env["LD_PRELOAD"] = os.path.join(BUILD, "getpw_shim.so")
         env.update(environ or {})
@@ -326,6 +330,8 @@ class Case(unittest.TestCase):
             login.log = f.read()
         with open(sockets, errors="surrogateescape") as f:
             login.connects = [line.split(" ", 1)[1] for line in f.read().splitlines()]
+        with open(opens, errors="surrogateescape") as f:
+            login.opens = f.read().splitlines()
         return login
 
 
@@ -1413,6 +1419,20 @@ class Capabilities(Case):
         self.assertFalse(r.caps["CapInh"] >> drop & 1)
         # The process's own sets are left alone.
         self.assertTrue(r.caps["CapEff"] >> drop & 1)
+
+    def test_the_last_capability_is_read_as_often_as_it_is_used(self):
+        # To read a "~" list, to see that the set takes something away, and
+        # to drop it. Not at close, which applies nothing. Counted over a
+        # login without a set: libcap-ng, below libpam, may read it too.
+        bnd, have = self.bounded(1)
+        reads = []
+        for options in ("", "default-capability-bounding-set=~" + CAP_NAMES[have[0]]):
+            r = self.login(options=options, capture_log=True)
+            self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+            self.assertIn(os.path.join(USERDB, "etc", "userdb", USER + ".user"), r.opens, "open() was not seen")
+            reads.append(r.opens.count("/proc/sys/kernel/cap_last_cap"))
+        self.assertEqual(r.caps["CapBnd"], bnd & ~(1 << have[0]))
+        self.assertEqual(reads[1] - reads[0], 3)
 
     def test_a_bounding_set_given_as_a_list_keeps_only_that(self):
         bnd, have = self.bounded(2)
