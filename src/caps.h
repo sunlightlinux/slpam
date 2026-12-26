@@ -66,6 +66,9 @@ bool slpam_uid_is_regular(uid_t uid);
 /* Every capability the running kernel knows, as a mask. */
 uint64_t slpam_caps_all(void);
 
+/* The capabilities that are ambient now. */
+uint64_t slpam_caps_ambient(void);
+
 /*
  * Makes `set` the ambient set, as systemd's capability_ambient_set_apply():
  * capabilities not in the bounding set are left out, the rest are added

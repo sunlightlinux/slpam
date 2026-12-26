@@ -129,7 +129,7 @@ either.
 | Field | In such a record |
 |---|---|
 | `capabilityBoundingSet` | Taken from the module's `default-capability-bounding-set=`, if any: what neither has not is gone. |
-| `capabilityAmbientSet` | Raises nothing. Takes from the module's `default-capability-ambient-set=`, if any. |
+| `capabilityAmbientSet` | Raises nothing. Takes from the module's `default-capability-ambient-set=`, or without one from what is ambient already (`pam_cap`): what it does not name is lowered. |
 | `umask` | Its bits are added to the umask in force. |
 | `resourceLimits` | Each value applies where it is below the one in force. |
 | `niceLevel` | Applies above 0 (a lower priority). |

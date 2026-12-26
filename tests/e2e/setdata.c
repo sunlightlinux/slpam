@@ -3,18 +3,37 @@
 /*
  * A PAM module for the end-to-end tests that does what a module earlier in
  * the stack does to give a session resource limits: pam_set_data() with
- * the names pam_systemd reads. Each argument is NAME=VALUE. Two names stand
- * for pam_umask and pam_limits: umask=OCTAL, and nofile=N, the soft limit.
+ * the names pam_systemd reads. Each argument is NAME=VALUE. Three names stand
+ * for pam_umask, pam_limits and pam_cap: umask=OCTAL, nofile=N, the soft
+ * limit, and ambient=N, a capability to make inheritable and ambient.
  */
 
 #define _GNU_SOURCE
 
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 
 #include <security/pam_modules.h>
+
+/* <linux/capability.h>'s v3 ABI, as in src/caps.c. */
+static int raise_ambient(unsigned long c)
+{
+        struct { uint32_t version; int pid; } h = { 0x20080522, 0 };
+        struct { uint32_t effective, permitted, inheritable; } d[2];
+
+        if (c > 63 || syscall(SYS_capget, &h, d) < 0)
+                return -1;
+        d[c / 32].inheritable |= UINT32_C(1) << c % 32;
+        if (syscall(SYS_capset, &h, d) < 0)
+                return -1;
+        return prctl(47 /* PR_CAP_AMBIENT */, 2 /* RAISE */, c, 0, 0);
+}
 
 static void cleanup(pam_handle_t *handle, void *data, int status)
 {
@@ -43,6 +62,11 @@ PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags, int argc, co
                                 return PAM_SESSION_ERR;
                         rl.rlim_cur = strtoul(eq + 1, NULL, 10);
                         if (setrlimit(RLIMIT_NOFILE, &rl) < 0)
+                                return PAM_SESSION_ERR;
+                        continue;
+                }
+                if (strncmp(argv[i], "ambient=", 8) == 0) {
+                        if (raise_ambient(strtoul(eq + 1, NULL, 10)) < 0)
                                 return PAM_SESSION_ERR;
                         continue;
                 }

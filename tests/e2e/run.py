@@ -852,6 +852,31 @@ class UserRecord(Case):
         r = self.login(options=line)
         self.assertEqual((r.caps["CapBnd"], r.caps["CapAmb"]), (1 << a | 1 << b, 1 << a))
 
+    def test_a_record_that_only_restricts_and_what_is_ambient_already(self):
+        # pam_cap, ahead of the module, made `had` ambient. The login ends
+        # with no ambient capability it has not without the record, and
+        # with none the record does not name.
+        if os.geteuid() != 0:
+            self.skipTest("changing capability sets needs root")
+        had, line, other = [b for b in range(64) if self.login().caps["CapBnd"] >> b & 1][:3]
+        stack = ["ambient=%d" % had]
+        lines = {given: "default-capability-ambient-set=%s" % ",".join(map(str, given)) if given else ""
+                 for given in ((), (line,), (had, line))}
+        alone = {given: self.login(options=options, data=stack) for given, options in lines.items()}
+        for given, options in lines.items():
+            without = alone[given]
+            self.assertEqual(without.caps["CapAmb"], sum(1 << b for b in given or (had,)))
+            for named in ((), (other,), (line,), (had,), (had, line, other)):
+                self.record({"uid": "0", "capabilityAmbientSet": [str(b) for b in named]})
+                r = self.login(options=options, data=stack)
+                what = "the line gives %r, the record names %r" % (given, named)
+                self.assertEqual(r.opened, PAM_SUCCESS, what)
+                self.assertEqual(r.caps["CapAmb"], without.caps["CapAmb"] & sum(1 << b for b in named), what)
+                self.assertEqual(r.caps["CapInh"] & ~without.caps["CapInh"], 0, what)
+            # A record that restricts something else leaves it as it is.
+            self.record({"uid": "0", "umask": 0o077})
+            self.assertEqual(self.login(options=options, data=stack).caps["CapAmb"], without.caps["CapAmb"])
+
     def test_what_homed_notes_of_this_machine(self):
         # "binding" and "status" have a member for each machine, by its id.
         here, other = "0123456789abcdef0123456789abcdef", "f" * 32

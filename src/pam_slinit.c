@@ -79,6 +79,9 @@ static void parse_args(pam_handle_t *handle, int argc, const char **argv, bool a
  * a display manager's worker do not), and which replaces whatever pam_cap
  * put in the inheritable set. Sunlight has no user@.service, so the
  * default would be a no-op at best.
+ *
+ * SLPAM_CAPS_UNSET leaves a set as it is; an empty ambient set lowers
+ * whatever is ambient.
  */
 static void apply_capabilities(pam_handle_t *handle, const struct slpam_options *o, uint64_t ambient,
                                uint64_t bounding)
@@ -87,7 +90,7 @@ static void apply_capabilities(pam_handle_t *handle, const struct slpam_options 
         const uint64_t all = bounding != SLPAM_CAPS_UNSET ? slpam_caps_all() : 0;
         int e;
 
-        if (ambient != SLPAM_CAPS_UNSET && ambient != 0) {
+        if (ambient != SLPAM_CAPS_UNSET) {
                 ambient &= bounding;
                 e = slpam_caps_apply_ambient(ambient);
                 if (e < 0)
@@ -422,17 +425,28 @@ static void apply_process_settings(pam_handle_t *handle, const struct slpam_opti
                                 pam_syslog(handle, LOG_DEBUG, "nice level %d from the user record",
                                            rec->nice_level);
                 }
-                if (rec->restrict_only) {
-                        /* SLPAM_CAPS_UNSET is every bit: a set not given takes nothing from the other. */
-                        bounding &= rec->capability_bounding_set;
-                        /* Only out of the line's own ambient set; without one, none is raised. */
-                        if (ambient != SLPAM_CAPS_UNSET)
-                                ambient &= rec->capability_ambient_set;
-                } else {
+                if (!rec->restrict_only) {
                         if (rec->capability_ambient_set != SLPAM_CAPS_UNSET)
                                 ambient = rec->capability_ambient_set;
                         if (rec->capability_bounding_set != SLPAM_CAPS_UNSET)
                                 bounding = rec->capability_bounding_set;
+                }
+        }
+        /* An empty ambient set is none given, as in pam_systemd: what is ambient stays. */
+        if (ambient == 0)
+                ambient = SLPAM_CAPS_UNSET;
+        if (rec != NULL && rec->restrict_only) {
+                /* SLPAM_CAPS_UNSET is every bit: a set not given takes nothing from the other. */
+                bounding &= rec->capability_bounding_set;
+                /*
+                 * Out of what the login has without the record: the line's
+                 * set, or what pam_cap or the application made ambient.
+                 * Nothing left of it is an empty set to apply, not none.
+                 */
+                if (rec->capability_ambient_set != SLPAM_CAPS_UNSET) {
+                        if (ambient == SLPAM_CAPS_UNSET)
+                                ambient = slpam_caps_ambient();
+                        ambient &= rec->capability_ambient_set;
                 }
         }
         apply_capabilities(handle, o, ambient, bounding);

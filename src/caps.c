@@ -223,6 +223,17 @@ static int caps_set(const struct cap_sets *s)
         return 0;
 }
 
+uint64_t slpam_caps_ambient(void)
+{
+        uint64_t set = 0;
+        int last = last_cap();
+
+        for (int c = 0; c <= last; c++)
+                if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_IS_SET, (unsigned long) c, 0, 0) == 1)
+                        set |= UINT64_C(1) << c;
+        return set;
+}
+
 int slpam_caps_apply_ambient(uint64_t set)
 {
         int last = last_cap(), r;
