@@ -259,3 +259,22 @@ bool slpam_context_incomplete_ignored(const struct slpam_context *c)
 {
         return c->incomplete && strcmp(c->session_class, "user-incomplete") != 0;
 }
+
+const char *slpam_escape(char *buf, size_t size, const char *s)
+{
+        size_t n = 0;
+
+        for (const unsigned char *p = (const unsigned char *) s; *p != '\0'; p++) {
+                /* Room for one more escape, "..." and the NUL. */
+                if (n + 4 + 3 + 1 > size) {
+                        strcpy(buf + n, "...");
+                        return buf;
+                }
+                if (*p < ' ' || *p >= 0x7f || *p == '\\')
+                        n += (size_t) sprintf(buf + n, "\\x%02x", *p);
+                else
+                        buf[n++] = (char) *p;
+        }
+        buf[n] = '\0';
+        return buf;
+}

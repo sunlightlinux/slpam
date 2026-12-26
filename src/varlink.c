@@ -127,7 +127,8 @@ static int open_socket(pam_handle_t *handle, bool debug, bool quiet)
 }
 
 /*
- * Sends msg (len bytes, its NUL included) and reads one reply into *rep.
+ * Sends msg (len bytes, its NUL included) and reads one reply into *rep,
+ * zeroed unless CALL_OK, but for rep->lost with CALL_FAILED.
  * The daemon acts on a call only once it has its NUL, so until the last
  * byte has gone out a failure is CALL_ABSENT; after that it is
  * CALL_FAILED, unless the kernel says the call was never read.
@@ -150,6 +151,7 @@ static int call(pam_handle_t *handle, bool debug, const char *method, const char
         char err[128];
         int fd, r = CALL_FAILED, e;
 
+        memset(rep, 0, sizeof(*rep));
         if (again && lost->deadline - now_ms() < SLPAM_REPEAT_MIN_MS)
                 return CALL_ABSENT;
         fd = open_socket(handle, debug, again);
@@ -418,8 +420,20 @@ int slpam_varlink_create_session(pam_handle_t *handle, bool debug, struct slpam_
                         return SLPAM_CREATE_NO_VARLINK;
                 if (r == CALL_UNREAD)
                         return SLPAM_CREATE_UNREAD;
-                if (r == CALL_FAILED)
+                if (r == CALL_FAILED) {
+                        /* A reply that names a session, and is no use otherwise: nobody else knows of it. */
+                        if (rep.lost != NULL) {
+                                const bool release = slpam_session_id_releasable(rep.lost);
+                                char esc[128];
+
+                                pam_syslog(handle, LOG_ERR, "the login cannot use session '%s', %sreleasing it",
+                                           slpam_escape(esc, sizeof(esc), rep.lost), release ? "" : "not ");
+                                if (release)
+                                        (void) slpam_varlink_release_session(handle, debug, rep.lost);
+                                slpam_varlink_reply_clear(&rep);
+                        }
                         return SLPAM_CREATE_FAILED;
+                }
 
                 if (rep.error == NULL) {
                         out->id = rep.id;
@@ -511,7 +525,10 @@ int slpam_varlink_release_session(pam_handle_t *handle, bool debug, const char *
         }
         r = PAM_SUCCESS;
         if (rep.error != NULL) {
-                pam_syslog(handle, LOG_ERR, "ReleaseSession %s failed: %s", id, rep.error);
+                char esc[128];
+
+                pam_syslog(handle, LOG_ERR, "ReleaseSession %s failed: %s", slpam_escape(esc, sizeof(esc), id),
+                           rep.error);
                 r = PAM_SESSION_ERR;
         }
         slpam_varlink_reply_clear(&rep);

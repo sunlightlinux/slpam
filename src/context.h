@@ -173,4 +173,11 @@ uint32_t slpam_parse_vtnr(const char *s);
  */
 uint32_t slpam_vtnr_from_stat(const char *stat);
 
+/*
+ * s, for the log, in buf (size bytes): what is not printable ASCII, and a
+ * backslash, as \xNN, and "..." at the end when it does not fit. For a
+ * string nobody has checked, which could otherwise start a line of its own.
+ */
+const char *slpam_escape(char *buf, size_t size, const char *s);
+
 #endif

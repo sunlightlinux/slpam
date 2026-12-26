@@ -183,7 +183,15 @@ static void test_session_reply(void)
                 r.id = (char *) "untouched";
                 EXPECT(parse(bad[i], true, &r) == -EINVAL, "accepted: %s", bad[i]);
                 EXPECT(r.id == NULL && r.error == NULL, "a refused reply left fields set: %s", bad[i]);
+                slpam_varlink_reply_clear(&r);
         }
+        /* The id of the session such a reply made is kept, to release it. */
+        EXPECT(parse("{\"parameters\":{\"Id\":\"c-3\",\"RuntimePath\":\"/r\",\"UID\":1}}", true, &r) == -EINVAL &&
+               r.lost != NULL && strcmp(r.lost, "c-3") == 0, "the id is lost with a bad id");
+        slpam_varlink_reply_clear(&r);
+        EXPECT(parse("{\"parameters\":{\"Id\":\"c3\"}}", true, &r) == -EINVAL &&
+               r.lost != NULL && strcmp(r.lost, "c3") == 0, "the id is lost with a missing field");
+        slpam_varlink_reply_clear(&r);
         /* With continues false, and an unknown member, it is still a reply. */
         EXPECT(parse("{\"parameters\":{\"Id\":\"c3\",\"RuntimePath\":\"/r\",\"UID\":1},\"continues\":false,"
                      "\"x\":{}}", true, &r) == 0, "continues false");
@@ -243,7 +251,11 @@ static void test_session_id(void)
                slpam_varlink_session_id_ok("Ab9"), "valid ids");
         EXPECT(!slpam_varlink_session_id_ok(NULL) && !slpam_varlink_session_id_ok("") &&
                !slpam_varlink_session_id_ok("c_1") && !slpam_varlink_session_id_ok("c 1") &&
-               !slpam_varlink_session_id_ok("\xc3\xa9"), "invalid ids");
+               !slpam_varlink_session_id_ok("\xc3\xa9") && !slpam_varlink_session_id_ok("self") &&
+               !slpam_varlink_session_id_ok("auto"), "invalid ids");
+        EXPECT(slpam_session_id_releasable("c-1") && slpam_session_id_releasable("selfie") &&
+               !slpam_session_id_releasable("") && !slpam_session_id_releasable(NULL) &&
+               !slpam_session_id_releasable("self") && !slpam_session_id_releasable("auto"), "ids to release");
 }
 
 int main(void)

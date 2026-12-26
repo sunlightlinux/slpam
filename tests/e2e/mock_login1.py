@@ -23,6 +23,7 @@ MODE is how CreateSession answers:
     otheruid    a session that belongs to another user
     noruntime   a runtime directory that does not exist
     badid       as ok, but the session id is MOCK_ID
+    badidexisting  as badid, for a session that already existed
 
 With VARLINK_SOCKET, it also serves io.systemd.Login there, as
 systemd-logind does on /run/systemd/io.systemd.Login, recording each call
@@ -55,7 +56,8 @@ as "varlink.<Method>". VARLINK_MODE is how CreateSession answers:
     garbage     answers with something that is not JSON
     huge        answers with 100 KiB and no end
     queuefull   accepts nothing, its listen queue full
-    badid       a session id that is not one
+    badid       as ok, but the session id is MOCK_ID, by default c-9, not one
+    badruntime  as ok, but the runtime path is not absolute
     strictdevices  as ok, but an ExtraDeviceAccess entry that is not an id
                 (letters, digits, '-', '_', '.', at most 64) is
                 InvalidParameter, as slinit-logind refuses it
@@ -156,12 +158,12 @@ class Error(dbus.DBusException):
 class Manager(dbus.service.Object):
     def reply(self, uid, tty):
         on_seat = MODE == "seat" and tty.startswith("tty")
-        return (os.environ.get("MOCK_ID", "") if MODE == "badid" else "c7", dbus.ObjectPath("/org/freedesktop/login1/session/c7"),
+        return (os.environ.get("MOCK_ID", "") if MODE.startswith("badid") else "c7", dbus.ObjectPath("/org/freedesktop/login1/session/c7"),
                 "/nonexistent/slpam" if MODE == "noruntime" else RUNTIME,
                 session_fifo() if MODE in ("fifo", "fifoexisting") else placeholder_fd(),
                 dbus.UInt32(uid + 1 if MODE == "otheruid" else uid),
                 "seat0" if on_seat else "", dbus.UInt32(3 if on_seat else 0),
-                MODE == "fifoexisting")
+                MODE in ("fifoexisting", "badidexisting"))
 
     def refuse(self, props=(), cls=""):
         # elogind 252 and systemd-logind before v256 know these classes only.
@@ -278,7 +280,8 @@ def vl_create(conn, p):
             pass
         return
     on_seat = p.get("TTY", "").startswith("tty")
-    reply = {"Id": "c-9" if VLMODE == "badid" else "c9", "RuntimePath": RUNTIME, "UID": p["UID"],
+    reply = {"Id": os.environ.get("MOCK_ID", "c-9") if VLMODE == "badid" else "c9",
+             "RuntimePath": "run" if VLMODE == "badruntime" else RUNTIME, "UID": p["UID"],
              "Class": p.get("Class"), "Type": p.get("Type")}
     if on_seat:
         reply.update(Seat="seat0", VTNr=3)

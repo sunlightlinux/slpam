@@ -334,6 +334,27 @@ class Case(unittest.TestCase):
             login.opens = f.read().splitlines()
         return login
 
+    def bad_ids(self, release, **how):
+        """Logins whose daemon names the session with each of BAD_IDS."""
+        for bad, released in BAD_IDS:
+            with self.subTest(bad):
+                r = self.login(mock_env={"MOCK_ID": bad}, capture_log=True, **how)
+                self.assertEqual(r.status, 0)
+                self.assertNotEqual(r.opened, PAM_SUCCESS)
+                self.assertNotIn("XDG_SESSION_ID", r.env)
+                self.assertEqual([c["id"] for c in r.calls if "ReleaseSession" in c["call"]],
+                                 [bad] if released else [])
+                self.assertEqual(len(r.called(release)), int(released))
+                # What the daemon said, on one line of the log and no longer than a line.
+                self.assertIn("'%s" % bad.replace("\n", "\\x0a")[:60], r.log)
+                self.assertNotIn("c7\nx", r.log)
+                self.assertNotIn("c" * 200, r.log)
+                self.assertEqual(len(set(r.fds)), 1, "fds leaked: %s" % r.fds)
+
+
+BAD_IDS = (("../c7", True), ("c7 x", True), ("c7=1", True), ("c7\nx", True), ("c" * 65, True),
+           ("c" * 300, False), ("", False), ("self", False), ("auto", False))
+
 
 class Registration(Case):
     def test_console_login(self):
@@ -510,13 +531,17 @@ class Registration(Case):
         self.assertEqual(closed, before)
 
     def test_a_session_id_that_is_not_one_fails_the_login(self):
-        for bad in ("", "../c7", "c7 x", "c7=1", "c" * 65):
-            with self.subTest(bad):
-                r = self.login(mode="badid", mock_env={"MOCK_ID": bad})
-                self.assertNotEqual(r.opened, PAM_SUCCESS)
-                self.assertNotIn("XDG_SESSION_ID", r.env)
-                self.assertEqual(r.called("ReleaseSession"), [])
-                self.assertEqual(len(set(r.fds)), 1, "fds leaked: %s" % r.fds)
+        # The session was made, and nobody else knows of it, so it is
+        # released by the id it came with, unless that is empty, self or
+        # auto, which a logind reads as the caller's session or its user's,
+        # or is too long to send back.
+        self.bad_ids("ReleaseSession", mode="badid")
+
+    def test_an_existing_session_with_a_bad_id_is_not_released(self):
+        r = self.login(mode="badidexisting", mock_env={"MOCK_ID": "c-7"}, capture_log=True)
+        self.assertNotEqual(r.opened, PAM_SUCCESS)
+        self.assertEqual(r.called("ReleaseSession"), [])
+        self.assertIn("c-7", r.log)
 
     def test_an_old_logind_keeps_its_session_fifo_until_logout(self):
         # A logind before v258 (elogind) ends the session when the FIFO it
@@ -2307,9 +2332,12 @@ class Varlink(Case):
         self.assertLess(r.seconds, 10)
 
     def test_a_session_id_that_is_not_one_fails_the_login(self):
-        r = self.login(varlink="badid")
+        self.bad_ids("varlink.ReleaseSession", varlink="badid")
+
+    def test_a_session_whose_reply_cannot_be_used_is_released(self):
+        r = self.login(varlink="badruntime")
         self.assertNotEqual(r.opened, PAM_SUCCESS)
-        self.assertNotIn("XDG_SESSION_ID", r.env)
+        self.assertEqual([c["id"] for c in r.called("varlink.ReleaseSession")], ["c9"])
 
     def test_a_full_listen_queue_is_dbus_at_once(self):
         # Nothing was sent, so nothing can have been created: D-Bus is safe.

@@ -534,8 +534,11 @@ static void fuzz_varlink(const char *data, size_t len)
                 if (e < 0) {
                         CHECK(r.error == NULL && r.id == NULL && r.runtime == NULL && r.seat == NULL &&
                               r.parameter == NULL);
+                        CHECK(r.lost == NULL || (session && e == -EINVAL));
+                        slpam_varlink_reply_clear(&r);
                         continue;
                 }
+                CHECK(r.lost == NULL);
                 CHECK(r.error == NULL || r.error[0] != '\0');
                 if (r.error == NULL && session) {
                         CHECK(slpam_varlink_session_id_ok(r.id));

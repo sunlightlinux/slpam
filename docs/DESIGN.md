@@ -433,7 +433,12 @@ When Varlink is used, and what each answer means:
   closed without an answer, a reply that is not JSON, larger than 64 KiB
   or without what it must carry: the login fails, logged, as a D-Bus call
   that times out fails it. The daemon may have created the session, and
-  trying D-Bus could create a second one for the same login.
+  trying D-Bus could create a second one for the same login. When the
+  reply names the session and only the rest of it (or the form of the id)
+  is wrong, that session is released by that id, over the same interface;
+  so is one whose id is not valid in a D-Bus reply, unless it existed
+  before. An empty id, `self` and `auto` are never sent: a logind reads
+  them as the caller's session or its user's, not as the one just made.
 
 How the session was created is kept in the handle
 (`slinit.session-varlink`). At close a session created over Varlink is

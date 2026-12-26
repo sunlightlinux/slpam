@@ -563,6 +563,26 @@ static void test_daemon_accepts(void)
                         printf("FAIL desktop %s accepted\n", show(desktops_bad[i])), failures++;
 }
 
+static void test_escape(void)
+{
+        static const struct { const char *in, *want; } cases[] = {
+                { "", "" },
+                { "c-3", "c-3" },
+                { "c7\nx\\", "c7\\x0ax\\x5c" },
+                { "\x7f\xc3\xa9", "\\x7f\\xc3\\xa9" },
+                { "123456789012345678901234567890", "1234567890123..." },
+                { "\n\n\n\n\n\n", "\\x0a\\x0a\\x0a\\x0a..." },
+        };
+
+        for (size_t i = 0; i < SLPAM_TEST_N(cases); i++) {
+                char out[20];
+
+                slpam_escape(out, sizeof(out), cases[i].in);
+                if (strcmp(out, cases[i].want) != 0)
+                        printf("FAIL escape = %s, want %s\n", out, cases[i].want), failures++;
+        }
+}
+
 static void test_bus_unix_socket(void)
 {
         static const struct { const char *in, *want; bool abstract; } cases[] = {
@@ -1282,6 +1302,7 @@ int main(void)
         test_user_record();
         test_class_fallback();
         test_bus_unix_socket();
+        test_escape();
 
         if (failures == 0)
                 printf("ok: %zu table cases, options, capabilities, resources, osc, area and migrate\n", sizeof(cases) / sizeof(cases[0]) +

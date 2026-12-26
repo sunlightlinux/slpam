@@ -520,7 +520,15 @@ int slpam_login1_create_session(pam_handle_t *handle, DBusConnection *conn,
          * one for the caller's own session.
          */
         if (!slpam_varlink_session_id_ok(id)) {
+                /* Nobody else knows the session exists: release it now, if its id can be sent. */
+                const bool release = !existing && slpam_session_id_releasable(id);
+                char esc[128];
+
                 pam_syslog(handle, LOG_ERR, "cannot read the CreateSession reply: the session id is not valid");
+                pam_syslog(handle, LOG_ERR, "the login cannot use session '%s', %sreleasing it",
+                           slpam_escape(esc, sizeof(esc), id), release ? "" : "not ");
+                if (release)
+                        (void) slpam_login1_release_session(handle, conn, id);
                 slpam_session_clear(out);
                 dbus_message_unref(reply);
                 return SLPAM_CREATE_FAILED;
@@ -562,7 +570,10 @@ int slpam_login1_release_session(pam_handle_t *handle, DBusConnection *conn, con
         reply = dbus_connection_send_with_reply_and_block(conn, m, SLPAM_CALL_TIMEOUT_MS, &err);
         dbus_message_unref(m);
         if (reply == NULL) {
-                pam_syslog(handle, LOG_ERR, "ReleaseSession %s failed: %s", id, err.message);
+                char esc[128];
+
+                pam_syslog(handle, LOG_ERR, "ReleaseSession %s failed: %s", slpam_escape(esc, sizeof(esc), id),
+                           err.message);
                 dbus_error_free(&err);
                 return PAM_SESSION_ERR;
         }

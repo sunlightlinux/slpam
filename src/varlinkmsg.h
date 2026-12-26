@@ -82,13 +82,19 @@ struct slpam_varlink_reply {
         char *seat;             /* NULL when the session has none */
         uint32_t uid;
         uint32_t vtnr;
+        /*
+         * The one field a refused reply may leave, with -EINVAL: the Id of a
+         * session that was made and that this login cannot use, for the
+         * caller to log and, if slpam_session_id_releasable(), release.
+         */
+        char *lost;
 };
 
 void slpam_varlink_reply_clear(struct slpam_varlink_reply *r);
 
 /*
  * Reads one reply: text[0..len), without its NUL. 0 with *out filled, or
- * -EINVAL (err says why), -E2BIG, -ENOMEM with *out zeroed.
+ * -EINVAL (err says why), -E2BIG, -ENOMEM with *out zeroed but for lost.
  *
  * The reply must be an object; "error", when present, a string;
  * "parameters", when present and not null, an object. A reply that sets
@@ -106,7 +112,20 @@ void slpam_varlink_reply_clear(struct slpam_varlink_reply *r);
 int slpam_varlink_parse_reply(const char *text, size_t len, bool session,
                               struct slpam_varlink_reply *out, char *err, size_t errlen);
 
-/* A session id as systemd-logind makes them: 1 to 64 ASCII letters and digits. */
+/*
+ * A session id as systemd-logind makes them: 1 to 64 ASCII letters and
+ * digits, and not self or auto, which a logind reads as the caller's own
+ * session and as its user's.
+ */
 bool slpam_varlink_session_id_ok(const char *id);
+
+/*
+ * Whether ReleaseSession may be sent an id that is not one, to end the
+ * session a daemon has just made under it. The daemon gets back what it
+ * sent, and one that does not know it says so. Not when it is empty, self
+ * or auto: that names another session than the one meant. Not over 255
+ * bytes either, which is no id but a daemon gone wrong.
+ */
+bool slpam_session_id_releasable(const char *id);
 
 #endif

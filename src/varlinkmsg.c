@@ -253,14 +253,21 @@ void slpam_varlink_reply_clear(struct slpam_varlink_reply *r)
         free(r->id);
         free(r->runtime);
         free(r->seat);
+        free(r->lost);
         memset(r, 0, sizeof(*r));
+}
+
+bool slpam_session_id_releasable(const char *id)
+{
+        return id != NULL && *id != '\0' && strcmp(id, "self") != 0 && strcmp(id, "auto") != 0 &&
+               strlen(id) <= 255;
 }
 
 bool slpam_varlink_session_id_ok(const char *id)
 {
         size_t n = 0;
 
-        if (id == NULL)
+        if (!slpam_session_id_releasable(id))
                 return false;
         for (const char *p = id; *p != '\0'; p++, n++)
                 if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9')))
@@ -335,6 +342,7 @@ int slpam_varlink_parse_reply(const char *text, size_t len, bool session,
         struct slpam_varlink_reply r = { 0 };
         struct slpam_json *root = NULL;
         const struct slpam_json *v, *params;
+        char *lost = NULL;
         bool b;
         int e;
 
@@ -377,11 +385,18 @@ int slpam_varlink_parse_reply(const char *text, size_t len, bool session,
                 goto out;
         }
         e = session ? parse_session(params, &r, err, errlen) : 0;
+        if (e == -EINVAL) {
+                const char *id = slpam_json_string(slpam_json_get(params, "Id"));
+
+                /* Out of memory, it is only not released: its leader's end ends it. */
+                lost = id != NULL ? strdup(id) : NULL;
+        }
 out:
         slpam_json_free(root);
-        if (e < 0)
+        if (e < 0) {
                 slpam_varlink_reply_clear(&r);
-        else
+                out->lost = lost;
+        } else
                 *out = r;
         return e;
 }
