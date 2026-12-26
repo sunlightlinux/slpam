@@ -37,6 +37,9 @@ functions ported from Linux-PAM 1.5.3 under Linux-PAM's licence (see
 differential test could find. `sshd_config` is read by
 `tools/sshconf.c`, four functions ported from OpenSSH 9.6p1 for the same
 reason. `tests/audit-differential` checks both against the real readers.
+What libpam then makes of a stack, the actions, jumps and substacks, is
+`tools/pamstack.c`: handlers in, a verdict out, written from libpam's
+behaviour and compared with it by the same tests.
 `tools/migrate.c` is `--migrate`: the one change a pam.d line needs to
 move from `pam_elogind.so` or `pam_systemd.so` to `pam_slinit.so`, kept
 pure so it can be tested and fuzzed without a tree.

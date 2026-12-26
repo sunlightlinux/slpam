@@ -46,6 +46,7 @@
 #include "../src/userrecord.h"
 #include "migrate.h"
 #include "pamconf.h"
+#include "pamstack.h"
 #include "sshconf.h"
 
 #define MAX_DEPTH 16       /* include nesting, as Linux-PAM's own limit is about */
@@ -158,6 +159,9 @@ static void report(const char *file, int line, const char *service, enum level l
                         char *more;
 
                         free(message);
+                        /* An error for one of them is an error. */
+                        if (f->level < level)
+                                f->level = level;
                         if (service == NULL || listed(f->services, service))
                                 return;
                         if (asprintf(&more, "%s, %s", f->services, service) < 0) {
@@ -274,14 +278,29 @@ struct pamline {
         bool dash;      /* "-session": no complaint if the module is missing */
         char *control;
         char *module;   /* the basename */
+        char *path;     /* the module as the line names it */
+        size_t handler; /* its place in the stack's handlers */
         char *args[MAX_TOKENS];
         int nargs;
 };
 
+/* Where a handler comes from and, for a line libpam fails, what is wrong with it. */
+struct origin {
+        char *file;
+        int lineno;
+        char *problem;  /* NULL when nothing is, or when it was reported where it was found */
+        bool slinit;    /* pam_slinit.so itself */
+};
+
 struct stack {
-        struct pamline *lines;
+        struct pamline *lines;          /* what registers and conflicts: no "-" line without its module */
         size_t n, cap;
-        size_t seen;    /* lines of the type read, skipped "-" lines included */
+        struct pam_handler *handlers;   /* what libpam runs, all of it */
+        size_t n_handlers, cap_handlers;
+        struct origin *origins;         /* one for each handler */
+        size_t n_origins, cap_origins;
+        bool unusable;                  /* libpam gives up on the service, or the audit did on the
+                                         * stack; reported where it happened */
 };
 
 static void stack_free(struct stack *s)
@@ -290,12 +309,18 @@ static void stack_free(struct stack *s)
                 free(s->lines[i].file);
                 free(s->lines[i].control);
                 free(s->lines[i].module);
+                free(s->lines[i].path);
                 for (int k = 0; k < s->lines[i].nargs; k++)
                         free(s->lines[i].args[k]);
         }
         free(s->lines);
-        s->lines = NULL;
-        s->n = s->cap = s->seen = 0;
+        for (size_t i = 0; i < s->n_origins; i++) {
+                free(s->origins[i].file);
+                free(s->origins[i].problem);
+        }
+        free(s->origins);
+        free(s->handlers);
+        *s = (struct stack) { 0 };
 }
 
 /*
@@ -332,91 +357,46 @@ static const char *basename_of(const char *path)
         return slash != NULL ? slash + 1 : path;
 }
 
-static void load(const char *name, const char *type, const char *service, int depth,
-                 struct stack *out, const char *from, int from_line);
-
-/* libpam's names for what a module can return, in its order (_pam_token_returns). */
-static const char *const pam_returns[] = {
-        "success", "open_err", "symbol_err", "service_err", "system_err", "buf_err", "perm_denied",
-        "auth_err", "cred_insufficient", "authinfo_unavail", "user_unknown", "maxtries",
-        "new_authtok_reqd", "acct_expired", "session_err", "cred_unavail", "cred_expired", "cred_err",
-        "no_module_data", "conv_err", "authtok_err", "authtok_recover_err", "authtok_lock_busy",
-        "authtok_disable_aging", "try_again", "ignore", "abort", "authtok_expired", "module_unknown",
-        "bad_item", "conv_again", "incomplete", "default",
+/* Where distributions keep modules; libpam knows one of them, or two on Debian. */
+static const char *const module_dirs[] = {
+        "/usr/lib/security", "/lib/security", "/usr/lib64/security", "/lib64/security",
+        "/usr/lib/x86_64-linux-gnu/security", "/usr/lib/aarch64-linux-gnu/security",
+        "/usr/lib/i386-linux-gnu/security", "/usr/lib/arm-linux-gnueabihf/security",
+        "/usr/lib/arm-linux-gnueabi/security", "/usr/lib/riscv64-linux-gnu/security",
+        "/usr/lib/powerpc64le-linux-gnu/security", "/usr/lib/s390x-linux-gnu/security",
 };
 
 /*
- * What a line with this control does to its stack when it returns `result`,
- * as _pam_parse_control and the dispatcher have it: the four keywords, or
- * value=action pairs, where "ignore", "reset" and a jump count do not fail
- * and an unset value does. 1 fails the stack, 0 does not, -1 a control
- * libpam cannot parse, whose line fails whatever the module returns.
+ * Debian's libpam, known by /etc/debian_version, differs from Linux-PAM's
+ * in what a jump does to pam_setcred().
  */
-static int control_verdict(const char *control, const char *result)
+static bool debian_libpam;
+
+/* Whether dir, and in it name unless that is NULL, exists under the root. */
+static bool under_root(const char *dir, const char *name)
 {
-        enum { UNSET = -1, IGNORED, FAILS };
-        int action = UNSET, fallback = UNSET, pairs = 0;
-        const char *p = control;
+        struct stat st;
+        char *path;
+        bool r;
 
-        if (strcasecmp(control, "required") == 0 || strcasecmp(control, "requisite") == 0)
-                return strcmp(result, "success") != 0;
-        if (strcasecmp(control, "optional") == 0 || strcasecmp(control, "sufficient") == 0)
+        if (asprintf(&path, "%s%s%s%s", strcmp(root, "/") == 0 ? "" : root, dir, name != NULL ? "/" : "",
+                     name != NULL ? name : "") < 0) {
+                oom = true;
                 return false;
-        for (;;) {
-                static const struct {
-                        const char *name;
-                        int effect;
-                } actions[] = { { "ignore", IGNORED }, { "ok", FAILS }, { "done", FAILS },
-                                { "bad", FAILS }, { "die", FAILS }, { "reset", IGNORED } };
-                const char *value = NULL;
-                int effect = UNSET;
-
-                p += strspn(p, " \t\n\v\f\r");
-                if (*p == '\0') {
-                        /* "[]" sets nothing, so every value is bad. */
-                        if (pairs == 0)
-                                return -1;
-                        break;
-                }
-                pairs++;
-                for (size_t i = 0; i < sizeof(pam_returns) / sizeof(pam_returns[0]) && value == NULL; i++)
-                        if (strncmp(p, pam_returns[i], strlen(pam_returns[i])) == 0)
-                                value = pam_returns[i];
-                if (value == NULL)
-                        return -1;
-                p += strlen(value);
-                p += strspn(p, " \t\n\v\f\r");
-                if (*p++ != '=')
-                        return -1;
-                p += strspn(p, " \t\n\v\f\r");
-                for (size_t i = 0; i < sizeof(actions) / sizeof(actions[0]) && effect == UNSET; i++)
-                        if (strncmp(p, actions[i].name, strlen(actions[i].name)) == 0) {
-                                effect = actions[i].effect;
-                                p += strlen(actions[i].name);
-                        }
-                if (effect == UNSET) {
-                        size_t digits = strspn(p, "0123456789");
-
-                        /* A jump of 0 is refused. */
-                        if (digits == 0 || strspn(p, "0") == digits)
-                                return -1;
-                        p += digits;
-                        effect = IGNORED;
-                }
-                if (strcmp(value, result) == 0)
-                        action = effect;
-                else if (strcmp(value, "default") == 0)
-                        fallback = effect;
         }
-        if (action == UNSET)
-                action = fallback;
-        return action != IGNORED;
+        r = stat_in_root(path, &st) == 0 && (name != NULL || S_ISDIR(st.st_mode));
+        free(path);
+        return r;
 }
 
-/* Whether such a line fails the login over `result`. */
-static bool control_fails(const char *control, const char *result)
+static bool module_found(const char *module)
 {
-        return control_verdict(control, result) != 0;
+        if (module[0] == '/')
+                return under_root("", module + 1);
+        for (size_t i = 0; i < sizeof(module_dirs) / sizeof(module_dirs[0]); i++)
+                if (under_root(module_dirs[i], module))
+                        return true;
+        return false;
 }
 
 /*
@@ -428,51 +408,12 @@ static bool control_fails(const char *control, const char *result)
  */
 static int module_installed(const char *module)
 {
-        static const char *const dirs[] = {
-                "/usr/lib/security", "/lib/security", "/usr/lib64/security", "/lib64/security",
-                "/usr/lib/x86_64-linux-gnu/security", "/usr/lib/aarch64-linux-gnu/security",
-                "/usr/lib/i386-linux-gnu/security", "/usr/lib/arm-linux-gnueabihf/security",
-                "/usr/lib/arm-linux-gnueabi/security", "/usr/lib/riscv64-linux-gnu/security",
-                "/usr/lib/powerpc64le-linux-gnu/security", "/usr/lib/s390x-linux-gnu/security",
-        };
-        const char *prefix = strcmp(root, "/") == 0 ? "" : root;
-        bool any_dir = false;
-        struct stat st;
-        char *path;
-
-        if (module[0] == '/') {
-                char *slash;
-                int r = -1;
-
-                if (asprintf(&path, "%s%s", prefix, module) < 0)
-                        return -1;
-                if (stat_in_root(path, &st) == 0)
-                        r = 1;
-                else if ((slash = strrchr(path, '/')) != NULL) {
-                        /* Missing from a directory that exists: missing. Otherwise unknown. */
-                        *slash = '\0';
-                        if (stat_in_root(path, &st) == 0 && S_ISDIR(st.st_mode))
-                                r = 0;
-                }
-                free(path);
-                return r;
-        }
-        for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
-                if (asprintf(&path, "%s%s", prefix, dirs[i]) < 0)
-                        return -1;
-                if (stat_in_root(path, &st) == 0 && S_ISDIR(st.st_mode)) {
-                        any_dir = true;
-                        free(path);
-                        if (asprintf(&path, "%s%s/%s", prefix, dirs[i], module) < 0)
-                                return -1;
-                        if (stat_in_root(path, &st) == 0) {
-                                free(path);
-                                return 1;
-                        }
-                }
-                free(path);
-        }
-        return any_dir ? 0 : -1;
+        if (module_found(module))
+                return 1;
+        for (size_t i = 0; i < sizeof(module_dirs) / sizeof(module_dirs[0]); i++)
+                if (under_root(module_dirs[i], NULL))
+                        return 0;
+        return -1;
 }
 
 static void add_line(struct stack *out, const char *file, int lineno, bool dash, const char *control,
@@ -489,60 +430,131 @@ static void add_line(struct stack *out, const char *file, int lineno, bool dash,
         l->dash = dash;
         l->control = xstrdup(control);
         l->module = xstrdup(basename_of(module));
+        l->path = xstrdup(module);
+        l->handler = out->n_handlers - 1;
         for (int k = 0; k < nargs && l->nargs < MAX_TOKENS; k++)
                 l->args[l->nargs++] = xstrdup(args[k]);
 }
 
+/* A line libpam runs. The problem, if any, is printf-formatted. */
+static void add_handler(struct stack *out, const char *file, int lineno, const struct pam_handler *h,
+                        const char *fmt, ...) __attribute__((format(printf, 5, 6)));
+
+static void add_handler(struct stack *out, const char *file, int lineno, const struct pam_handler *h,
+                        const char *fmt, ...)
+{
+        char *problem = NULL;
+        va_list ap;
+
+        if (!grow(&out->handlers, &out->cap_handlers, out->n_handlers, sizeof(*out->handlers)) ||
+            !grow(&out->origins, &out->cap_origins, out->n_origins, sizeof(*out->origins)))
+                return;
+        if (fmt != NULL) {
+                va_start(ap, fmt);
+                if (vasprintf(&problem, fmt, ap) < 0) {
+                        problem = NULL;
+                        oom = true;
+                }
+                va_end(ap);
+        }
+        out->handlers[out->n_handlers++] = *h;
+        out->origins[out->n_origins++] = (struct origin) { .file = xstrdup(file), .lineno = lineno,
+                                                           .problem = problem };
+}
+
+/* A line that fails whatever the control says: an include that led nowhere, a line cut short. */
+static struct pam_handler broken_line(int level)
+{
+        struct pam_handler h = { .kind = HANDLER_MUST_FAIL, .answer = ANSWER_PERM_DENIED, .level = level,
+                                 .unread = true };
+
+        for (int i = 0; i < PAM_ANSWERS; i++)
+                h.actions[i] = ACTION_BAD;
+        return h;
+}
+
 /*
- * The lines of `type` in service `name`, in the order PAM runs them, with
- * `include` and `substack` (and Debian's `@include`) followed. A loop or
- * a missing file is reported where it is named.
+ * libpam gives up on the whole configuration over a module it can make no
+ * name of: nothing between the last '/' and the last '.', or "?".
  */
+static bool nameless(const char *module)
+{
+        const char *name = basename_of(module), *dot = strrchr(name, '.');
+        size_t n = dot != NULL ? (size_t) (dot - name) : strlen(name);
+
+        return n == 0 || (n == 1 && *name == '?');
+}
+
+static bool replaced_by_slinit(const char *module)
+{
+        return strcmp(module, "pam_elogind.so") == 0 || strcmp(module, "pam_systemd.so") == 0;
+}
+
+/* A file being read: which stack is wanted, for whom, and how deep in includes. */
+struct loading {
+        const char *type;
+        const char *service;
+        struct stack *out;
+        bool any;       /* libpam takes lines of every type here: the service's own file, and what
+                         * that takes in with @include */
+        int depth;      /* files */
+        int level;      /* substacks */
+};
+
 /* PAM_BUF_SIZE, pam_assemble_line() and pam_strtok(): tools/pamconf.c, ported from libpam. */
 
-static void load(const char *name, const char *type, const char *service, int depth,
-                 struct stack *out, const char *from, int from_line)
+/*
+ * The lines of l->type in service `name`, in the order PAM runs them, with
+ * `include` and `substack` (and Debian's `@include`) followed. A loop or
+ * a missing file is reported where it is named. False where libpam stops
+ * reading the file.
+ */
+static bool load_file(const char *name, const struct loading *l, const char *from, int from_line)
 {
         char buf[PAM_BUF_SIZE], *path;
         int phys = 0, first = 0, split = 0, x;
+        struct stack *out = l->out;
+        bool ok = true;
         FILE *f;
 
-        if (depth > MAX_DEPTH) {
-                report(from, from_line, service, ERROR, "includes nest deeper than %d: a loop?", MAX_DEPTH);
-                return;
+        if (l->depth > MAX_DEPTH) {
+                report(from, from_line, l->service, ERROR, "includes nest deeper than %d: a loop?", MAX_DEPTH);
+                out->unusable = true;
+                return true;
         }
         /* Nesting is bounded above; a file that includes itself many times is bounded here. */
-        if (depth == 0) {
+        if (l->depth == 0) {
                 budget = MAX_LINES;
                 budget_spent = false;
         }
         if (budget_spent)
-                return;
+                return true;
         path = service_path(name);
-        if (path == NULL) {
-                if (from != NULL) {
-                        report(from, from_line, service, ERROR,
-                               "includes '%s', which does not exist: libpam fails the login", name);
-                        out->seen++;
-                }
-                return;
-        }
+        if (path == NULL)       /* the callers looked */
+                return true;
         f = fopen_in_root(path);
         if (f == NULL) {
-                report(path, 0, service, ERROR, "cannot read: %s; it was not checked", strerror(errno));
+                struct pam_handler unseen = { .kind = HANDLER_MODULE, .level = l->level };
+
+                /* Something is there, and nothing is known of it: it is not blamed for anything. */
+                pam_read_control("required", unseen.actions);
+                report(path, 0, l->service, ERROR, "cannot read: %s; it was not checked", strerror(errno));
+                add_handler(out, path, 0, &unseen, NULL);
                 free(path);
-                return;
+                return true;
         }
-        while ((x = pam_assemble_line(f, buf, sizeof(buf), &phys, &first, &split)) > 0) {
-                char *next = NULL, *t, *control, *module, *args[MAX_TOKENS];
-                bool dash = false;
+        while (ok && (x = pam_assemble_line(f, buf, sizeof(buf), &phys, &first, &split)) > 0) {
+                char *next = NULL, *t, *control, *module, *target, *args[MAX_TOKENS];
+                struct pam_handler h = { .kind = HANDLER_MODULE, .level = l->level };
+                bool dash = false, at_include, typo = false, substack, slinit;
                 int nargs = 0, installed;
 
                 if (budget == 0) {
                         if (!budget_spent)
-                                report(path, first, service, ERROR,
+                                report(path, first, l->service, ERROR,
                                        "includes expand past %d lines: a loop?", MAX_LINES);
                         budget_spent = true;
+                        out->unusable = true;
                         break;
                 }
                 budget--;
@@ -556,88 +568,164 @@ static void load(const char *name, const char *type, const char *service, int de
                         t++;
                 }
                 /* Debian's 031_pam_include: "@include FILE" is a type, in any case. */
-                if (strcasecmp(t, "@include") == 0) {
-                        char *target = pam_strtok(NULL, &next);
-
-                        if (target != NULL)
-                                load(target, type, service, depth + 1, out, path, first);
-                        else
-                                report(path, first, service, ERROR,
-                                       "@include names no file: libpam fails the login");
-                        continue;
+                at_include = strcasecmp(t, "@include") == 0;
+                if (!at_include && strcasecmp(t, l->type) != 0) {
+                        /*
+                         * A type libpam does not know is one it takes the line into: the one it was
+                         * asked for, or auth in a file read for every type.
+                         */
+                        typo = strcasecmp(t, "auth") != 0 && strcasecmp(t, "account") != 0 &&
+                               strcasecmp(t, "password") != 0 && strcasecmp(t, "session") != 0 &&
+                               (!l->any || strcmp(l->type, "auth") == 0);
+                        if (!typo)
+                                continue;
                 }
-                if (strcasecmp(t, type) != 0) {
-                        if (strcasecmp(t, "auth") != 0 && strcasecmp(t, "account") != 0 &&
-                            strcasecmp(t, "password") != 0 && strcasecmp(t, "session") != 0) {
-                                /* libpam puts it in a stack as a line that always fails. */
-                                control = pam_strtok(NULL, &next);
-                                report(path, first, service,
-                                       control == NULL || control_fails(control, "perm_denied") ? ERROR :
-                                                                                                WARNING,
-                                       "libpam knows no type '%s': the line fails, whatever its module "
-                                       "would have done", t);
-                        }
-                        continue;
-                }
-                control = pam_strtok(NULL, &next);
+                control = at_include ? t : pam_strtok(NULL, &next);
                 if (control == NULL) {
-                        report(path, first, service, ERROR, "no control and no module: libpam fails the login");
-                        out->seen++;
+                        h = broken_line(l->level);
+                        add_handler(out, path, first, &h, "no control and no module");
                         continue;
                 }
-                if (strcasecmp(control, "include") == 0 || strcasecmp(control, "substack") == 0) {
-                        char *target = pam_strtok(NULL, &next);
+                substack = strcasecmp(control, "substack") == 0;
+                if (at_include || substack || strcasecmp(control, "include") == 0) {
+                        struct loading inner = *l;
+                        char *found = NULL;
 
-                        if (target != NULL)
-                                load(target, type, service, depth + 1, out, path, first);
-                        else
-                                report(path, first, service, ERROR,
-                                       "%s names no file: libpam fails the login", control);
+                        target = pam_strtok(NULL, &next);
+                        if (typo)
+                                report(path, first, l->service, WARNING,
+                                       "libpam knows no type '%s', and takes this for a line of type %s",
+                                       t, l->type);
+                        if (substack) {
+                                struct pam_handler opens = { .kind = HANDLER_SUBSTACK, .level = l->level };
+
+                                if (target != NULL && nameless(target)) {
+                                        report(path, first, l->service, ERROR,
+                                               "libpam gives up on a file with 'substack %s', and every "
+                                               "login fails", target);
+                                        ok = false;
+                                        continue;
+                                }
+                                add_handler(out, path, first, &opens, NULL);
+                                inner.level++;
+                        }
+                        inner.any = l->any && at_include;
+                        inner.depth++;
+                        if (target != NULL && inner.level < PAM_LEVELS)
+                                found = service_path(target);
+                        if (found != NULL && load_file(target, &inner, path, first)) {
+                                free(found);
+                                continue;
+                        }
+                        if (inner.any) {
+                                /* It belongs to no type, and libpam gives up on the service. */
+                                if (target == NULL)
+                                        report(path, first, l->service, ERROR,
+                                               "@include names no file: every login fails");
+                                else if (found == NULL)
+                                        report(path, first, l->service, ERROR,
+                                               "includes '%s', which does not exist: every login fails",
+                                               target);
+                                ok = false;
+                        } else {
+                                h = broken_line(l->level);
+                                if (target == NULL)
+                                        add_handler(out, path, first, &h, "%s names no file", control);
+                                else if (inner.level >= PAM_LEVELS)
+                                        add_handler(out, path, first, &h, "substacks nest deeper than %d",
+                                                    PAM_LEVELS - 1);
+                                else if (found == NULL)
+                                        add_handler(out, path, first, &h, "includes '%s', which does not exist",
+                                                    target);
+                                else    /* reported where the file broke off */
+                                        add_handler(out, path, first, &h, NULL);
+                        }
+                        free(found);
                         continue;
                 }
-                if (control_verdict(control, "success") < 0)
-                        report(path, first, service, ERROR,
-                               "libpam cannot read the control '%s' and fails this line whatever its "
-                               "module returns: every login through it fails", control);
+                h.unread = !pam_read_control(control, h.actions);
                 module = pam_strtok(NULL, &next);
-                if (module == NULL) {
-                        if (control_verdict(control, "perm_denied") > 0)
-                                report(path, first, service, ERROR,
-                                       "no module: libpam fails the login over this line");
-                        out->seen++;
+                if (module != NULL && nameless(module)) {
+                        report(path, first, l->service, ERROR,
+                               "'%s' is no module name: libpam gives up on the file, and every login fails",
+                               module);
+                        ok = false;
                         continue;
                 }
-                out->seen++;
+                if (typo || module == NULL) {
+                        h.kind = HANDLER_MUST_FAIL;
+                        h.answer = ANSWER_PERM_DENIED;
+                        if (typo)
+                                add_handler(out, path, first, &h, "libpam knows no type '%s'", t);
+                        else if (h.unread)
+                                add_handler(out, path, first, &h, "no module, and libpam cannot read the "
+                                                                  "control '%s'", control);
+                        else
+                                add_handler(out, path, first, &h, "no module");
+                        continue;
+                }
                 while (nargs < MAX_TOKENS && (args[nargs] = pam_strtok(NULL, &next)) != NULL)
                         nargs++;
                 if (next != NULL && pam_strtok(NULL, &next) != NULL)
-                        report(path, first, service, WARNING,
+                        report(path, first, l->service, WARNING,
                                "more than %d arguments on one line; the rest were not checked", MAX_TOKENS);
-                /* "-session optional pam_systemd.so" on a system without it: a no-op. */
                 installed = module_installed(module);
-                if (installed == 0 && control_fails(control, "module_unknown"))
-                        report(path, first, service, ERROR,
-                               "%s is not installed, and libpam fails this line%s: every login "
-                               "through it fails", basename_of(module),
-                               dash ? " (the '-' only silences the log message)" : "");
-                else if (installed == 0 && strcmp(basename_of(module), "pam_slinit.so") == 0)
-                        report(path, first, service, WARNING,
-                               "pam_slinit.so is not installed: logins go on without a session");
+                if (installed == 0) {
+                        h.kind = HANDLER_MISSING;
+                        h.answer = ANSWER_MODULE_UNKNOWN;
+                } else if (strcmp(basename_of(module), "pam_permit.so") == 0)
+                        h.kind = HANDLER_PERMIT;
+                else if (strcmp(basename_of(module), "pam_deny.so") == 0) {
+                        h.kind = HANDLER_DENY;
+                        h.answer = strcmp(l->type, "session") == 0 ? ANSWER_SESSION_ERR : ANSWER_AUTH_ERR;
+                }
+                if (h.unread)
+                        add_handler(out, path, first, &h, "libpam cannot read the control '%s'%s%s%s", control,
+                                    installed == 0 ? ", and " : "", installed == 0 ? basename_of(module) : "",
+                                    installed == 0 ? " is not installed" : "");
+                else if (installed == 0)
+                        add_handler(out, path, first, &h, "%s is not installed%s", basename_of(module),
+                                    dash ? " (the '-' only silences the log message)" : "");
+                else
+                        add_handler(out, path, first, &h, NULL);
+                slinit = strcmp(basename_of(module), "pam_slinit.so") == 0;
+                if (out->n_origins > 0)
+                        out->origins[out->n_origins - 1].slinit = slinit;
                 /* "-session optional pam_systemd.so" on a system without it: a no-op. */
                 if (!dash || installed != 0)
                         add_line(out, path, first, dash, control, module, args, nargs);
         }
         if (split > 0)
-                report(path, split, service, WARNING,
+                report(path, split, l->service, WARNING,
                        "a line longer than %d bytes: libpam reads what follows as a line of its own",
                        PAM_BUF_SIZE - 1);
-        if (x < 0)
-                report(path, first, service, ERROR,
+        if (ok && x < 0) {
+                report(path, first, l->service, ERROR,
                        "a line here runs past libpam's %d-byte buffer, or the file ends inside a "
                        "continuation: libpam stops reading the file here and the stack fails",
                        PAM_BUF_SIZE);
+                ok = false;
+        }
         fclose(f);
         free(path);
+        return ok;
+}
+
+/* The stack of `type` that libpam runs for a service. */
+static void load(const char *type, const char *service, struct stack *out)
+{
+        struct loading l = { .type = type, .service = service, .out = out, .any = true };
+
+        if (!load_file(service, &l, NULL, 0))
+                out->unusable = true;
+        /*
+         * "other"'s stack for a type the service's own file does not
+         * define (pam_dispatch.c): a service with only an auth line gets
+         * other's session stack, pam_slinit.so and all.
+         */
+        if (out->n_handlers == 0 && !out->unusable && strcmp(service, "other") != 0 &&
+            !load_file("other", &l, NULL, 0))
+                out->unusable = true;
 }
 
 /* The value of the last key=... argument: modules apply them in order, so the last wins. */
@@ -664,12 +752,13 @@ struct target {
         char *path;     /* the file, resolved: what patch(1) will open */
         int lineno;
         char *module;
-        bool locks_out; /* its control fails the login when the module is missing */
+        bool missing;   /* pam_slinit.so is not installed where the line would look for it */
 };
 
 static bool migrating;
 static struct target *targets;
 static size_t n_targets, cap_targets;
+static bool locks_out;  /* the change would leave a service that refuses every login */
 
 /*
  * The file path names, with every symlink resolved, inside the root: patch
@@ -706,7 +795,7 @@ static char *resolved(const char *path)
         return r;
 }
 
-static void add_target(const struct pamline *l)
+static void add_target(const struct pamline *l, bool missing)
 {
         char *path = resolved(l->file);
 
@@ -724,8 +813,162 @@ static void add_target(const struct pamline *l)
                 free(path);
                 return;
         }
-        targets[n_targets++] = (struct target) { path, l->lineno, xstrdup(l->module),
-                                                 control_fails(l->control, "module_unknown") };
+        targets[n_targets++] = (struct target) { path, l->lineno, xstrdup(l->module), missing };
+}
+
+/* --- what the stacks do to a login --------------------------------------- */
+
+/*
+ * Whether a stack lets a login through. For auth that is two calls:
+ * pam_setcred() walks the stack again, and there libpam takes a jump for an
+ * "ok" as well, so that a module that is missing fails it even where the
+ * control jumps over the failure. Debian patches that out
+ * (045_pam_dispatch_jump_is_ignore). The two are judged one after the
+ * other: when modules answer anything, "lets in" may be with answers that
+ * no single login would get from both.
+ */
+static enum pam_verdict run_stack(const struct stack *s, bool auth, struct pam_run run, unsigned char *lines)
+{
+        enum pam_verdict v = pam_stack_run(s->handlers, s->n_handlers, &run, lines);
+
+        if (v != STACK_LETS_IN || !auth)
+                return v;
+        run.setcred = true;
+        run.jump_is_ok = !debian_libpam;
+        return pam_stack_run(s->handlers, s->n_handlers, &run, lines);
+}
+
+/* Whether the stack lets nobody in when the line of handler `which` fails with PAM_SESSION_ERR. */
+static bool refuses_without(const struct stack *s, size_t which)
+{
+        return !s->unusable && run_stack(s, false, (struct pam_run) { .one_fails = true, .which = which }, NULL) ==
+               STACK_REFUSES;
+}
+
+/*
+ * What a stack does to a login. An error when it refuses one in which
+ * every installed module succeeds, and would not if its broken lines —
+ * modules that are not installed, lines libpam cannot use — were in order;
+ * a warning when only some ways through the stack get to such a line and
+ * fail over it. An error, too, when nothing its modules could answer would
+ * let a login through, unless pam_deny.so sees to that.
+ */
+static void judge(const struct stack *s, const char *type, const char *service)
+{
+        bool auth = strcmp(type, "auth") == 0, refused, always, ours = false, denied = false, hopeless = false;
+        bool silent = true;     /* no broken line failed the stack: then it is that none succeeded */
+        enum pam_verdict v, w;
+        unsigned char *usual, *any;
+
+        if (s->n_handlers == 0 || s->unusable)
+                return;
+        usual = calloc(s->n_handlers, 1);
+        any = calloc(s->n_handlers, 1);
+        if (usual == NULL || any == NULL) {
+                oom = true;
+                goto out;
+        }
+        v = run_stack(s, auth, (struct pam_run) { 0 }, usual);
+        w = run_stack(s, auth, (struct pam_run) { .any_installed = true }, any);
+        if (v == STACK_TOO_LARGE || w == STACK_TOO_LARGE) {
+                report(s->origins[0].file, 0, service, WARNING,
+                       "too many ways through the %s stack: what it does to a login was not checked", type);
+                goto out;
+        }
+        refused = v == STACK_REFUSES;
+        always = w == STACK_REFUSES;
+        if (refused) {
+                struct pam_run run = { .any_broken = true };
+
+                ours = run_stack(s, auth, run, NULL) == STACK_LETS_IN;
+                run.any_installed = true;
+                if (always && !ours && run_stack(s, auth, run, NULL) == STACK_REFUSES) {
+                        run.any_denied = true;
+                        hopeless = run_stack(s, auth, run, NULL) == STACK_REFUSES;
+                        denied = !hopeless;
+                }
+                for (size_t i = 0; i < s->n_handlers; i++)
+                        silent = silent && !(usual[i] & LINE_FAILS);
+        }
+        if (hopeless)
+                report(s->origins[0].file, s->origins[0].lineno, service, ERROR,
+                       "libpam refuses every login: the %s stack that starts here lets none through, whatever "
+                       "its modules answer", type);
+        for (size_t i = 0; i < s->n_handlers; i++) {
+                const struct pam_handler *h = &s->handlers[i];
+                const struct origin *o = &s->origins[i];
+                bool missing = h->kind == HANDLER_MISSING && !h->unread;
+
+                if (!pam_handler_broken(h) || o->problem == NULL)
+                        continue;
+                if (ours && (usual[i] & (silent ? LINE_REACHED : LINE_FAILS)))
+                        report(o->file, o->lineno, service, ERROR, "%s%s: libpam refuses %s",
+                               o->problem, silent ? ", and no other line of the stack counts as a success" : "",
+                               always ? "every login" : "a login in which every installed module succeeds");
+                else if ((any[i] & LINE_FAILS) && !denied && !hopeless)
+                        report(o->file, o->lineno, service, WARNING,
+                               "%s: libpam fails a login that gets to this line, which depends on what the "
+                               "lines before it return", o->problem);
+                else if (missing) {
+                        if (o->slinit && !refused && (any[i] & LINE_REACHED))
+                                report(o->file, o->lineno, service, WARNING,
+                                       "pam_slinit.so is not installed: logins go on without a session");
+                } else if (h->unread || strncmp(o->problem, "no module", 9) != 0)
+                        report(o->file, o->lineno, service, WARNING, "%s: the line fails, %s", o->problem,
+                               !(any[i] & LINE_REACHED) ? "but no login gets to it" :
+                               denied || hopeless ? "and the stack refuses every login without it too" :
+                               "and its control lets the login go on");
+        }
+out:
+        free(usual);
+        free(any);
+}
+
+/*
+ * --migrate: whether the session stack would refuse every login once the
+ * lines that name pam_elogind.so or pam_systemd.so named pam_slinit.so,
+ * where that is not installed.
+ */
+static void check_change(struct stack *session)
+{
+        struct stack after = { 0 };
+        bool missing = false;
+
+        after.n_handlers = session->n_handlers;
+        if (session->n_handlers == 0)
+                return;
+        after.handlers = malloc(session->n_handlers * sizeof(*after.handlers));
+        if (after.handlers == NULL) {
+                oom = true;
+                return;
+        }
+        memcpy(after.handlers, session->handlers, session->n_handlers * sizeof(*after.handlers));
+        for (size_t i = 0; i < session->n; i++) {
+                const struct pamline *l = &session->lines[i];
+                char *path;
+                bool gone;
+
+                if (!replaced_by_slinit(l->module))
+                        continue;
+                if (asprintf(&path, "%.*spam_slinit.so", (int) (strlen(l->path) - strlen(l->module)),
+                             l->path) < 0) {
+                        oom = true;
+                        break;
+                }
+                gone = module_installed(path) == 0;
+                free(path);
+                add_target(l, gone);
+                if (gone) {
+                        after.handlers[l->handler].kind = HANDLER_MISSING;
+                        after.handlers[l->handler].answer = ANSWER_MODULE_UNKNOWN;
+                        missing = true;
+                }
+        }
+        if (missing && !session->unusable &&
+            run_stack(&after, false, (struct pam_run) { 0 }, NULL) != STACK_LETS_IN &&
+            run_stack(&after, false, (struct pam_run) { .any_broken = true }, NULL) != STACK_REFUSES)
+                locks_out = true;
+        free(after.handlers);
 }
 
 /* --- the checks ---------------------------------------------------------- */
@@ -785,29 +1028,16 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
         bool has_area;
         size_t at = 0;
 
-        load(service, "session", service, 0, &session, NULL, 0);
-        load(service, "auth", service, 0, &auth, NULL, 0);
+        load("session", service, &session);
+        load("auth", service, &auth);
         /* Read for what fails the login; nothing else is asked of it. */
-        load(service, "account", service, 0, &account, NULL, 0);
-        /*
-         * libpam runs "other"'s stack for a type the service's own file
-         * does not define (pam_dispatch.c): a service with only an auth
-         * line gets other's session stack, pam_slinit.so and all.
-         */
-        if (strcmp(service, "other") != 0) {
-                if (session.seen == 0)
-                        load("other", "session", service, 0, &session, NULL, 0);
-                if (auth.seen == 0)
-                        load("other", "auth", service, 0, &auth, NULL, 0);
-                if (account.seen == 0)
-                        load("other", "account", service, 0, &account, NULL, 0);
-        }
+        load("account", service, &account);
+        judge(&session, "session", service);
+        judge(&account, "account", service);
+        judge(&auth, "auth", service);
         stack_free(&account);
         if (migrating)
-                for (size_t i = 0; i < session.n; i++)
-                        if (is_module(&session.lines[i], "pam_elogind.so") ||
-                            is_module(&session.lines[i], "pam_systemd.so"))
-                                add_target(&session.lines[i]);
+                check_change(&session);
         for (size_t i = 0; i < session.n; i++)
                 if (is_module(&session.lines[i], "pam_slinit.so")) {
                         slinit = &session.lines[i];
@@ -825,7 +1055,7 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
                         const struct pamline *l = &session.lines[i];
                         char who[64];
 
-                        if (!is_module(l, "pam_elogind.so") && !is_module(l, "pam_systemd.so"))
+                        if (!replaced_by_slinit(l->module))
                                 continue;
                         report(l->file, l->lineno, service, NOTE,
                                "%s registers this service's sessions; pam_slinit.so replaces it",
@@ -855,7 +1085,7 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
                         report(l->file, l->lineno, service, WARNING,
                                "pam_slinit.so a second time in one stack: the second finds a "
                                "session open and adds only its capability sets");
-                else if (is_module(l, "pam_elogind.so") || is_module(l, "pam_systemd.so"))
+                else if (replaced_by_slinit(l->module))
                         report(l->file, l->lineno, service, WARNING,
                                "%s and pam_slinit.so both register sessions; keep one", l->module);
                 /*
@@ -880,8 +1110,8 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
         {
                 struct option_warning w = { slinit, service };
                 struct slpam_options o = { 0 };
-                bool locks_out = control_fails(slinit->control, "session_err");
-                const char *outcome = locks_out ? "every login through this line fails" :
+                bool fatal = refuses_without(&session, slinit->handler);
+                const char *outcome = fatal ? "every login through this line fails" :
                                                   "logins through this line go on without a session";
 
                 slpam_options_parse(&o, slinit->nargs, (const char *const *) slinit->args, 0,
@@ -892,12 +1122,12 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
                  * at every login.
                  */
                 if (!slpam_session_class_known(o.session_class))
-                        report(slinit->file, slinit->lineno, service, locks_out ? ERROR : WARNING,
+                        report(slinit->file, slinit->lineno, service, fatal ? ERROR : WARNING,
                                "pam_slinit.so: class=%s is not a session class systemd-logind and slinit-logind accept "
                                "(user, greeter, lock-screen, background, ...): CreateSession is refused, "
                                "so %s", o.session_class, outcome);
                 if (!slpam_session_type_known(o.type))
-                        report(slinit->file, slinit->lineno, service, locks_out ? ERROR : WARNING,
+                        report(slinit->file, slinit->lineno, service, fatal ? ERROR : WARNING,
                                "pam_slinit.so: type=%s is not a session type systemd-logind and slinit-logind accept "
                                "(tty, x11, wayland, mir, web, unspecified): CreateSession is refused, "
                                "so %s", o.type, outcome);
@@ -918,11 +1148,20 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
                                "inhibited (shutdown, sleep, idle, handle-power-key, ...): the lock is "
                                "refused, and logins go on without it", o.inhibit);
         }
-        if (control_verdict(slinit->control, "session_err") > 0)
-                report(slinit->file, slinit->lineno, service, NOTE,
-                       "pam_slinit.so is %s: when slinit-logind cannot be reached nobody logs in "
-                       "through '%s'; 'optional' lets the login go on unregistered",
-                       slinit->control, service);
+        /* Without it, but not with it: a stack that refuses everyone anyway was reported above. */
+        if (refuses_without(&session, slinit->handler) && !session.unusable &&
+            run_stack(&session, false, (struct pam_run) { 0 }, NULL) == STACK_LETS_IN) {
+                if (session.handlers[slinit->handler].actions[ANSWER_SESSION_ERR] == ACTION_IGNORE)
+                        report(slinit->file, slinit->lineno, service, NOTE,
+                               "no line but pam_slinit.so counts as a success in this stack: when "
+                               "slinit-logind cannot be reached nobody logs in through '%s'; "
+                               "'session required pam_permit.so' lets the login go on unregistered", service);
+                else
+                        report(slinit->file, slinit->lineno, service, NOTE,
+                               "pam_slinit.so is %s: when slinit-logind cannot be reached nobody logs in "
+                               "through '%s'; 'optional' lets the login go on unregistered",
+                               slinit->control, service);
+        }
 
         stack_free(&auth);
         stack_free(&session);
@@ -1689,6 +1928,9 @@ static void usage(FILE *f)
               "                  findings go to standard error\n"
               "  -h, --help      this text\n"
               "\n"
+              "A module that is not installed is an error where the stack then refuses\n"
+              "the login, and a warning where that depends on what other modules return.\n"
+              "\n"
               "Exit status: 0 nothing wrong, 1 something to fix, 2 nothing to audit\n"
               "or a usage error.\n"
               "With --migrate, 1 also when a line has to be changed by hand.\n", f);
@@ -1710,7 +1952,7 @@ int main(int argc, char **argv)
         unsigned checked = 0, candidates = 0, changed = 0, files = 0, by_hand = 0;
         FILE *out = stdout;
         bool json = false;
-        char **names, *sshd;
+        char **names, *sshd, *debian;
         int c;
 
         while ((c = getopt_long(argc, argv, "r:sqmjh", longopts, NULL)) != -1) {
@@ -1755,6 +1997,12 @@ int main(int argc, char **argv)
                         return 2;
                 }
         }
+        if (asprintf(&debian, "%s/etc/debian_version", strcmp(root, "/") == 0 ? "" : root) >= 0) {
+                struct stat st;
+
+                debian_libpam = stat_in_root(debian, &st) == 0;
+                free(debian);
+        }
         names = services(&n_services);
         if (n_services == 0) {
                 fprintf(stderr, "slpam-audit: no PAM services under %s/etc/pam.d\n",
@@ -1793,15 +2041,15 @@ int main(int argc, char **argv)
                 fputc('\n', out);
         }
         if (migrating) {
-                bool refused = false;
+                bool refused = locks_out, missing = false;
 
+                for (size_t i = 0; i < n_targets; i++)
+                        missing = missing || targets[i].missing;
                 /* A patch that would leave no one able to log in is not printed. */
-                if (n_targets > 0 && module_installed("pam_slinit.so") == 0) {
-                        for (size_t i = 0; i < n_targets; i++)
-                                refused = refused || targets[i].locks_out;
+                if (missing) {
                         fprintf(stderr, "slpam-audit: pam_slinit.so is not installed; %s\n",
-                                refused ? "a line that needs it would fail every login, so no diff is "
-                                          "printed: install it first" :
+                                refused ? "a session stack changed to it would refuse every login, so no "
+                                          "diff is printed: install it first" :
                                           "install it before applying the diff, or logins get no session");
                 }
                 if (refused) {

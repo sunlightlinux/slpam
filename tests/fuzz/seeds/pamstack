@@ -1,0 +1,9 @@
+
+00required
+50x
+03success=done default=ignore
+30success=1 default=ignore
+30default=reset
+31sufficient
+40default=2
+20required

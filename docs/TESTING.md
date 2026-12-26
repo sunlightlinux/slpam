@@ -55,10 +55,20 @@ throwaway container. The `sshd_config` half runs only where
 `/usr/sbin/sshd` is installed, and skips a layout sshd refuses to start
 with.
 
+It also asks libpam what whole stacks do to a login, and compares that with
+what the audit says of their missing modules and unusable lines: the
+layouts in `fails.txt`, the ones in `migrate.txt` as `--migrate` leaves
+them, and random ones (`stacks.py`; `STACKS` of them, 300 by default, from
+`SEED`). `stackapp.c` makes the four calls of a login, and `pam_answers.c`
+is a module that returns what the test tells it to. `LIBPAM=/opt/pam` runs
+these against another libpam, installed there: Debian's, which Ubuntu has,
+is patched where it matters to `pam_setcred()`, and Void's and Sunlight's
+is not.
+
 `make fuzz` runs libFuzzer (`tests/fuzz/fuzz_parsers.c`) over every
 parser that takes a string from outside — module arguments, capability
 lists, resource limits, the session description, OSC escaping, pam.d
-lines, `sshd_config` words, the `--migrate` rewrite, JSON, user records
+lines and stacks, `sshd_config` words, the `--migrate` rewrite, JSON, user records
 and Varlink replies — under ASan and UBSan, for `FUZZ_SECONDS` (60 by
 default), starting from `tests/fuzz/seeds`; it needs clang. `make
 fuzz-gcc` runs the same checks with gcc alone: `FUZZ_RUNS` inputs

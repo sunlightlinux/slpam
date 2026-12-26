@@ -36,6 +36,9 @@ Where the configuration comes from:
 - `bad-session-args`: a `class=`, `type=` and `desktop=` the daemon
   refuses, on a `required` line and an `optional` one, and an `area=` and
   an `inhibit=` that do nothing (empty ones ask for nothing, and are fine).
+- `stack-outcomes`: missing modules where what comes of them depends on the
+  rest of the stack. `../audit-differential/` asks libpam about these and
+  many more.
 - Everything else is written for the one thing it checks; the case's name
   says what.
 

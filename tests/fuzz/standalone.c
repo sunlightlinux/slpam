@@ -42,6 +42,8 @@ static const char *const words[] = {
         "\"defaultArea\":\"work\"", "session optional pam_elogind.so\n", "-session [success=ok default=ignore] ",
         "@include ", "AcceptEnv ", "CAP_SYS_ADMIN", "default-capability-bounding-set=~", "infinity", "1h 30min",
         "1.5G", "50%", "idle", "class=", "area=",
+        "\n00required", "\n30requisite", "\n30optional", "\n00sufficient", "\n50x\n02", "\n40",
+        "success=1 ", "default=2 ", "default=reset ", "default=die ", "default=done ", "user_unknown=ok ",
 };
 
 static uint64_t state;

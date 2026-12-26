@@ -1,0 +1,8 @@
+optional-only|session optional pam_elogind.so
+dash-optional-only|-session optional pam_elogind.so
+required|session required pam_permit.so\nsession required pam_elogind.so
+optional|session required pam_permit.so\nsession optional pam_elogind.so
+required-after-sufficient|session sufficient pam_permit.so\nsession required pam_elogind.so
+required-jumped-over|session [success=1 default=ignore] pam_permit.so\nsession required pam_elogind.so\nsession required pam_permit.so
+jump-off-the-end|session required pam_permit.so\nsession [success=ok default=1] pam_elogind.so
+all-optional|session optional pam_nothere.so\nsession optional pam_elogind.so

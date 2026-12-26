@@ -7,10 +7,19 @@
 # so whether libpam read user_readenv=1 shows in the PAM environment. The
 # audit must report an error exactly when libpam did.
 #
+# Then what whole stacks do to a login: fails.txt, migrate.txt, and random
+# ones from stacks.py.
+#
 # Run as root in a throwaway container — it writes /root/.pam_environment:
 #
 #   docker run --rm -v "$PWD:/src:ro" ubuntu:24.04 sh -c '... ; \
 #       cp -a /src /w && cd /w && make && tests/audit-differential/run.sh'
+#
+# LIBPAM=/opt/pam runs the stacks (not the rest) against the libpam and
+# modules installed there, such as an unpatched Linux-PAM 1.5.3 built with
+# --prefix=/opt/pam --libdir=/opt/pam/lib: Debian's differs from what Void
+# and Sunlight ship in what a jump does to pam_setcred(). STACKS and SEED
+# set how many random stacks there are and which.
 #
 # What it shows is specific to the libpam it runs against (Ubuntu's has
 # Debian's @include patch; the audit follows that patch).
@@ -19,6 +28,7 @@ set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 [ "$(id -u)" = 0 ] || { echo "run.sh writes /root/.pam_environment: run it as root, in a container" >&2; exit 2; }
+[ -x "$root/tools/slpam-audit" ] || { echo "run.sh: build tools/slpam-audit first" >&2; exit 2; }
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -42,32 +52,85 @@ for c in "$work"/cases/*; do
 		fail=$((fail + 1))
 	fi
 done
-# Whether a login goes through at all: libpam's pam_setcred and
-# pam_open_session on one side, an error from the audit on the other. Each
-# line of fails.txt is a layout; only pam_permit.so is installed.
+# Whether a login goes through at all: libpam's answer to stackapp.c on one
+# side, an error from the audit on the other. Each line of fails.txt is a
+# layout in which only pam_permit.so and pam_deny.so are installed; the
+# stacks it leaves out are `required pam_permit.so`. The pam_slinit.so
+# line, optional, missing and first, makes the service one whose logins the
+# audit answers for, and changes nothing for libpam.
+if [ -n "${LIBPAM:-}" ]; then
+	moddir=$LIBPAM/lib/security debian=
+	cc -O1 "$here/stackapp.c" -o "$work/stackapp" -L"$LIBPAM/lib" -Wl,-rpath,"$LIBPAM/lib" -lpam || exit 2
+else
+	debian=$([ -e /etc/debian_version ] && echo debian)
+	moddir=$(dirname "$(find /usr/lib /usr/lib64 -name pam_permit.so 2>/dev/null | head -1)")
+	cc -O1 "$here/stackapp.c" -o "$work/stackapp" -lpam || exit 2
+fi
+# $1 the tree, $2 its stack, with \n between lines.
+tree() {
+	mkdir -p "$1/etc/pam.d" "$1/usr/lib/security"
+	: > "$1/usr/lib/security/pam_permit.so"
+	: > "$1/usr/lib/security/pam_deny.so"
+	[ -z "$debian" ] || : > "$1/etc/debian_version"
+	{
+		printf -- '-session optional pam_slinit.so\n'
+		case $2 in auth*) ;; *) echo 'auth required pam_permit.so' ;; esac
+		printf '%b\n' "$2"
+		case $2 in account*) ;; *) echo 'account required pam_permit.so' ;; esac
+		case $2 in *session*) ;; *) echo 'session required pam_permit.so' ;; esac
+	} > "$1/etc/pam.d/svc"
+	echo 'session requisite pam_nothere.so' > "$1/etc/pam.d/inner-die"
+	printf 'session sufficient pam_permit.so\nsession required pam_nothere.so\n' > "$1/etc/pam.d/inner-done"
+	echo 'auth required pam_permit.so' > "$1/etc/pam.d/inner-permit"
+	echo 'auth required pam_nothere.so' > "$1/etc/pam.d/inner-missing"
+	: > "$1/etc/pam.d/inner-empty"
+}
+# Whether libpam lets a login through the tree's svc.
+libpam_says() { echo "svc -" | "$work/stackapp" "$1/etc/pam.d" 2>/dev/null | cut -d' ' -f2; }
+
 fails_n=0
 while IFS='|' read -r name stack; do
+	# Only Debian's libpam knows @include.
+	case $debian$stack in debian*) ;; *@include*) continue ;; esac
 	fails_n=$((fails_n + 1))
 	c="$work/fails/$name"
-	mkdir -p "$c/etc/pam.d" "$c/usr/lib/security"
-	: > "$c/usr/lib/security/pam_permit.so"
-	printf 'auth required pam_permit.so\n%b\n' "$stack" > "$c/etc/pam.d/svc"
-	"$work/pamapp" root "$c/etc/pam.d" "$work/report" --setcred 1 >/dev/null 2>&1
-	if grep -q '^setcred 0$' "$work/report" && grep -q '^open 0$' "$work/report"; then
-		libpam=in
-	else
-		libpam=fails
-	fi
-	if "$root/tools/slpam-audit" --root "$c" --quiet 2>/dev/null | grep -q ': error: '; then
-		audit=fails
+	tree "$c" "$stack"
+	libpam=$(libpam_says "$c")
+	if "$root/tools/slpam-audit" --root "$c" --quiet 2>/dev/null | grep -q ': error: .*[[ ]svc[],]'; then
+		audit=out
 	else
 		audit=in
 	fi
 	if [ "$libpam" != "$audit" ]; then
-		echo "FAIL $name: libpam $libpam, slpam-audit $audit"
+		echo "FAIL $name: libpam lets a login $libpam, slpam-audit says $audit"
 		fail=$((fail + 1))
 	fi
 done < "$here/fails.txt"
+
+# --migrate where pam_slinit.so is not installed: a diff exactly when
+# libpam lets a login through the file as the diff leaves it.
+migrate_n=0
+while IFS='|' read -r name stack; do
+	migrate_n=$((migrate_n + 1))
+	c="$work/migrate/$name"
+	tree "$c" "$stack"
+	: > "$c/usr/lib/security/pam_elogind.so"
+	cp -a "$c" "$c.after"
+	sed -i 's/pam_elogind/pam_slinit/' "$c.after/etc/pam.d/svc"
+	libpam=$(libpam_says "$c.after")
+	if [ -n "$("$root/tools/slpam-audit" --root "$c" --migrate 2>/dev/null)" ]; then audit=in; else audit=out; fi
+	if [ "$libpam" != "$audit" ]; then
+		echo "FAIL --migrate $name: libpam lets a login $libpam after it, slpam-audit says $audit"
+		fail=$((fail + 1))
+	fi
+done < "$here/migrate.txt"
+
+# And random stacks, where the audit's reasons are checked too.
+cc -O1 -shared -fPIC "$here/pam_answers.c" -o "$moddir/pam_answers.so" || exit 2
+# shellcheck disable=SC2086
+python3 "$here/stacks.py" "$work/stacks" "$root/tools/slpam-audit" "$work/stackapp" "${STACKS:-300}" \
+	"${SEED:-1}" $debian || fail=$((fail + 1))
+rm -f "$moddir/pam_answers.so"
 
 # sshd_config, against sshd itself where it is installed: `sshd -T` prints
 # the configuration sshd would use, and sshd_effective.py says whether
@@ -133,5 +196,6 @@ if [ "$fail" -ne 0 ]; then
 fi
 echo "ok: $n pam.d layouts read alike by libpam and slpam-audit"
 echo "ok: $fails_n stacks fail a login for libpam exactly when slpam-audit reports an error"
+echo "ok: $migrate_n changes by --migrate refused exactly when libpam would let nobody in after them"
 [ "$sshd_n" -gt 0 ] && echo "ok: $sshd_n sshd_config layouts read alike by sshd and slpam-audit ($sshd_skipped that sshd refuses, skipped)"
 exit 0

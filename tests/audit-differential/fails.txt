@@ -29,3 +29,36 @@ substack-missing|session substack nothere\nsession required pam_permit.so
 include-no-file|session include\nsession required pam_permit.so
 atinclude-missing|@include nothere\nsession required pam_permit.so
 include-glued|session include[envstack]\nsession required pam_permit.so
+missing-after-sufficient|session sufficient pam_permit.so\nsession required pam_nothere.so
+missing-after-done|session [success=done default=ignore] pam_permit.so\nsession required pam_nothere.so
+missing-jumped-over|session [success=1 default=ignore] pam_permit.so\nsession requisite pam_nothere.so\nsession required pam_permit.so
+missing-auth-after-sufficient|auth sufficient pam_permit.so\nauth required pam_nothere.so
+missing-account-rhel|account required pam_permit.so\naccount sufficient pam_permit.so\naccount [default=bad success=ok user_unknown=ignore] pam_nothere.so\naccount required pam_permit.so
+missing-account-first|account [default=bad success=ok user_unknown=ignore] pam_nothere.so\naccount sufficient pam_permit.so
+missing-only-slinit|session optional pam_slinit.so
+missing-only-dash-slinit|-session optional pam_slinit.so
+missing-only-optionals|session optional pam_slinit.so\nsession optional pam_nothere.so
+missing-only-reset|session [default=reset] pam_nothere.so
+missing-jump-off-the-end|session required pam_permit.so\nsession [default=1] pam_nothere.so
+missing-jump-too-far|session required pam_permit.so\nsession [success=ok default=2] pam_nothere.so\nsession required pam_permit.so
+missing-jump-exact|session required pam_permit.so\nsession [success=ok default=2] pam_nothere.so\nsession required pam_permit.so\nsession required pam_permit.so
+missing-default-twice-ignore|session [default=ignore default=bad] pam_nothere.so\nsession required pam_permit.so
+missing-default-twice-bad|session [default=bad default=ignore] pam_nothere.so\nsession required pam_permit.so
+missing-jump-wraps-to-zero|session [default=4294967296] pam_nothere.so\nsession required pam_permit.so
+missing-jump-wraps-to-one|session [default=4294967297] pam_nothere.so\nsession required pam_permit.so\nsession required pam_permit.so
+missing-jump-wraps-to-ok|session [default=4294967295] pam_nothere.so\nsession required pam_permit.so
+missing-only-method|auth sufficient pam_nothere.so\nauth required pam_deny.so
+missing-auth-jump|auth [success=ok default=1] pam_nothere.so\nauth required pam_permit.so\nauth required pam_permit.so
+missing-in-substack-die|session substack inner-die\nsession required pam_permit.so
+missing-in-substack-after-done|session substack inner-done\nsession required pam_permit.so
+missing-after-included-done|session include inner-done\nsession required pam_nothere.so
+missing-after-substack-done|session substack inner-done\nsession required pam_nothere.so
+type-typo-include|session required pam_permit.so\nsesion include inner-permit
+type-typo-include-missing|session required pam_permit.so\nsesion include inner-missing
+type-typo-after-sufficient|auth sufficient pam_permit.so\nsesion required pam_permit.so\nsession required pam_permit.so
+include-missing-after-sufficient|session sufficient pam_permit.so\nsession include nothere
+atinclude-missing-after-sufficient|session sufficient pam_permit.so\n@include nothere
+module-nameless|session required pam_permit.so\nsession optional .so
+module-question-mark|session required pam_permit.so\nsession optional ?.so
+substack-empty|session substack inner-empty\nsession required pam_permit.so
+substack-empty-only|session substack inner-empty

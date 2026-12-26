@@ -35,6 +35,7 @@
 #include "varlinkmsg.h"
 #include "../../tools/migrate.h"
 #include "../../tools/pamconf.h"
+#include "../../tools/pamstack.h"
 #include "../../tools/sshconf.h"
 
 #define CHECK(cond) do { if (!(cond)) { fprintf(stderr, "broken: %s\n", #cond); abort(); } } while (0)
@@ -208,6 +209,63 @@ static void fuzz_pamconf(const char *data, size_t len)
                         CHECK(t >= buf && t < buf + sizeof(buf));
         }
         fclose(f);
+}
+
+/*
+ * slpam-audit's walk of a stack. Each line is a handler: the first
+ * character its kind, the second whether it is a level up or down from the
+ * one before, the rest its control. What a run allows more answers in can
+ * only let more logins in, and get to more lines.
+ */
+static void fuzz_pamstack(const char *data, size_t len)
+{
+        static struct pam_handler h[4096];
+        unsigned char usual[4096] = { 0 }, any[4096] = { 0 };
+        char *copy = malloc(len + 1), *line, *save = NULL;
+        enum pam_verdict v, w;
+        size_t n = 0;
+
+        if (copy == NULL)
+                return;
+        memcpy(copy, data, len);
+        copy[len] = '\0';
+        for (line = strtok_r(copy, "\n", &save); line != NULL; line = strtok_r(NULL, "\n", &save)) {
+                int level = n > 0 ? h[n - 1].level : 0;
+
+                if (strlen(line) < 2)
+                        continue;
+                memset(&h[n], 0, sizeof(h[n]));
+                h[n].kind = (enum pam_handler_kind) ((unsigned char) line[0] % (HANDLER_SUBSTACK + 1));
+                h[n].answer = h[n].kind == HANDLER_MISSING ? ANSWER_MODULE_UNKNOWN :
+                              h[n].kind == HANDLER_MUST_FAIL ? ANSWER_PERM_DENIED :
+                              h[n].kind == HANDLER_DENY ? ANSWER_AUTH_ERR : ANSWER_SUCCESS;
+                if (n > 0 && h[n - 1].kind == HANDLER_SUBSTACK && level < PAM_LEVELS - 1 && line[1] % 4 != 0)
+                        level++;
+                else if (level > 0 && line[1] % 4 == 1)
+                        level--;
+                h[n].level = level;
+                h[n].unread = !pam_read_control(line + 2, h[n].actions);
+                for (int i = 0; i < PAM_ANSWERS; i++)
+                        CHECK(h[n].actions[i] != ACTION_UNSET && (!h[n].unread || h[n].actions[i] == ACTION_BAD));
+                n++;
+        }
+        free(copy);
+        for (int call = 0; call < 3; call++) {
+                struct pam_run run = { .setcred = call > 0, .jump_is_ok = call > 1 };
+
+                v = pam_stack_run(h, n, &run, usual);
+                run.any_installed = true;
+                w = pam_stack_run(h, n, &run, any);
+                CHECK(v != STACK_LETS_IN || w != STACK_REFUSES);
+                for (size_t i = 0; v != STACK_TOO_LARGE && w != STACK_TOO_LARGE && i < n; i++)
+                        CHECK((usual[i] & ~any[i]) == 0);
+                run.any_broken = run.any_denied = true;
+                v = pam_stack_run(h, n, &run, NULL);
+                CHECK(w != STACK_LETS_IN || v != STACK_REFUSES);
+                run.one_fails = true;
+                run.which = n / 2;
+                (void) pam_stack_run(h, n, &run, NULL);
+        }
 }
 
 /* sshd's line reading, as ported: keyword, arguments, and both matchers. */
@@ -521,6 +579,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         case 5:
                 /* Raw bytes, NULs and all: neither a pam.d file nor a JSON record is a C string. */
                 fuzz_pamconf((const char *) data + 1, size - 1);
+                fuzz_pamstack((const char *) data + 1, size - 1);
                 fuzz_migrate((const char *) data + 1, size - 1);
                 fuzz_json((const char *) data + 1, size - 1);
                 fuzz_userrecord((const char *) data + 1, size - 1);

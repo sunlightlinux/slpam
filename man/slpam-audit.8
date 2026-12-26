@@ -1,5 +1,5 @@
 .\" SPDX-License-Identifier: Apache-2.0
-.Dd December 16, 2026
+.Dd December 26, 2026
 .Dt SLPAM-AUDIT 8
 .Os Sunlight Linux
 .Sh NAME
@@ -126,15 +126,11 @@ A
 line whose module is not installed is left alone: it registers nothing.
 When
 .Nm pam_slinit.so
-is not installed under the root and one of the lines to change would then
-fail the login
-.Po
-.Cm required
-and the like
-.Pc ,
-no diff is printed and the exit status is 1; under
-.Cm optional
-the diff is printed with a note to install the module first.
+is not installed under the root and a session stack would refuse every
+login once changed
+.Pq see Sx What refuses a login ,
+no diff is printed and the exit status is 1; where logins would only lose
+their session the diff is printed, with a note to install the module first.
 A line whose module is on a continuation line is not rewritten; it is
 named on standard error, to be changed by hand.
 .Pp
@@ -181,7 +177,8 @@ an argument the module does not know, or cannot parse, which it ignores.
 The check uses the module's own argument parser.
 .It
 .Sy error
-when the line is
+when the stack refuses the login if the module fails, as it does when the
+line is
 .Cm required
 or
 .Cm requisite ,
@@ -212,11 +209,12 @@ with a word
 does not know, so that no lock is ever taken.
 .It
 .Sy note :
-the module's control is
+the stack refuses the login when slinit-logind cannot be reached: the
+module's control is
 .Cm required
 or
 .Cm requisite ,
-which refuses the login when slinit-logind cannot be reached.
+or no other line of the stack counts as a success.
 .It
 .Sy note ,
 or
@@ -235,12 +233,8 @@ unconditionally, undoing an area login's runtime directory.
 after the module also manages
 .Ev XDG_RUNTIME_DIR .
 .It
-.Sy warning
-or
 .Sy error :
-an
-.Cm include
-of a file that does not exist, or includes that nest too deeply.
+includes that nest too deeply.
 .El
 .Pp
 In a service that still loads
@@ -281,55 +275,85 @@ PAM service loads
 .Nm pam_slinit.so :
 sshd then opens no PAM session.
 .El
-.Pp
-A line that libpam fails the login over is an
-.Sy error :
-a type it does not know
+.Ss What refuses a login
+Each service's
+.Cm auth ,
+.Cm account
+and
+.Cm session
+stacks are walked the way libpam walks them, with every control's
+actions, jumps, and
+.Cm include
+and
+.Cm substack ,
+to find out what its broken lines do to a login.
+A broken line is one libpam cannot use
 .Po
-a
-.Sy warning
-under a control that goes on, as
-.Cm optional
-does
-.Pc ,
-a control it cannot parse, no module, and an
+a type it does not know, a control it cannot read, no module, an
 .Cm include ,
 .Cm substack
 or
 .Cm @include
-of a file that does not exist.
-.Pp
-A module that is not installed under the root returns
-.Dv PAM_MODULE_UNKNOWN
-to its line's control, whether or not the line's type starts with
-.Ql - :
-that only keeps libpam from logging it.
-It is an
-.Sy error
-when the control fails the stack over it
-.Po
-.Cm required ,
-.Cm requisite ,
-or a
-.Ql value=action
-list that does
+of a file that does not exist
 .Pc ,
-and a
-.Sy warning
-for
+or one whose module is not installed under the root.
+Such a module returns
+.Dv PAM_MODULE_UNKNOWN
+to its line's control, whether or not the type starts with
+.Ql - ,
+which only keeps libpam from logging it.
+.Bl -bullet
+.It
+.Sy error :
+a stack refuses a login in which every installed module succeeds, and
+would not if its broken lines were in order.
+The lines that do it are named: those whose control fails the stack, or,
+where none does, all of them, since a stack in which no line succeeds is
+refused too.
+So
+.Ql session optional pam_slinit.so
+as the only session line lets nobody in while the module is not installed.
+The message says
+.Dq every login
+when no answer of the installed modules would let one through either.
+.It
+.Sy error :
+a stack that lets no login through whatever its modules answer, as when a
+jump leads past its end.
+.It
+.Sy warning :
+a login through the stack can succeed, but fails when it gets to the
+broken line, which depends on what the lines before it return: a missing
+module after a
+.Cm sufficient
+line, for one.
+.It
+.Sy warning :
+any other line libpam cannot use, and
 .Nm pam_slinit.so
-under any other control.
+missing where logins go on without it.
+.El
+.Pp
+Nothing is said of a missing module that no login gets to, that its
+control ignores, or that stands in a stack
+.Nm pam_deny.so
+refuses anyway.
+.Pp
+.Nm pam_setcred
+goes through the auth stack a second time, and there Linux-PAM takes a
+jump for an
+.Cm ok
+as well: with
+.Ql [success=ok default=1] ,
+a missing module fails it.
+Debian's libpam does not, and is assumed where the root has
+.Pa /etc/debian_version .
+.Pp
 A
 .Ql -
-line of such a module is left out of the other checks: it registers nothing
-and conflicts with nothing.
-The
-.Cm account
-stacks are read for this as well as the
-.Cm session
-and
-.Cm auth
-ones.
+line of a missing module is left out of the other checks: it registers
+nothing and conflicts with nothing.
+.Ss How the files are read
 A configuration file, or the directory of an sshd
 .Cm Include ,
 that exists and cannot be read is an
