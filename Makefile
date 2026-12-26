@@ -306,6 +306,15 @@ e2e:
 bench:
 	MAKE='$(MAKE)' CC='$(CC)' PKGCONF='$(PKGCONF)' $(PYTHON) tests/bench/run.py
 
+# Thousands of logins against a real slinit-logind, and what is left of them
+# afterwards: descriptors, memory, records, cgroups. Not part of any other
+# target, and skipped without a daemon. As root in a throwaway privileged
+# container (docs/TESTING.md); tests/soak/run.py describes its variables.
+#   make soak LOGIND=/path/to/slinit-logind
+soak:
+	SLPAM_E2E_LOGIND='$(or $(LOGIND),$(SLPAM_E2E_LOGIND))' MAKE='$(MAKE)' CC='$(CC)' \
+		$(PYTHON) tests/soak/run.py
+
 # Logins through login(1) and sshd against slinit-logind, in a throwaway
 # privileged Docker container (it rewrites /etc/pam.d there):
 #   make integration LOGIND=/path/to/slinit-logind
@@ -375,4 +384,4 @@ clean:
 	rm -rf tests/fuzz/corpus
 	rm -rf tests/e2e/_build tests/e2e/__pycache__
 
-.PHONY: all audit check check-lib lib test-lib install-elogind-compat fuzz fuzz-gcc integration test test-san test-audit e2e bench install lint-man clean
+.PHONY: all audit check check-lib lib test-lib install-elogind-compat fuzz fuzz-gcc integration test test-san test-audit e2e soak bench install lint-man clean

@@ -184,6 +184,53 @@ properties array (EBUSY). Against it the module keeps the FIFO, and
 registers a session whose limits were refused without them, with a
 warning.
 
+## Thousands of logins
+
+`make soak LOGIND=/path/to/slinit-logind` (`tests/soak/run.py`) looks for
+what a short test cannot see: what each login leaves a little of. It is part
+of no other target, CI does not run it, and it says so and does nothing
+without a daemon, or without root and a writable cgroup2 tree. Processes that
+live on (`tests/soak/worker.c`) log in again and again through libpam and the
+module, over Varlink and over D-Bus: one at a time, 8 and 32 at once, on one
+PAM handle, a process for each login, processes killed or gone without a
+close, sessions closed out of order, logins the daemon refuses, a VT that is
+taken, a user record, resource limits, an inhibitor, an area, 100 users in
+turn, the calls of libslinit-login beside the logins, and slinit-logind
+killed and stopped while logins go on.
+
+After each mix it waits for everything to end, and fails unless it has: no
+session or user in `ListSessions` and `ListUsers`, over D-Bus and Varlink, no
+object of one on the bus, no inhibitor, no record under `/run/systemd` and
+`/run/slinit-logind`, no session cgroup; the same descriptors as before in
+slinit-logind and dbus-daemon, the same match rules and connections; and in
+the processes that logged in, the same descriptors, no PAM data of the
+module's after a close (`tests/soak/probe.c`), no more variables, and a heap
+that has not grown in the second half of the mix. It prints these numbers in
+a line for each mix. The bounds, and the measurements they come from, are at
+the top of `run.py`. Two things are left on purpose and not counted:
+`/run/user/UID`, which slinit-logind keeps mounted for each user until the
+machine stops, and a user's record for `UserStopDelaySec` (set to a second
+here). Temporary files that a killed slinit-logind leaves are printed, and
+are no failure.
+
+It runs `SOAK_LOGINS` logins in each mix, 100 by default, which takes a
+minute or two and shows a leak of 32 bytes a login in the mixes of one
+process. `SOAK_LOGINS=3000` is for a change to how the module talks to the
+daemon or keeps what it is given; `SOAK_ONLY=inhibit` runs the mixes with that
+in their names. In a container:
+
+```sh
+docker run --rm --privileged --cgroupns=private -v "$PWD:/src:ro" \
+        -v /path/to/slinit-logind:/usr/local/bin/slinit-logind:ro IMAGE sh -c '
+        mkdir /sys/fs/cgroup/init
+        for p in $(cat /sys/fs/cgroup/cgroup.procs); do
+                echo $p > /sys/fs/cgroup/init/cgroup.procs 2>/dev/null
+        done
+        cp -a /src /w && cd /w && make soak LOGIND=/usr/local/bin/slinit-logind'
+```
+
+where `IMAGE` has what `make e2e` needs.
+
 ## Logins through login(1) and sshd
 
 `make integration LOGIND=/path/to/slinit-logind`
