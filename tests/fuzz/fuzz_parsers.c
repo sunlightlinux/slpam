@@ -189,27 +189,32 @@ static void fuzz_osc(char *s, size_t len)
 }
 
 /*
- * libpam's own line reading and tokenising, as ported for slpam-audit:
- * every logical line it hands out fits the buffer, and every token lies
- * inside it.
+ * libpam's own line reading and tokenising, as ported for slpam-audit, the
+ * older and the newer: every logical line has something in it and starts on
+ * one of the physical lines read since the last, the older's fits its
+ * buffer, and every token lies inside the line.
  */
 static void fuzz_pamconf(const char *data, size_t len)
 {
-        char buf[PAM_BUF_SIZE];
-        int phys = 0, first = 0, split = 0, x, lines = 0;
-        FILE *f = fmemopen((void *) data, len, "r");
+        for (int whole = 0; whole < 2; whole++) {
+                struct pam_reader r = { .f = fmemopen((void *) data, len, "r"), .whole_lines = whole };
+                int lines = 0, before = 0;
 
-        if (f == NULL)
-                return;
-        while ((x = pam_assemble_line(f, buf, sizeof(buf), &phys, &first, &split)) > 0 && lines++ < 10000) {
-                char *next = NULL, *t;
+                if (r.f == NULL)
+                        return;
+                while (pam_read_line(&r) > 0 && lines++ < 10000) {
+                        char *next = NULL, *t;
+                        size_t n = strlen(r.line);
 
-                CHECK(x < PAM_BUF_SIZE);
-                CHECK(strlen(buf) < sizeof(buf));
-                for (t = pam_strtok(buf, &next); t != NULL; t = pam_strtok(NULL, &next))
-                        CHECK(t >= buf && t < buf + sizeof(buf));
+                        CHECK(n > 0 && (whole ? n <= len : n < PAM_BUF_SIZE));
+                        CHECK(!whole || (r.first > before && r.first <= r.phys && r.split == 0));
+                        before = r.phys;
+                        for (t = pam_strtok(r.line, &next); t != NULL; t = pam_strtok(NULL, &next))
+                                CHECK(t >= r.line && t <= r.line + n);
+                }
+                pam_reader_free(&r);
+                fclose(r.f);
         }
-        fclose(f);
 }
 
 /*

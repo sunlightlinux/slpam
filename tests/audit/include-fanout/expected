@@ -1,6 +1,6 @@
 /etc/pam.d/svc:1: error: an include loop: Linux-PAM before 1.6, if that is what is used, follows it, before any login, until the program has no more open files, and then fails this line, or crashes it [svc]
 /etc/pam.d/svc:2: error: an include loop: Linux-PAM before 1.6, if that is what is used, follows it, before any login, until the program has no more open files, and then fails this line, or crashes it [svc]
 /etc/pam.d/svc:3: error: an include loop: Linux-PAM before 1.6, if that is what is used, follows it, before any login, until the program has no more open files, and then fails this line, or crashes it [svc]
+/etc/pam.d/wide-15:1: error: includes expand past 100000 lines: not checked further [wide]
 /etc/pam.d/wide-15:1: error: includes nest deeper than 15, the limit since Linux-PAM 1.6: libpam refuses every login [wide]
-/etc/pam.d/wide-15:2: error: includes expand past 100000 lines: not checked further [wide]
 /etc/pam.d/wide-15:2: error: includes nest deeper than 15, the limit since Linux-PAM 1.6: libpam refuses every login [wide]

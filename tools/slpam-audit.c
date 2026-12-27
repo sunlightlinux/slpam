@@ -582,6 +582,7 @@ static struct {
         size_t n_conf;
         enum since_1_6 counts_includes; /* they nest to PAM_LEVELS, as substacks do; before, without end */
         enum since_1_6 bounds_jumps;    /* one too large for an int is an error; before, it wrapped */
+        enum since_1_6 whole_lines;     /* of any length, and see tools/pamconf.c */
 } libpam;
 
 /*
@@ -594,6 +595,12 @@ static bool second_reading;
 static bool since_1_6(enum since_1_6 known)
 {
         return known == YES || (known == UNKNOWN && second_reading);
+}
+
+/* Who does what libpam did before, in a finding. */
+static const char *older(enum since_1_6 known)
+{
+        return known == NO ? "libpam" : "Linux-PAM before 1.6, if that is what is used,";
 }
 
 /*
@@ -688,6 +695,12 @@ static bool read_libpam(const struct elf_file *f)
                         libpam.bounds_jumps = YES;
                 else if (strcmp(str, "expecting jump number") == 0 && libpam.bounds_jumps == UNKNOWN)
                         libpam.bounds_jumps = NO;
+                /* What it calls to read a line. The older one has getline() too, for /etc/passwd. */
+                else if (strcmp(str, "fgets") == 0 || strcmp(str, "__fgets_chk") == 0)
+                        libpam.whole_lines = NO;
+                else if ((strcmp(str, "getline") == 0 || strcmp(str, "__getdelim") == 0) &&
+                         libpam.whole_lines == UNKNOWN)
+                        libpam.whole_lines = YES;
                 else if (str[0] == '/' && ends_with(str, "/security/") && libpam.n_modules == 0) {
                         libpam.modules[libpam.n_modules++] = xstrdup(str);
                         libpam.modules[0][strlen(str) - 1] = '\0';
@@ -1399,7 +1412,7 @@ static bool loops(const struct loading *l, const char *path)
         return false;
 }
 
-/* PAM_BUF_SIZE, pam_assemble_line() and pam_strtok(): tools/pamconf.c, ported from libpam. */
+/* pam_read_line() and pam_strtok(): tools/pamconf.c, ported from libpam. */
 
 /*
  * The lines of l->type in service `name`, in the order PAM runs them, with
@@ -1409,8 +1422,9 @@ static bool loops(const struct loading *l, const char *path)
  */
 static bool load_file(const char *name, const struct loading *l, const char *from, int from_line)
 {
-        char buf[PAM_BUF_SIZE], *path;
-        int phys = 0, first = 0, split = 0, x;
+        struct pam_reader lines = { .whole_lines = since_1_6(libpam.whole_lines) };
+        char *path;
+        int first = 0, x;
         struct stack *out = l->out;
         bool ok = true, crlf = false;
         struct stat st;
@@ -1443,7 +1457,7 @@ static bool load_file(const char *name, const struct loading *l, const char *fro
                 report(from, from_line, l->service, ERROR,
                        "an include loop: %s follows it, before any login, until the program has no more open "
                        "files, and then fails this line, or crashes it",
-                       libpam.counts_includes == NO ? "libpam" : "Linux-PAM before 1.6, if that is what is used,");
+                       older(libpam.counts_includes));
                 muted = was;
                 out->unusable = true;
                 free(path);
@@ -1460,7 +1474,8 @@ static bool load_file(const char *name, const struct loading *l, const char *fro
                 free(path);
                 return true;
         }
-        while (ok && (x = pam_assemble_line(f, buf, sizeof(buf), &phys, &first, &split)) > 0) {
+        lines.f = f;
+        while (ok && (x = pam_read_line(&lines)) > 0) {
                 char *next = NULL, *t, *control, *module, *target, *args[MAX_TOKENS];
                 struct pam_handler h = { .kind = HANDLER_MODULE, .level = l->level };
                 bool dash = false, at_include, typo = false, substack, slinit, absent = false;
@@ -1477,9 +1492,10 @@ static bool load_file(const char *name, const struct loading *l, const char *fro
                 }
                 budget--;
                 spend(1);
+                first = lines.first;
 
                 /* Not a blank to libpam: it is part of the last word, most often the module's name. */
-                if (!crlf && ends_in_cr(buf)) {
+                if (!crlf && ends_in_cr(lines.line)) {
                         crlf = true;
                         report(path, first, l->service, ERROR,
                                "the line ends in a carriage return, which libpam takes as part of its last "
@@ -1487,7 +1503,7 @@ static bool load_file(const char *name, const struct loading *l, const char *fro
                 }
 
                 /* _pam_parse_conf_file: type, control, module, arguments. */
-                t = pam_strtok(buf, &next);
+                t = pam_strtok(lines.line, &next);
                 if (t == NULL)
                         continue;
                 if (t[0] == '-') {
@@ -1671,17 +1687,24 @@ static bool load_file(const char *name, const struct loading *l, const char *fro
                 if (!dash || !absent)
                         add_line(out, path, first, dash, control, module, args, nargs);
         }
-        if (split > 0)
-                report(path, split, l->service, WARNING,
-                       "a line longer than %d bytes: libpam reads what follows as a line of its own",
-                       PAM_BUF_SIZE - 1);
+        if (lines.split > 0)
+                report(path, lines.split, l->service, WARNING,
+                       "a line longer than %d bytes: %s reads what follows as a line of its own",
+                       PAM_BUF_SIZE - 1, older(libpam.whole_lines));
         if (ok && x < 0) {
-                report(path, first, l->service, ERROR,
-                       "a line here runs past libpam's %d-byte buffer, or the file ends inside a "
-                       "continuation: libpam stops reading the file here and the stack fails",
-                       PAM_BUF_SIZE);
                 ok = false;
+                if (feof(f))
+                        report(path, lines.first, l->service, ERROR,
+                               "the file ends inside a continuation: libpam stops reading it here and the "
+                               "stack fails");
+                else if (!lines.whole_lines)
+                        report(path, lines.first, l->service, ERROR,
+                               "a line here runs past a %d-byte buffer: %s stops reading the file here and "
+                               "the stack fails", PAM_BUF_SIZE, older(libpam.whole_lines));
+                else if (!ferror(f))
+                        oom = true;
         }
+        pam_reader_free(&lines);
         if (ferror(f))
                 report(path, 0, l->service, ERROR, "cannot read all of it: %s; the rest was not checked",
                        strerror(errno));
@@ -1971,9 +1994,9 @@ static size_t node_of(const char *name)
 /* What file i has lines of, and what it includes. */
 static void read_includes(size_t i)
 {
-        char buf[PAM_BUF_SIZE], *path;
-        int phys = 0, first = 0, split = 0;
+        struct pam_reader lines = { .whole_lines = since_1_6(libpam.whole_lines) };
         struct stat st;
+        char *path;
         FILE *f;
 
         path = service_path(nodes[i].name, &st);
@@ -1981,9 +2004,10 @@ static void read_includes(size_t i)
         free(path);
         if (f == NULL)
                 return;
-        while (pam_assemble_line(f, buf, sizeof(buf), &phys, &first, &split) > 0) {
+        lines.f = f;
+        while (pam_read_line(&lines) > 0) {
                 spend(1);
-                char *next = NULL, *t = pam_strtok(buf, &next), *control, *target;
+                char *next = NULL, *t = pam_strtok(lines.line, &next), *control, *target;
                 unsigned types;
                 size_t to;
 
@@ -2004,6 +2028,7 @@ static void read_includes(size_t i)
                 nodes[to].included = true;
                 edges[n_edges++] = (struct edge) { i, to, types };
         }
+        pam_reader_free(&lines);
         fclose(f);
 }
 
@@ -2564,7 +2589,7 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
         unsigned again = 0;
 
         read_service(service, checked, candidates);
-        if (libpam.counts_includes != UNKNOWN && libpam.bounds_jumps != UNKNOWN)
+        if (libpam.counts_includes != UNKNOWN && libpam.bounds_jumps != UNKNOWN && libpam.whole_lines != UNKNOWN)
                 return;
         second_reading = true;
         read_service(service, &again, &again);

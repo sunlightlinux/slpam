@@ -1,14 +1,15 @@
 /* SPDX-License-Identifier: BSD-3-Clause OR GPL-2.0-or-later */
 
 /*
- * How libpam reads a configuration file, for slpam-audit: two functions
- * ported from Linux-PAM 1.5.3, and so under its licence, not this
- * repository's Apache-2.0. The rest of slpam is not derived from
- * Linux-PAM.
+ * How libpam reads a configuration file, for slpam-audit: three functions
+ * ported from Linux-PAM, and so under its licence, not this repository's
+ * Apache-2.0. The rest of slpam is not derived from Linux-PAM.
  *
- * _pam_assemble_line() from libpam/pam_handlers.c — pam_handlers.c was
- * created by Marc Ewing and is maintained by Andrew G. Morgan
- * <morgan@kernel.org> — and _pam_StrTok() from libpam/pam_misc.c:
+ * From 1.5.3, _pam_assemble_line() from libpam/pam_handlers.c —
+ * pam_handlers.c was created by Marc Ewing and is maintained by Andrew G.
+ * Morgan <morgan@kernel.org> — and _pam_StrTok() from libpam/pam_misc.c.
+ * From 1.7.4, _pam_line_assemble() from libpam_internal/pam_line.c, by
+ * Tobias Stoeckmann:
  *
  * Copyright (c) Andrew G. Morgan <morgan@kernel.org> 2000-2003
  * All rights reserved.
@@ -49,17 +50,19 @@
  * DAMAGE.
  */
 
+#include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "pamconf.h"
 
 /*
- * How libpam reads its configuration, ported from Linux-PAM 1.5.3 rather
- * than imitated: an imitation was wrong in a dozen ways a differential
+ * How libpam reads its configuration, ported from Linux-PAM rather than
+ * imitated: an imitation was wrong in a dozen ways a differential
  * test against libpam found, each of which hid a line libpam reads.
  *
- * pam_assemble_line is _pam_assemble_line (libpam/pam_handlers.c): lines
+ * assemble_line is 1.5.3's _pam_assemble_line (libpam/pam_handlers.c): lines
  * read with fgets into one buffer of PAM_BUF_SIZE, so a physical line
  * longer than that comes back as two; a line that is blank or starts with
  * '#' is skipped even in the middle of a continuation; on a line with
@@ -71,7 +74,7 @@
  *
  * *first is the physical line the logical one started on, for reports.
  */
-int pam_assemble_line(FILE *f, char *buffer, int buf_len, int *phys, int *first, int *split)
+static int assemble_line(FILE *f, char *buffer, int buf_len, int *phys, int *first, int *split)
 {
         char *p = buffer, *endp = buffer + buf_len, *s, *os;
         int used = 0;
@@ -87,8 +90,7 @@ int pam_assemble_line(FILE *f, char *buffer, int buf_len, int *phys, int *first,
                  * would spin for ever; the fortified __fgets_chk() that
                  * distributions build libpam with (Void, Sunlight, Ubuntu)
                  * returns NULL, and libpam gives up on the file. This
-                 * follows the fortified build. (Linux-PAM 1.7 reads such a
-                 * line in full; Void and Sunlight ship 1.5.3.)
+                 * follows the fortified build.
                  */
                 if (endp - p == 1 || fgets(p, (int) (endp - p), f) == NULL)
                         return used ? -1 : 0;
@@ -125,6 +127,93 @@ int pam_assemble_line(FILE *f, char *buffer, int buf_len, int *phys, int *first,
                 }
         }
         return used;
+}
+
+/* n bytes at s after what there is of the line. libpam grows it to the byte, which costs more. */
+static bool join(struct pam_reader *r, const char *s, size_t n)
+{
+        if (r->len + n + 1 > r->size) {
+                size_t size = (r->len + n + 1) * 2;
+                char *p = realloc(r->joined, size);
+
+                if (p == NULL)
+                        return false;
+                r->joined = p;
+                r->size = size;
+        }
+        memcpy(r->joined + r->len, s, n);
+        r->len += n;
+        r->joined[r->len] = '\0';
+        return true;
+}
+
+/*
+ * _pam_line_assemble (libpam_internal/pam_line.c), since Linux-PAM 1.6:
+ * lines of any length, read with getline. A trailing backslash (after
+ * trailing blanks) becomes a blank and the next line joins, whatever it is:
+ * one that is blank or a comment ends the logical line, where the older
+ * libpam skips it. Only before there is anything of a line are those
+ * skipped. A NUL ends what is seen of the logical line, and not only of the
+ * physical one. -1 when the file ends inside a continuation, or without
+ * memory, where libpam stops reading the file.
+ */
+static int assemble_whole_line(struct pam_reader *r)
+{
+        bool inside = false;
+
+        r->len = 0;
+        for (;;) {
+                ssize_t n = getline(&r->chunk, &r->chunk_size, r->f);
+                char *start = r->chunk, *end, *p;
+                bool more = false;
+
+                if (n < 0)
+                        return inside ? -1 : 0;
+                r->phys++;
+                p = end = start + n;
+                while (p > start && (*--p == ' ' || *p == '\t' || *p == '\n'))
+                        ;
+                if (*p == '\\') {
+                        *p++ = ' ';
+                        *p = '\0';
+                        end = p;
+                        more = strchr(start, '#') == NULL;
+                }
+                start += strspn(start, " \t");
+                start[strcspn(start, "#")] = '\0';
+                if (r->len == 0)
+                        r->first = r->phys;
+                if (r->len > 0 || more || (*start != '\0' && *start != '\n'))
+                        if (!join(r, start, (size_t) (end - start)))
+                                return -1;
+                if (!more && r->len > 0 && r->joined[0] != '\0')
+                        return 1;
+                inside = more;
+                if (!more)
+                        r->len = 0;
+        }
+}
+
+int pam_read_line(struct pam_reader *r)
+{
+        int x;
+
+        if (r->whole_lines) {
+                x = assemble_whole_line(r);
+                r->line = r->joined;
+        } else {
+                x = assemble_line(r->f, r->buffer, sizeof(r->buffer), &r->phys, &r->first, &r->split);
+                r->line = r->buffer;
+        }
+        return x;
+}
+
+void pam_reader_free(struct pam_reader *r)
+{
+        free(r->chunk);
+        free(r->joined);
+        r->chunk = r->joined = r->line = NULL;
+        r->chunk_size = r->size = r->len = 0;
 }
 
 /*

@@ -149,15 +149,17 @@ For packagers: `CPPFLAGS` and `LDFLAGS` now reach all three outputs, and
   libpams it takes that of the installed programs' kind of machine, and it
   knows every `*-linux-*` library directory. Without a libpam to go by it
   says so, and one that is damaged or a link to nothing is an error.
-- **`slpam-audit` tells what Linux-PAM 1.6 changed from the system's
-  libpam**, and judges a service both ways where it cannot. Since 1.6
-  a jump past 2147483647 is a control libpam cannot read, where it wrapped
-  to another number or to `ok`; and
-  includes nest 15 deep, and the one that goes deeper fails, in a loop or
-  not. Before, there was no limit: they may nest 100 deep for the audit,
-  not 16, and an include loop is an error wherever it is, on `password`
-  lines too: depending on the limits the login program runs with, libpam
-  fails that include or crashes.
+- **`slpam-audit` tells from the system's libpam whether it has what
+  Linux-PAM 1.6 changed**, and judges a service both ways where it
+  cannot. Since 1.6 lines are read whole, where they were split at 1023
+  bytes; a blank line or a comment ends a continuation, where it was
+  skipped; a jump past 2147483647 is a control libpam cannot read, where
+  it wrapped to another number or to `ok`; and includes nest 15 deep, and
+  the one that goes deeper fails, in a loop or not. Before, they had no
+  limit: they may nest 100 deep for the audit, not 16, and an include loop
+  is an error wherever it is, on `password` lines too, since depending on
+  the limits the login program runs with, libpam fails that include or
+  crashes.
 - `slpam-audit --root` needs `openat2()` and exits 2 without it, on a
   kernel before 5.6 or in a sandbox that refuses the call. It followed
   absolute links under the root to the running system's files there.

@@ -31,8 +31,9 @@ Beside the module, `tools/slpam-audit.c` is a separate program that
 checks `/etc/pam.d` and `sshd_config` for what would make the module
 unsafe. It links `options.c` and `caps.c`, so that an argument it reports
 as ignored is exactly one the module ignores; it links nothing that talks
-to PAM or the bus. How it reads `/etc/pam.d` is `tools/pamconf.c`, two
-functions ported from Linux-PAM 1.5.3 under Linux-PAM's licence (see
+to PAM or the bus. How it reads `/etc/pam.d` is `tools/pamconf.c`, three
+functions ported from Linux-PAM 1.5.3 and 1.7.4, whose libpam read lines
+differently, under Linux-PAM's licence (see
 `NOTICE`), because every imitation of that parser was wrong somewhere a
 differential test could find. `sshd_config` is read by
 `tools/sshconf.c`, four functions ported from OpenSSH 9.6p1 for the same
@@ -42,7 +43,8 @@ What libpam then makes of a stack, the actions, jumps and substacks, is
 behaviour and compared with it by the same tests. `tools/pammod.c` looks
 into shared objects without loading them: which functions a module has,
 and, from the strings of `libpam.so.0`, where that build looks for modules
-and `pam.d` files and whether it is Debian's. The files are the audited
+and `pam.d` files, whether it is Debian's, and which of the changes of
+Linux-PAM 1.6 it has. The files are the audited
 system's, so the parser trusts no offset in them and is fuzzed.
 `tools/migrate.c` is `--migrate`: the one change a pam.d line needs to
 move from `pam_elogind.so` or `pam_systemd.so` to `pam_slinit.so`, kept

@@ -600,27 +600,29 @@ for a tree with none of these.
 What Linux-PAM 1.6 changed in how libpam reads its files is told from the
 same
 .Pa libpam.so.0 ,
-by what is in it and not by a version: how deep includes nest, and that a
-jump over more than 2147483647 lines is a control it cannot read, where the
+by what is in it and not by a version: how deep includes nest, that a jump
+over more than 2147483647 lines is a control it cannot read, where the
 number used to wrap to another one or to
-.Cm ok .
+.Cm ok ,
+and how it reads lines, below.
 Where that does not tell, or there is none, each service is judged as both
 would read it, and what is an error for one of them is an error.
 .Pp
-Files are read the way Linux-PAM 1.5.3 reads them, ported from its
-source: lines through a 1024-byte buffer, comments and continuation
-lines, bracketed fields in any position,
+Files are read the way libpam reads them, ported from the source of
+Linux-PAM 1.5.3 and 1.7.4: comments and continuation lines, bracketed
+fields in any position,
 .Cm @include
 in any case and with a leading
 .Ql - ,
 and the
 .Pa other
 service's stack for a type a service's file does not define.
-A line longer than the buffer, which libpam splits, is reported, and so
-is a continuation that fills it, where libpam 1.5.3 as distributions
-build it gives up on the file.
-That is the libpam Void and Sunlight ship; Linux-PAM 1.7 reads long lines
-whole, so on a system with 1.7 those two findings may not apply.
+Before Linux-PAM 1.6 lines go through a 1024-byte buffer.
+A longer one, which that libpam splits, is reported, and so is a
+continuation that fills the buffer, where it gives up on the file as
+distributions build it.
+It skips a blank line or a comment in the middle of a continuation; since
+1.6 those end the line that was continued.
 .Pp
 .Pa sshd_config
 is read the way OpenSSH 9.6 reads it, also ported: keywords in any case

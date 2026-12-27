@@ -1,10 +1,11 @@
 slpam is licensed under the Apache License, Version 2.0 (LICENSE).
 
-slpam-audit (tools/pamconf.c) contains two functions ported from
-Linux-PAM 1.5.3 — _pam_assemble_line() from libpam/pam_handlers.c,
+slpam-audit (tools/pamconf.c) contains three functions ported from
+Linux-PAM: from 1.5.3, _pam_assemble_line() from libpam/pam_handlers.c,
 created by Marc Ewing and maintained by Andrew G. Morgan, and
-_pam_StrTok() from libpam/pam_misc.c — distributed under Linux-PAM's
-licence:
+_pam_StrTok() from libpam/pam_misc.c; from 1.7.4, _pam_line_assemble()
+from libpam_internal/pam_line.c, by Tobias Stoeckmann. They are
+distributed under Linux-PAM's licence:
 
 Copyright (c) Andrew G. Morgan <morgan@kernel.org> 2000-2003
 All rights reserved.

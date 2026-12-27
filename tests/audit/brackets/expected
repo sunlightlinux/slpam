@@ -1,5 +1,7 @@
-/etc/pam.d/long:1: warning: a line longer than 1023 bytes: libpam reads what follows as a line of its own [long]
+/etc/pam.d/long:0: warning: no auth line, and none in 'other' to use in its place: libpam refuses the login [long]
+/etc/pam.d/long:1: warning: a line longer than 1023 bytes: Linux-PAM before 1.6, if that is what is used, reads what follows as a line of its own [long]
 /etc/pam.d/long:1: error: libpam knows no type 'bug': libpam refuses every login [long]
+/etc/pam.d/long:1: warning: more than 256 arguments on one line; the rest were not checked [long]
 /etc/pam.d/long:1: warning: pam_slinit.so: unknown option 'de', which the module ignores [long]
 /etc/pam.d/svc:1: error: pam_env.so user_readenv=1 before pam_slinit.so lets the user set XDG_SEAT, XDG_VTNR, XDG_SESSION_CLASS and XDG_SESSION_EXTRA_DEVICE_ACCESS [svc]
 /etc/pam.d/svc:2: warning: pam_slinit.so: unknown option 'odd]one', which the module ignores [svc]

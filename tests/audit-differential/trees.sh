@@ -400,7 +400,7 @@ fresh truncated-after-sufficient; w /etc/pam.d/svc "$LOGIN
 session sufficient pam_permit.so
 session include trunc
 session optional pam_slinit.so"; w /etc/pam.d/trunc "session required pam_permit.so \\"
-truncate -s -1 "$c/etc/pam.d/trunc"; strict 'stops reading the file'
+truncate -s -1 "$c/etc/pam.d/trunc"; strict 'stops reading it here'
 
 # --- modules with nothing to say ---
 fresh only-pam_warn; gone "$M/pam_slinit.so"; w /etc/pam.d/svc "$LOGIN

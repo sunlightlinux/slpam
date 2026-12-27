@@ -142,9 +142,10 @@ reads() {
 	{
 		cat "$r/libpam"
 		case $1 in
-		before) printf 'maximum level of substacks reached\000expecting jump number\000' ;;
-		since) printf 'maximum level of inclusions reached\000expecting jump number\000%s\000' \
-			'expecting smaller jump number' ;;
+		before) printf '%s\000' getline __fgets_chk 'maximum level of substacks reached' \
+			'expecting jump number' ;;
+		since) printf '%s\000' __getdelim 'maximum level of inclusions reached' \
+			'expecting jump number' 'expecting smaller jump number' ;;
 		esac
 	} > "$r/usr/lib/libpam.so.0"
 	shift
@@ -172,6 +173,22 @@ reads neither 1 "login:1: error: libpam cannot read the control 'default=4294967
 file "a jump of 4294967297 lines" 'auth [default=4294967297] pam_unix.so\nauth required pam_unix.so'
 reads before 1 "login:1: error: libpam refuses every login"
 reads since 1 "login:1: error: libpam cannot read the control"
+file "a comment in a continuation" 'auth required pam_unix.so \\\n# not installed\nauth required pam_no.so'
+reads before 0
+reads since 1 "login:3: error: pam_no.so is not installed"
+reads neither 1 "login:3: error: pam_no.so is not installed"
+file "a blank line in a continuation" 'auth \\\n\nrequired pam_unix.so'
+reads before 0
+reads since 1 "login:1: error: no control and no module"
+reads neither 1 "login:1: error: no control and no module"
+file "a line of 1050 bytes" "auth required pam_unix.so $(printf '%1020s' '')auth"
+reads before 1 "login:1: warning: a line longer than 1023 bytes: libpam reads what follows as"
+reads since 0
+reads neither 1 "login:1: warning: a line longer than 1023 bytes: Linux-PAM before 1.6, if"
+file "a line that ends the buffer" "auth required pam_unix.so$(printf '%997s' '')\\\nx\nauth required pam_unix.so"
+reads before 1 "login:1: error: a line here runs past a 1024-byte buffer: libpam stops"
+reads since 0
+reads neither 1 "login:1: error: a line here runs past a 1024-byte buffer: Linux-PAM before 1.6, if"
 file "a jump of 2147483647 lines" 'auth [success=ok default=2147483647] pam_unix.so'
 for kind in before since neither; do reads $kind 0; done
 

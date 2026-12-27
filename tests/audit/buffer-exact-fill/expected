@@ -1,2 +1,2 @@
-/etc/pam.d/svc:1: error: a line here runs past libpam's 1024-byte buffer, or the file ends inside a continuation: libpam stops reading the file here and the stack fails [svc]
-/etc/pam.d/svc:1: warning: a line longer than 1023 bytes: libpam reads what follows as a line of its own [svc]
+/etc/pam.d/svc:1: error: a line here runs past a 1024-byte buffer: Linux-PAM before 1.6, if that is what is used, stops reading the file here and the stack fails [svc]
+/etc/pam.d/svc:1: warning: a line longer than 1023 bytes: Linux-PAM before 1.6, if that is what is used, reads what follows as a line of its own [svc]
