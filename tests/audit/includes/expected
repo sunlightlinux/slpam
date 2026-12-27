@@ -1,2 +1,2 @@
 /etc/pam.d/dangling:1: error: includes 'nowhere', which does not exist: libpam refuses every login [dangling]
-/etc/pam.d/loop:1: error: an include loop: libpam follows it, before any login, until the program has no more open files, and then fails this line, or crashes it [loop]
+/etc/pam.d/loop:1: error: an include loop: Linux-PAM before 1.6, if that is what is used, follows it, before any login, until the program has no more open files, and then fails this line, or crashes it [loop]

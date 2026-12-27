@@ -54,7 +54,7 @@
 #include "sshconf.h"
 
 #define MAX_DEPTH 16        /* sshd's Include nesting, its own limit */
-#define PAM_DEPTH 100       /* include nesting; libpam's only limit is what the process may use */
+#define PAM_DEPTH 100       /* include nesting, for a libpam whose only limit is what the process may use */
 #define MAX_LINES 100000    /* lines read for one stack, includes and all */
 #define MAX_FILE (64 << 20)  /* bytes of a file; a larger one is no configuration, and no module either */
 #define HEAD (64 << 10)     /* bytes looked at of a larger shared object */
@@ -564,7 +564,13 @@ static void find_lib_dirs(void)
  *
  * Where there is no libpam to ask, as in a tree that holds only
  * configuration: the usual directories, and Debian's where there is an /etc/debian_version.
+ *
+ * Linux-PAM 1.6.0 changed how libpam reads its files. Which way this one
+ * does is in the library too, and not taken from a version, which it does
+ * not have in it and a distribution's patches would belie.
  */
+enum since_1_6 { UNKNOWN, NO, YES };
+
 static struct {
         struct elf_file elf;    /* its kind, an order of 0 when there is none; the data is gone */
         bool debian;
@@ -574,7 +580,20 @@ static struct {
         char *isa;              /* what "$ISA" in a module's path stands for */
         char *conf[4];
         size_t n_conf;
+        enum since_1_6 counts_includes; /* they nest to PAM_LEVELS, as substacks do; before, without end */
 } libpam;
+
+/*
+ * What is UNKNOWN is taken for NO, and in a second reading of each service
+ * for YES. The findings of the two are put together, so that what either
+ * libpam refuses is an error.
+ */
+static bool second_reading;
+
+static bool since_1_6(enum since_1_6 known)
+{
+        return known == YES || (known == UNKNOWN && second_reading);
+}
 
 /*
  * The file a service or an include names: the first that libpam can open,
@@ -658,6 +677,11 @@ static bool read_libpam(const struct elf_file *f)
         while ((str = elf_next_string(f, &at)) != NULL) {
                 if (strcmp(str, "@include") == 0)
                         libpam.debian = libpam.at_include = true;
+                /* What it logs at the limit. */
+                else if (strcmp(str, "maximum level of inclusions reached") == 0)
+                        libpam.counts_includes = YES;
+                else if (strcmp(str, "maximum level of substacks reached") == 0)
+                        libpam.counts_includes = NO;
                 else if (str[0] == '/' && ends_with(str, "/security/") && libpam.n_modules == 0) {
                         libpam.modules[libpam.n_modules++] = xstrdup(str);
                         libpam.modules[0][strlen(str) - 1] = '\0';
@@ -1355,10 +1379,11 @@ struct loading {
 
 /*
  * Whether reading path here is a loop. libpam loads all of a service's
- * files in pam_start(), before any control counts, and follows the loop
- * until the process has no more open files, which fails that include, or no
- * more stack, which kills it: which one comes first is up to the limits the
- * login program runs with. A substack in the loop ends it at PAM_LEVELS.
+ * files in pam_start(), before any control counts, and before 1.6 follows
+ * the loop until the process has no more open files, which fails that
+ * include, or no more stack, which kills it: which one comes first is up to
+ * the limits the login program runs with. A substack in the loop ends it at
+ * PAM_LEVELS. Since 1.6 so does an include, and only the last line fails.
  */
 static bool loops(const struct loading *l, const char *path)
 {
@@ -1405,13 +1430,14 @@ static bool load_file(const char *name, const struct loading *l, const char *fro
                 free(path);
                 return true;
         }
-        if (loops(l, path)) {
+        if (libpam.counts_includes != YES && loops(l, path)) {
                 bool was = muted;
 
                 muted = false;
                 report(from, from_line, l->service, ERROR,
-                       "an include loop: libpam follows it, before any login, until the program has no more open "
-                       "files, and then fails this line, or crashes it");
+                       "an include loop: %s follows it, before any login, until the program has no more open "
+                       "files, and then fails this line, or crashes it",
+                       libpam.counts_includes == NO ? "libpam" : "Linux-PAM before 1.6, if that is what is used,");
                 muted = was;
                 out->unusable = true;
                 free(path);
@@ -1496,6 +1522,7 @@ static bool load_file(const char *name, const struct loading *l, const char *fro
                 if (at_include || substack || strcasecmp(control, "include") == 0) {
                         struct loading inner = *l;
                         char *found = NULL;
+                        bool deep;
 
                         inner.path = path;
                         inner.outer = l;
@@ -1522,7 +1549,8 @@ static bool load_file(const char *name, const struct loading *l, const char *fro
                         }
                         inner.any = l->any && at_include;
                         inner.depth++;
-                        if (target != NULL && inner.level < PAM_LEVELS)
+                        deep = since_1_6(libpam.counts_includes) && inner.depth >= PAM_LEVELS;
+                        if (target != NULL && inner.level < PAM_LEVELS && !deep)
                                 found = service_path(target, &st);
                         if (found != NULL && load_file(target, &inner, path, first)) {
                                 free(found);
@@ -1533,6 +1561,10 @@ static bool load_file(const char *name, const struct loading *l, const char *fro
                                 if (target == NULL)
                                         report(path, first, l->service, ERROR,
                                                "@include names no file: every login fails");
+                                else if (deep)
+                                        report(path, first, l->service, ERROR,
+                                               "includes nest deeper than %d, the limit since Linux-PAM 1.6: "
+                                               "every login fails", PAM_LEVELS - 1);
                                 else if (found == NULL && !dos(target))
                                         report(path, first, l->service, ERROR,
                                                "includes '%s', which does not exist: every login fails",
@@ -1545,6 +1577,9 @@ static bool load_file(const char *name, const struct loading *l, const char *fro
                                 else if (inner.level >= PAM_LEVELS)
                                         add_handler(out, path, first, &h, "substacks nest deeper than %d",
                                                     PAM_LEVELS - 1);
+                                else if (deep)
+                                        add_handler(out, path, first, &h, "includes nest deeper than %d, the "
+                                                    "limit since Linux-PAM 1.6", PAM_LEVELS - 1);
                                 else if (found == NULL && !dos(target))
                                         add_handler(out, path, first, &h, "includes '%s', which does not exist",
                                                     target);
@@ -2338,7 +2373,7 @@ static bool hides_another(const char *path, const char *service)
         return false;
 }
 
-static void audit_service(const char *service, unsigned *checked, unsigned *candidates)
+static void read_service(const char *service, unsigned *checked, unsigned *candidates)
 {
         struct stack session = { 0 }, auth = { 0 }, account = { 0 }, password = { 0 };
         const struct pamline *slinit = NULL;
@@ -2515,6 +2550,19 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
 
         stack_free(&auth);
         stack_free(&session);
+}
+
+/* As the libpam of the system reads it or, where it is not known how that does, in both ways. */
+static void audit_service(const char *service, unsigned *checked, unsigned *candidates)
+{
+        unsigned again = 0;
+
+        read_service(service, checked, candidates);
+        if (libpam.counts_includes != UNKNOWN)
+                return;
+        second_reading = true;
+        read_service(service, &again, &again);
+        second_reading = false;
 }
 
 /* --- sshd ---------------------------------------------------------------- */

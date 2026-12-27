@@ -240,17 +240,22 @@ after the module also manages
 .Sy error :
 an include loop, in any stack, that of
 .Cm password
-included.
-libpam reads all the files of a service before a login begins, and follows
-a loop until the program has no more open files or no more stack.
+included, on a system whose libpam is from before Linux-PAM 1.6.
+libpam reads all the files of a service before a login begins, and that one
+follows a loop until the program has no more open files or no more stack.
 In the first case that include fails, as if its file did not exist; in the
 second the program crashes, and nobody logs in, wherever the loop is.
 Which one it is depends on the limits the program runs with: with the
 usual 8 MiB of stack, 1024 open files end it in time and 16384 do not.
+Since 1.6 includes nest at most 15 deep, as substacks always did: the
+.Cm include
+that goes deeper, in a loop or not, is a line libpam cannot use, see
+.Sx What refuses a login .
 .It
 .Sy error :
-includes that nest more than 100 deep, or expand to more than 100000 lines.
-libpam itself sets no limit; the rest was not checked.
+includes that nest more than 100 deep, for a libpam that sets no limit, or
+expand to more than 100000 lines.
+The rest was not checked.
 .El
 .Pp
 In a service that still loads
@@ -591,6 +596,13 @@ when it is missing from a system with modules or programs, or does not say
 where its modules are; and a
 .Sy note
 for a tree with none of these.
+.Pp
+What Linux-PAM 1.6 changed in how libpam reads its files is told from the
+same
+.Pa libpam.so.0 ,
+by what is in it and not by a version.
+Where that does not tell, or there is none, each service is judged as both
+would read it, and what is an error for one of them is an error.
 .Pp
 Files are read the way Linux-PAM 1.5.3 reads them, ported from its
 source: lines through a 1024-byte buffer, comments and continuation

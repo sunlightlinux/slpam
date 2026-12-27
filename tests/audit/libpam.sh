@@ -124,5 +124,46 @@ expect 0
 "$audit" --root "$r" | grep -q "note: no libpam.so.0 was found under the root: modules were not checked" ||
 	{ echo "FAIL $name: it is not said that modules were not checked"; fail=$((fail + 1)); }
 
+# What Linux-PAM changed in 1.6, told by what is in the library.
+#
+# file NAME LINES: a system whose login has these auth lines, \n between them.
+file() {
+	fresh "$1"
+	libpam x86_64 /usr/lib
+	mv "$r/usr/lib/libpam.so.0" "$r/libpam"
+	object x86_64 "$r/usr/bin/login"
+	for m in unix slinit deny; do object x86_64 "$r/usr/lib/security/pam_$m.so"; done
+	{ printf '%b\n' "$2"; printf '%s required pam_unix.so\n' account session; } > "$r/etc/pam.d/login"
+	case=$name
+}
+# reads KIND STATUS [TEXT]: with the strings of a libpam from before 1.6, or since, or with neither.
+reads() {
+	name="$case, $1"
+	{
+		cat "$r/libpam"
+		case $1 in
+		before) printf 'maximum level of substacks reached\000' ;;
+		since) printf 'maximum level of inclusions reached\000' ;;
+		esac
+	} > "$r/usr/lib/libpam.so.0"
+	shift
+	expect "$@"
+}
+file "includes 16 deep" 'auth include n1'
+i=1
+while [ $i -le 15 ]; do echo "auth include n$((i + 1))" > "$r/etc/pam.d/n$i"; i=$((i + 1)); done
+echo 'auth required pam_unix.so' > "$r/etc/pam.d/n16"
+reads before 0
+reads since 1 "n15:1: error: includes nest deeper than 15"
+reads neither 1 "n15:1: error: includes nest deeper than 15"
+rm "$r/etc/pam.d/n16"
+echo 'auth required pam_unix.so' > "$r/etc/pam.d/n15"
+case="includes 15 deep"
+for kind in before since neither; do reads $kind 0; done
+file "a loop past a sufficient line" 'auth sufficient pam_unix.so\nauth include login'
+reads before 1 "login:2: error: an include loop: libpam follows it"
+reads since 0 "login:2: warning: includes nest deeper than 15"
+reads neither 1 "login:2: error: an include loop: Linux-PAM before 1.6"
+
 [ "$fail" -eq 0 ] || exit 1
 echo "ok: the libpam to go by, and none"
