@@ -74,7 +74,10 @@ them, and random ones (`stacks.py`; `STACKS` of them, 300 by default, from
 is a module that returns what the test tells it to. `LIBPAM=/opt/pam` runs
 these against another libpam, installed there: Debian's, which Ubuntu has,
 is patched where it matters to `pam_setcred()`, and Void's and Sunlight's
-is not.
+is not. Every tree has the libpam under test in it, which the audit then
+goes by, and what a case expects of a libpam from before Linux-PAM 1.6 or
+since is asked of that libpam. It passes with Ubuntu 24.04's and Void's,
+both 1.5.3, Ubuntu 26.04's 1.7.0 and Alpine 3.22's 1.7.1.
 
 `trees.sh`, which `run.sh` calls, is for where libpam looks. Each case is a
 whole system to chroot to, with a libpam, its modules and its `pam.d`
@@ -381,7 +384,7 @@ to `main` (and by hand, `workflow_dispatch`). Its jobs:
 | `real-daemon` | the e2e cases against slinit-logind built from `SLINIT_TAG`, with `SLPAM_E2E_LIMITS=1`; `tests/integration/container.sh`; `tests/integration/pam-elogind.sh` |
 | `elogind` | the e2e cases against Alpine 3.22's elogind |
 | `libelogind-differential` | `tests/lib/differential.sh` against Void's libelogind 252.39, pinned by checksum |
-| `audit-differential` | `tests/audit-differential/run.sh` on Ubuntu 24.04, sshd included |
+| `audit-differential` (ubuntu:24.04, ubuntu:26.04) | `tests/audit-differential/run.sh` against Linux-PAM 1.5.3 and 1.7.0, sshd included |
 | `fuzz` | `make fuzz FUZZ_SECONDS=120` |
 | `musl` | on Alpine 3.22: the `-Werror` build, `check`, `test`, `test-audit`, `check-lib`, the library's unit tests without sanitizers, `e2e` (minus the heap check, which needs glibc's `mallinfo2`) |
 | `triage` | only when a job above failed: calls `.github/workflows/ci-triage.yml`, which writes a short reading of the failed jobs' logs into the run's summary; advice, not a gate |

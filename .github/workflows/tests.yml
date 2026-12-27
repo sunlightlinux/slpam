@@ -298,14 +298,21 @@ jobs:
             cp -a /src /w && cd /w && make -s lib &&
             tests/lib/differential.sh /w/_elogind/usr/lib/libelogind.so.0'
 
+  # Linux-PAM 1.6 changed how libpam reads its files: 24.04 has 1.5.3, as
+  # Void and Sunlight do, and 26.04 has 1.7.0.
   audit-differential:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:24.04", "ubuntu:26.04"]
+    name: audit-differential (${{ matrix.image }})
     steps:
       - uses: actions/checkout@v7
 
       - name: slpam-audit against libpam
         run: |
-          docker run --rm -v "$PWD:/src:ro" ubuntu:24.04 sh -c '
+          docker run --rm -v "$PWD:/src:ro" ${{ matrix.image }} sh -c '
             apt-get update -qq &&
             DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential \
               libpam0g-dev libdbus-1-dev pkg-config python3 openssh-server >/dev/null &&
