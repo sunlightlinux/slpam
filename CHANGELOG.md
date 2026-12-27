@@ -87,6 +87,9 @@ reach all three outputs.
   login process under ASan and UBSan, or under valgrind, and fail a case on
   any invalid access, leak, undefined behaviour (the first) or descriptor
   left open (the second) found while it ran. CI runs neither.
+- `make e2e-faults` fails each allocation, socket, libdbus and libpam call
+  of the module's in turn, and checks that no login crashes, leaves a file
+  descriptor open or, when it fails, a session registered.
 
 ### Changed
 

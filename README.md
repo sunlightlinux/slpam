@@ -188,6 +188,7 @@ make test-audit      # slpam-audit against the fixture trees in tests/audit
 make e2e             # the module in a real PAM application, against a mock daemon
 make e2e-san         # the same with the module under ASan and UBSan (gcc)
 make e2e-valgrind    # the same under valgrind, which finds descriptors left open too
+make e2e-faults      # the same application with each allocation and libdbus call failing in turn
 make bench           # what a login costs, in microseconds, against a stand-in daemon; not a test
 make soak LOGIND=...  # thousands of logins, then what they left (root, in a privileged container)
 make integration LOGIND=...      # login(1) and sshd against slinit-logind, in Docker
@@ -205,7 +206,7 @@ with `SLPAM_E2E_LOGIND` or `SLPAM_E2E_ELOGIND` naming a daemon, and as
 root in a privileged container, it runs the same cases against the real
 slinit-logind or elogind. Nothing touches the machine's own `/etc/pam.d`
 or bus. CI runs all of it, except `make bench`, `make soak`, `make e2e-san`,
-`make e2e-valgrind`, `make fuzz-gcc` (its `fuzz` job has clang) and
+`make e2e-valgrind`, `make e2e-faults`, `make fuzz-gcc` (its `fuzz` job has clang) and
 `tests/lib/differential -p` (a live system), on every pull request and every push to `main`, with gcc and
 clang, two static analysers and on musl. None of it shows a display manager or a console
 login on a real VT. [docs/TESTING.md](docs/TESTING.md) has what each

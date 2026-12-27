@@ -321,6 +321,12 @@ e2e-san:
 e2e-valgrind:
 	SLPAM_E2E_CHECK=valgrind MAKE='$(MAKE)' CC='$(CC)' $(PYTHON) tests/e2e/run.py
 
+# Each call of the module's that can fail for want of memory or of a file
+# descriptor, failed in turn, on each way through it, under ASan and UBSan
+# (tests/e2e/faults.c). Not part of e2e.
+e2e-faults:
+	SLPAM_E2E_FAULTS=1 SLPAM_E2E_CHECK=asan MAKE='$(MAKE)' CC='$(CC)' $(PYTHON) tests/e2e/run.py Faults
+
 # What the module costs a login, in microseconds: not a test, and not part
 # of any. BENCH_N, BENCH_RUNS, BENCH_ONLY and BENCH_AGAINST are read from the
 # environment; tests/bench/run.py describes them.
@@ -405,4 +411,4 @@ clean:
 	rm -rf tests/fuzz/corpus
 	rm -rf tests/e2e/_build tests/e2e/__pycache__
 
-.PHONY: all audit check check-lib lib test-lib install-elogind-compat fuzz fuzz-gcc integration test test-san test-audit e2e e2e-san e2e-valgrind soak bench install lint-man clean
+.PHONY: all audit check check-lib lib test-lib install-elogind-compat fuzz fuzz-gcc integration test test-san test-audit e2e e2e-san e2e-valgrind e2e-faults soak bench install lint-man clean

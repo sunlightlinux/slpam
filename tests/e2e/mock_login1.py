@@ -93,6 +93,12 @@ def record(call, **fields):
         log.write(json.dumps(dict(call=call, **fields)) + "\n")
 
 
+def session(sign, session_id):
+    """A session made (+) or released (-), for run.py's Login.left."""
+    with log_lock, open(log.name + ".sessions", "a") as f:
+        f.write("%s%s\n" % (sign, json.dumps(session_id)))
+
+
 def properties(props):
     """The (sv) array as {name: [signature, value]}."""
     sig = {dbus.UInt64: "t", dbus.UInt32: "u", dbus.Int64: "x", dbus.Int32: "i"}
@@ -160,7 +166,10 @@ class Error(dbus.DBusException):
 class Manager(dbus.service.Object):
     def reply(self, uid, tty):
         on_seat = MODE == "seat" and tty.startswith("tty")
-        return (os.environ.get("MOCK_ID", "") if MODE.startswith("badid") else "c7", dbus.ObjectPath("/org/freedesktop/login1/session/c7"),
+        made = os.environ.get("MOCK_ID", "") if MODE.startswith("badid") else "c7"
+        if MODE not in ("fifoexisting", "badidexisting"):
+            session("+", made)
+        return (made, dbus.ObjectPath("/org/freedesktop/login1/session/c7"),
                 "/nonexistent/slpam" if MODE == "noruntime" else RUNTIME,
                 session_fifo() if MODE in ("fifo", "fifoexisting") else placeholder_fd(),
                 dbus.UInt32(uid + 1 if MODE == "otheruid" else uid),
@@ -207,6 +216,7 @@ class Manager(dbus.service.Object):
         record("ReleaseSession", id=str(session_id), fifo_open=fifo_open())
         if MODE == "norelease":
             raise Error("org.freedesktop.DBus.Error.AccessDenied", "no")
+        session("-", str(session_id))
 
     @dbus.service.method(IFACE, in_signature="ssss", out_signature="h")
     def Inhibit(self, what, who, why, mode):
@@ -289,6 +299,7 @@ def vl_create(conn, p):
              "Class": p.get("Class"), "Type": p.get("Type")}
     if on_seat:
         reply.update(Seat="seat0", VTNr=3)
+    session("+", reply["Id"])
     if VLMODE == "drip":
         for b in json.dumps({"parameters": reply}).encode() + b"\0":
             conn.sendall(bytes([b]))
@@ -308,6 +319,7 @@ def vl_release(conn, p):
     if VLMODE in ("nomethod", "norelease", "badruntimenorelease"):
         return vl_send(conn, {"error": "org.varlink.service.MethodNotFound",
                               "parameters": {"method": "io.systemd.Login.ReleaseSession"}})
+    session("-", p.get("Id"))
     vl_send(conn, {})
 
 

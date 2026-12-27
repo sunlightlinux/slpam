@@ -147,6 +147,23 @@ Most of a run is waiting for deadlines, so the first costs little more than
 `make e2e`: 205 seconds against 187 in one container on a busy machine with
 six cores, and 474 under valgrind.
 
+### With each call failing in turn
+
+`make e2e-faults` builds a copy of the module in which `tests/e2e/faults.c`
+stands between it and the calls that fail for want of memory or of a file
+descriptor: allocations, sockets, libdbus's messages, `pam_set_data()` and
+`pam_putenv()`. On eleven ways through the module, a user record included,
+it fails the first such call the module makes, then in another login the
+second, and so on to the last; then the same with every call after it
+failing too. That is some 2200 logins under ASan and UBSan, five minutes on
+a machine busy with other work. None may crash, be reported by the
+sanitizers or leave a descriptor open. With one call failing, a login that
+fails must also have released its session at the mock daemon. It is not
+part of `make e2e`, whose `FailedCalls` cases have the places where that
+went wrong once. A reply that never arrives is not covered: the module
+cannot release a session whose id it was not told, and that one ends with
+the login process.
+
 ## What a login costs
 
 `make bench` (`tests/bench/run.py`) is not a test and no other target
@@ -353,8 +370,8 @@ to `main` (and by hand, `workflow_dispatch`). Its jobs:
 | `triage` | only when a job above failed: calls `.github/workflows/ci-triage.yml`, which writes a short reading of the failed jobs' logs into the run's summary; advice, not a gate |
 
 `tests/lib/differential -p` is not run: it needs a live system. Nor is
-`make fuzz-gcc`: the `fuzz` job has clang. Nor are `make e2e-san` and
-`make e2e-valgrind`: run them for a change in the module (CONTRIBUTING.md).
+`make fuzz-gcc`: the `fuzz` job has clang. Nor are `make e2e-san`,
+`make e2e-valgrind` and `make e2e-faults`: run them for a change in the module (CONTRIBUTING.md).
 
 Every job there runs on Ubuntu or Alpine. The [`Jenkinsfile`](../Jenkinsfile)
 at the root runs the gcc leg of `build` on a Sunlight build machine,

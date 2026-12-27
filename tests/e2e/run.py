@@ -133,7 +133,7 @@ class Memory:
         return found
 
 
-def build_module(module, address, varlink):
+def build_module(module, address, varlink, *variables):
     # -B: the address is baked in, and a module left from an earlier
     # run was built for a bus that no longer exists.
     # The user records the module reads are under USERDB (USERDB_ROOT),
@@ -141,7 +141,19 @@ def build_module(module, address, varlink):
     run(os.environ.get("MAKE", "make"), "-B", "-s", "-C", ROOT, "MODULE=" + module,
         "SYSTEM_BUS_ADDRESS=" + address, "USERDB_ROOT=" + USERDB,
         "VARLINK_LOGIN_ADDRESS=" + varlink,
-        *(["CFLAGS=" + " ".join(Memory.CFLAGS)] if Memory.CFLAGS else []), module)
+        *(["CFLAGS=" + " ".join(Memory.CFLAGS)] if Memory.CFLAGS else []), *variables, module)
+
+
+def build_faulty(module, address, varlink):
+    """The module with faults.c between it and the calls that can fail."""
+    faults = os.path.join(BUILD, "faults.o")
+    dbus = run("pkg-config", "--cflags", "dbus-1", stdout=subprocess.PIPE, text=True).stdout.split()
+    run(os.environ.get("CC", "cc"), "-fPIC", *(Memory.CFLAGS or ["-O1", "-g", "-Wall", "-Wextra"]), *dbus,
+        "-c", os.path.join(HERE, "faults.c"), "-o", faults)
+    symbols = run("nm", "--defined-only", faults, stdout=subprocess.PIPE, text=True).stdout
+    names = re.findall(r" T __wrap_(\w+)$", symbols, re.M)
+    build_module(module, address, varlink, "LDFLAGS=" + ",".join(["-Wl"] + ["--wrap=" + n for n in names]),
+                 "LDLIBS=" + faults)
 
 
 BUS_CONFIG = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
@@ -184,6 +196,8 @@ class Bus:
         self.varlink_dir = tempfile.mkdtemp(prefix="slpam-vl", dir="/tmp")
         self.varlink = os.path.join(self.varlink_dir, "io.systemd.Login")
         build_module(self.module, self.address, self.varlink)
+        self.faulty = os.path.join(BUILD, "pam_slinit_faults.so")
+        build_faulty(self.faulty, self.address, self.varlink)
         cc = os.environ.get("CC", "cc")
         flags = Memory.CFLAGS or ["-O1", "-g", "-Wall", "-Wextra"]
         run(cc, *flags, os.path.join(HERE, "pamapp.c"), "-o", os.path.join(BUILD, "pamapp"), "-lpam")
@@ -241,6 +255,8 @@ class Login:
         self.connects = []            # the sockets it connected to, with capture_log
         self.opens = []               # the files it opened with open(), likewise
         self.sigpipe = []             # after the open, then after the close
+        self.left = []                # sessions the mock made and nobody released
+        self.faults = []              # the calls that failed, with fault_at
         self.rlimits = {}
         for line in report.splitlines():
             word, _, rest = line.partition(" ")
@@ -302,13 +318,16 @@ class Case(unittest.TestCase):
     def login(self, mode="ok", options="", tty="tty3", pamenv=(), environ=None, args=(),
               fake_home=False, on_pty=False, data=(), stop_bus=False, repeat=1, varlink=None,
               ignore_sigpipe=False, then=None, stale_varlink=False, capture_log=False, second=None, between=(), mock_env=(),
-              service="svc"):
+              service="svc", fault_at=None, fault_call=None, fault_on=False):
+        # fault_at: which of the module's calls fails (faults.c); fault_call:
+        # of the calls of that name; fault_on: and every one after it.
+        module = BUS.module if fault_at is None else BUS.faulty
         with open(os.path.join(self.dir, "pam.d", service), "w") as f:
             if data:
                 # What a module earlier in the stack leaves for this one.
                 f.write("session required %s %s\n" % (os.path.join(BUILD, "setdata.so"), " ".join(data)))
             for _ in range(repeat):
-                f.write("session required %s %s\n" % (BUS.module, options))
+                f.write("session required %s %s\n" % (module, options))
             if between:
                 f.write("session required %s %s\n" % (os.path.join(BUILD, "setdata.so"), " ".join(between)))
             if second is not None:
@@ -316,7 +335,9 @@ class Case(unittest.TestCase):
                 f.write("session required %s %s\n" % (BUS.module, second))
         log = os.path.join(self.dir, "calls")
         report = os.path.join(self.dir, "report")
-        for path in (log, report):
+        sessions = log + ".sessions"
+        faults = os.path.join(self.dir, "faults")
+        for path in (log, report, sessions, faults):
             open(path, "w").close()
 
         # mode "real": slinit-logind itself is on the bus (RealDaemon), no mock.
@@ -372,6 +393,12 @@ class Case(unittest.TestCase):
             env["SLPAM_OPENS"] = opens
         if fake_home or capture_log:
             env["LD_PRELOAD"] = ":".join(Memory.PRELOAD + [os.path.join(BUILD, "getpw_shim.so")])
+        if fault_at is not None:
+            env.update(FAULT_AT=str(fault_at), FAULT_LOG=faults)
+            if fault_call is not None:
+                env["FAULT_CALL"] = fault_call
+            if fault_on:
+                env["FAULT_ON"] = "1"
         env.update(environ or {})
 
         cmd = Memory.command() + [USER, os.path.join(self.dir, "pam.d"), report]
@@ -420,6 +447,7 @@ class Case(unittest.TestCase):
         for p in mocks:
             p.terminate()
             p.wait()
+            p.stdout.close()
         with open(log) as f:
             calls = [json.loads(line) for line in f]
         with open(report, "rb") as f:
@@ -431,7 +459,24 @@ class Case(unittest.TestCase):
             login.connects = [line.split(" ", 1)[1] for line in f.read().splitlines()]
         with open(opens, errors="surrogateescape") as f:
             login.opens = f.read().splitlines()
+        with open(faults) as f:
+            login.faults = f.read().split()
+        with open(sessions) as f:
+            for line in f.read().splitlines():
+                name = json.loads(line[1:])
+                if line[0] == "+":
+                    login.left.append(name)
+                elif name in login.left:
+                    login.left.remove(name)
         return login
+
+    def released(self, r):
+        """The daemon has no session left of a login that failed, or that closed well."""
+        if r.opened != PAM_SUCCESS:
+            self.assertEqual(r.left, [], "a failed login left its session registered\n" + r.log)
+            self.assertNotIn("XDG_SESSION_ID", r.env)
+        elif r.closed == PAM_SUCCESS:
+            self.assertEqual(r.left, [], "a session was closed and is still registered\n" + r.log)
 
     def bad_ids(self, release, **how):
         """Logins whose daemon names the session with each of BAD_IDS."""
@@ -2665,6 +2710,74 @@ class Credentials(Case):
     def test_no_credentials_directory(self):
         r = self.login()
         self.assertNotIn("SHELL_PROMPT_PREFIX", r.env)
+
+
+@unittest.skipUnless(os.environ.get("SLPAM_E2E_FAULTS") == "1", "make e2e-faults only")
+class Faults(Case):
+    """Every call of the module's that faults.c can fail, failed in turn, on
+    each path below. The login may fail for it; what must not happen is a
+    crash, a report of the sanitizers', a file descriptor left open, or a
+    session the daemon goes on holding for a login that failed."""
+
+    PATHS = {
+        "varlink": dict(varlink="ok", options="inhibit=sleep"),
+        "varlink, unusable reply": dict(varlink="badruntime"),
+        "varlink, older classes": dict(varlink="oldclasses", pamenv=["XDG_SESSION_CLASS=user",
+                                                                     "XDG_SESSION_INCOMPLETE=yes"]),
+        "dbus": dict(mode="seat", options="inhibit=sleep debug",
+                     data=["systemd.tasks_max=5", "systemd.memory_max=1G"]),
+        "dbus, bad id": dict(mode="badid", mock_env={"MOCK_ID": "c-7"}),
+        "dbus, no pidfd call": dict(mode="old", data=["systemd.tasks_max=5"]),
+        "dbus, no limits": dict(mode="noprops", data=["systemd.tasks_max=5"]),
+        "dbus, older classes": dict(mode="noincomplete", pamenv=["XDG_SESSION_CLASS=user",
+                                                                 "XDG_SESSION_INCOMPLETE=yes"]),
+        "session FIFO": dict(mode="fifo"),
+        "area": dict(options="area=work", fake_home=True,
+                     pamenv=["XDG_SESSION_EXTRA_DEVICE_ACCESS=a:b"]),
+        "terminal": dict(on_pty=True),
+    }
+
+    def setUp(self):
+        super().setUp()
+        d = os.path.join(USERDB, "etc", "userdb")
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, USER + ".user")
+        self.addCleanup(os.unlink, path)
+        with open(path, "w") as f:
+            json.dump({"userName": USER, "uid": os.getuid(), "umask": 0o027, "niceLevel": 1,
+                       "environment": ["EDITOR=vi", "PAGER=less"], "emailAddress": "a@example.org",
+                       "timeZone": "UTC", "preferredLanguage": "C.UTF-8", "additionalLanguages": ["C"],
+                       "perMachine": [{"matchHostname": "elsewhere", "umask": 7}]}, f)
+        os.makedirs(os.path.join(self.home, "Areas", "work"))
+
+    def sweep(self, fault_on, check):
+        total = 0
+        for path, how in self.PATHS.items():
+            for n in range(1, 1000):
+                shutil.rmtree(os.path.join(self.runtime, "Areas"), ignore_errors=True)
+                r = self.login(fault_at=n, fault_on=fault_on, capture_log=True, **how)
+                found = Memory.take_reports()
+                if not r.faults:
+                    break
+                total += 1
+                with self.subTest(path=path, n=n, failed=r.faults[0]):
+                    self.assertEqual(found, "")
+                    self.assertEqual(r.status, 0, "the login process did not survive")
+                    before, opened, closed = r.fds
+                    self.assertEqual(closed, before, "a file descriptor was left open")
+                    if r.opened != PAM_SUCCESS:
+                        self.assertEqual(opened, before, "a failed login left a file descriptor open")
+                    check(r)
+            self.assertGreater(n, 20, "%s: hardly a call failed, so this tests nothing" % path)
+        print("%d faults" % total, end=" ", flush=True)
+
+    def test_one_call_fails(self):
+        self.sweep(False, self.released)
+
+    def test_every_call_fails_from_one_on(self):
+        # Without memory a session cannot be released either: it ends with
+        # the login process.
+        self.sweep(True, lambda r: None)
 
 
 if __name__ == "__main__":
