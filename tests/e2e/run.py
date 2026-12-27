@@ -2729,9 +2729,17 @@ class FailedCalls(Case):
 
     def test_memory_runs_out_while_a_varlink_reply_is_read(self):
         # The reply is read again: it is all there is to know the session by.
-        for varlink, calls in (("ok", ("malloc", "realloc", "strdup")), ("badruntime", ("strdup",))):
-            for call in calls:
+        for varlink in ("ok", "badruntime"):
+            for call in ("malloc", "realloc", "strdup"):
                 self.each(call, self.released, varlink=varlink)
+
+
+    def test_a_session_varlink_cannot_release_is_released_over_dbus(self):
+        # The first socket is CreateSession's, the second ReleaseSession's.
+        r = self.login(varlink="badruntime", fault_at=2, fault_call="socket")
+        self.assertEqual(r.faults, ["socket"])
+        self.assertNotEqual(r.opened, PAM_SUCCESS)
+        self.assertEqual([c["id"] for c in r.called("ReleaseSession")], ["c9"])
 
 
 @unittest.skipUnless(os.environ.get("SLPAM_E2E_FAULTS") == "1", "make e2e-faults only")

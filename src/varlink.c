@@ -520,8 +520,8 @@ int slpam_varlink_release_session(pam_handle_t *handle, bool debug, const char *
         int r;
 
         if (msg == NULL) {
-                pam_syslog(handle, LOG_ERR, "out of memory building ReleaseSession");
-                return PAM_BUF_ERR;
+                pam_syslog(handle, LOG_WARNING, "out of memory building ReleaseSession, using D-Bus");
+                return SLPAM_RELEASE_NO_VARLINK;
         }
         r = call(handle, debug, "ReleaseSession", msg, len, false, NULL, &rep);
         free(msg);

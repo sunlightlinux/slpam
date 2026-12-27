@@ -205,6 +205,9 @@ reach all three outputs.
 - A login that ran out of memory while it read the `CreateSession` reply
   over Varlink failed and left the session registered until its process
   ended. The reply is read once more.
+- A session made over Varlink stayed registered, until the login process
+  ended, when there was no memory for the `ReleaseSession` call. It is
+  released over D-Bus then, at logout too.
 - `area=` with a name that cannot be a directory's was logged as ignored
   but still turned off the record's `defaultArea`.
 - A user record's `matchMachineId` and `matchNotMachineId` written as a

@@ -87,7 +87,8 @@ int slpam_varlink_create_session(pam_handle_t *handle, bool debug, struct slpam_
 
 /*
  * ReleaseSession(id) over Varlink: PAM_SUCCESS, PAM_SESSION_ERR (logged),
- * or SLPAM_RELEASE_NO_VARLINK when the daemon cannot have received it.
+ * or SLPAM_RELEASE_NO_VARLINK when the daemon cannot have received it, for
+ * want of memory too.
  */
 int slpam_varlink_release_session(pam_handle_t *handle, bool debug, const char *id);
 
