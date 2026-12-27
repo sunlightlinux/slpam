@@ -322,7 +322,7 @@ class Case(unittest.TestCase):
     def login(self, mode="ok", options="", tty="tty3", pamenv=(), environ=None, args=(),
               fake_home=False, on_pty=False, data=(), stop_bus=False, repeat=1, varlink=None,
               ignore_sigpipe=False, then=None, stale_varlink=False, capture_log=False, second=None, between=(), mock_env=(),
-              service="svc", user=USER, fault_at=None, fault_call=None, fault_on=False):
+              service="svc", user=USER, own_clock=None, fault_at=None, fault_call=None, fault_on=False):
         # fault_at: which of the module's calls fails (faults.c); fault_call:
         # of the calls of that name; fault_on: and every one after it.
         module = BUS.module if fault_at is None else BUS.faulty
@@ -354,11 +354,19 @@ class Case(unittest.TestCase):
         mock = restarter = None
         mocks = []
 
-        def start_mock(vlmode, at=0):
+        # own_clock: the daemon of `then` starts that many seconds after the
+        # module began to wait for one, by a clock of the login's own that
+        # stands still while it does (getpw_shim.c).
+        clock = os.path.join(self.dir, "clock")
+        for suffix in (".gone", ".now", ".up"):
+            if os.path.exists(clock + suffix):
+                os.unlink(clock + suffix)
+
+        def start_mock(vlmode, at=0, **more):
             p = subprocess.Popen(
                 [sys.executable, os.path.join(HERE, "mock_login1.py"), BUS.address, log, self.runtime,
                  mode] + ([BUS.varlink, vlmode] if vlmode else []), stdout=subprocess.PIPE,
-                env=dict(os.environ, MOCK_AT=str(at), **dict(mock_env)))
+                env=dict(os.environ, MOCK_AT=str(at), **dict(mock_env, **more)))
             mocks.append(p)
             self.addCleanup(p.stdout.close)
             self.addCleanup(p.wait)
@@ -367,7 +375,10 @@ class Case(unittest.TestCase):
 
         def restart():
             mock.wait()
-            start_mock(then[1], time.monotonic() + then[0])
+            if own_clock is None:
+                start_mock(then[1], time.monotonic() + then[0])
+            else:
+                start_mock(then[1], MOCK_CLOCK=clock)
 
         if stale_varlink:
             with socket.socket(socket.AF_UNIX) as s:
@@ -398,7 +409,9 @@ class Case(unittest.TestCase):
             env["SLPAM_SOCKETS"] = sockets
             env["SLPAM_OPENS"] = opens
             env["SLPAM_CALLS"] = timeouts
-        if fake_home or capture_log:
+        if own_clock is not None:
+            env.update(SLPAM_CLOCK=clock, SLPAM_CLOCK_STOP=str(round(own_clock * 1000)))
+        if fake_home or capture_log or own_clock is not None:
             env["LD_PRELOAD"] = ":".join(Memory.PRELOAD + [os.path.join(BUILD, "getpw_shim.so")])
         if fault_at is not None:
             env.update(FAULT_AT=str(fault_at), FAULT_LOG=faults)
@@ -2841,10 +2854,11 @@ class Varlink(Case):
 
     def test_a_daemon_that_comes_back_at_the_last_moment_is_found(self):
         # Without Varlink only a look at the bus finds it, and the looks
-        # are a second apart, at a moment each process has for itself.
-        # Three logins: one may have looked late enough by chance.
-        for _ in range(3):
-            r = self.login(varlink="dies", then=(7.45, None))
+        # are a second apart, at a moment each process has for itself. The
+        # last one is 150 to 300 ms before the end of the eight seconds.
+        # Eight logins: one in three has a look so late by chance.
+        for _ in range(8):
+            r = self.login(varlink="dies", then=(0, None), own_clock=7.65)
             self.assertEqual(r.opened, PAM_SUCCESS, "gave up with a daemon on the bus")
             self.assertEqual(r.env["XDG_SESSION_ID"], "c7")
 

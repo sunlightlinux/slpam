@@ -32,6 +32,7 @@
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 int getpwnam_r(const char *name, struct passwd *pw, char *buf, size_t len, struct passwd **res)
@@ -134,6 +135,89 @@ int setsockopt(int fd, int level, int name, const void *value, socklen_t len)
         if (fd >= 0 && fd < 1024 && level == SOL_SOCKET && name == PASSRIGHTS && len == sizeof(int))
                 refuses[fd] = *(const int *) value == 0;
         return real(fd, level, name, value, len);
+}
+
+/*
+ * With SLPAM_CLOCK=PATH and SLPAM_CLOCK_STOP=N, time stops for the process
+ * when it first calls nanosleep(), as the module does between two looks
+ * for a daemon that went away, and from then on passes only by what it
+ * sleeps, at once. It sleeps first when PATH.gone exists. N milliseconds
+ * later PATH.now is created, and it goes on when PATH.up exists. So what
+ * the module does at which moment does not depend on how busy the
+ * machine is.
+ */
+static struct {
+        bool stopped, told;
+        long long now, start;           /* nanoseconds */
+} its_clock;
+
+/*
+ * Looked up before main(): the address sanitizer reads the clock while it
+ * starts, when a dlsym() would call its malloc(). It is told 0 then.
+ */
+static int (*real_clock_gettime)(clockid_t, struct timespec *);
+
+__attribute__((constructor)) static void find_clock(void)
+{
+        real_clock_gettime = dlsym(RTLD_NEXT, "clock_gettime");
+}
+
+static int real_nanosleep(const struct timespec *t, struct timespec *left)
+{
+        return ((int (*)(const struct timespec *, struct timespec *)) dlsym(RTLD_NEXT, "nanosleep"))(t, left);
+}
+
+static void wait_for(const char *path, const char *suffix)
+{
+        const struct timespec nap = { .tv_nsec = 5 * 1000000L };
+        char file[512];
+
+        snprintf(file, sizeof(file), "%s%s", path, suffix);
+        while (access(file, F_OK) < 0)
+                (void) real_nanosleep(&nap, NULL);
+}
+
+int clock_gettime(clockid_t id, struct timespec *t)
+{
+        int r;
+
+        if (real_clock_gettime == NULL) {
+                t->tv_sec = 0;
+                t->tv_nsec = 0;
+                return 0;
+        }
+        if (id == CLOCK_MONOTONIC && its_clock.stopped) {
+                t->tv_sec = (time_t) (its_clock.now / 1000000000);
+                t->tv_nsec = (long) (its_clock.now % 1000000000);
+                return 0;
+        }
+        r = real_clock_gettime(id, t);
+        if (r == 0 && id == CLOCK_MONOTONIC)
+                its_clock.now = t->tv_sec * 1000000000LL + t->tv_nsec;
+        return r;
+}
+
+int nanosleep(const struct timespec *t, struct timespec *left)
+{
+        const char *path = getenv("SLPAM_CLOCK"), *stop = getenv("SLPAM_CLOCK_STOP");
+
+        if (path == NULL || stop == NULL)
+                return real_nanosleep(t, left);
+        if (!its_clock.stopped) {
+                wait_for(path, ".gone");
+                its_clock.stopped = true;
+                its_clock.start = its_clock.now;
+        }
+        its_clock.now += t->tv_sec * 1000000000LL + t->tv_nsec;
+        if (!its_clock.told && its_clock.now - its_clock.start >= atoll(stop) * 1000000LL) {
+                char file[512];
+
+                its_clock.told = true;
+                snprintf(file, sizeof(file), "%s.now", path);
+                fclose(fopen(file, "we"));
+                wait_for(path, ".up");
+        }
+        return 0;
 }
 
 /*

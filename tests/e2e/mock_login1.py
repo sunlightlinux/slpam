@@ -410,6 +410,7 @@ def vl_listen():
     threading.Thread(target=loop, daemon=True).start()
 
 
+CLOCK = os.environ.get("MOCK_CLOCK")
 # The time.monotonic() to come up at: what python needs to start is not in it.
 time.sleep(max(0, float(os.environ.get("MOCK_AT", 0)) - time.monotonic()))
 
@@ -418,7 +419,16 @@ if VARLINK and VLMODE:
 
 dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
 bus = dbus.bus.BusConnection(ADDRESS)
+if CLOCK:
+    # The login's clock is one that waits for this daemon (getpw_shim.c).
+    while bus.name_has_owner("org.freedesktop.login1"):
+        time.sleep(0.005)
+    open(CLOCK + ".gone", "w").close()
+    while not os.path.exists(CLOCK + ".now"):
+        time.sleep(0.005)
 name = dbus.service.BusName("org.freedesktop.login1", bus)
 manager = Manager(bus, "/org/freedesktop/login1")
 print("ready", flush=True)
+if CLOCK:
+    open(CLOCK + ".up", "w").close()
 GLib.MainLoop().run()
