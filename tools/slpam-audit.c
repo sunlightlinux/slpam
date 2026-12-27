@@ -581,6 +581,7 @@ static struct {
         char *conf[4];
         size_t n_conf;
         enum since_1_6 counts_includes; /* they nest to PAM_LEVELS, as substacks do; before, without end */
+        enum since_1_6 bounds_jumps;    /* one too large for an int is an error; before, it wrapped */
 } libpam;
 
 /*
@@ -682,6 +683,11 @@ static bool read_libpam(const struct elf_file *f)
                         libpam.counts_includes = YES;
                 else if (strcmp(str, "maximum level of substacks reached") == 0)
                         libpam.counts_includes = NO;
+                /* And of a control; the second is in both. */
+                else if (strcmp(str, "expecting smaller jump number") == 0)
+                        libpam.bounds_jumps = YES;
+                else if (strcmp(str, "expecting jump number") == 0 && libpam.bounds_jumps == UNKNOWN)
+                        libpam.bounds_jumps = NO;
                 else if (str[0] == '/' && ends_with(str, "/security/") && libpam.n_modules == 0) {
                         libpam.modules[libpam.n_modules++] = xstrdup(str);
                         libpam.modules[0][strlen(str) - 1] = '\0';
@@ -1448,7 +1454,7 @@ static bool load_file(const char *name, const struct loading *l, const char *fro
                 struct pam_handler unseen = { .kind = HANDLER_MODULE, .level = l->level };
 
                 /* Something is there, and nothing is known of it: it is not blamed for anything. */
-                pam_read_control("required", unseen.actions);
+                pam_read_control("required", false, unseen.actions);
                 report(path, 0, l->service, ERROR, "cannot read: %s; it was not checked", strerror(errno));
                 add_handler(out, path, 0, &unseen, NULL);
                 free(path);
@@ -1589,7 +1595,7 @@ static bool load_file(const char *name, const struct loading *l, const char *fro
                         free(found);
                         continue;
                 }
-                h.unread = !pam_read_control(control, h.actions);
+                h.unread = !pam_read_control(control, !since_1_6(libpam.bounds_jumps), h.actions);
                 module = pam_strtok(NULL, &next);
                 if (module != NULL && nameless(module)) {
                         report(path, first, l->service, ERROR,
@@ -2558,7 +2564,7 @@ static void audit_service(const char *service, unsigned *checked, unsigned *cand
         unsigned again = 0;
 
         read_service(service, checked, candidates);
-        if (libpam.counts_includes != UNKNOWN)
+        if (libpam.counts_includes != UNKNOWN && libpam.bounds_jumps != UNKNOWN)
                 return;
         second_reading = true;
         read_service(service, &again, &again);

@@ -67,8 +67,10 @@ struct pam_handler {
 /*
  * The action a control has for each answer. False, and every action
  * ACTION_BAD, for one libpam cannot read. Not for include and substack.
+ * `wraps`: as before Linux-PAM 1.6, a jump too large for an int is another
+ * number, or another action, and not an error.
  */
-bool pam_read_control(const char *control, int actions[PAM_ANSWERS]);
+bool pam_read_control(const char *control, bool wraps, int actions[PAM_ANSWERS]);
 
 /* A line that is broken as the system stands. */
 bool pam_handler_broken(const struct pam_handler *h);

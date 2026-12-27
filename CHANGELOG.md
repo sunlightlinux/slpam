@@ -151,6 +151,8 @@ For packagers: `CPPFLAGS` and `LDFLAGS` now reach all three outputs, and
   says so, and one that is damaged or a link to nothing is an error.
 - **`slpam-audit` tells what Linux-PAM 1.6 changed from the system's
   libpam**, and judges a service both ways where it cannot. Since 1.6
+  a jump past 2147483647 is a control libpam cannot read, where it wrapped
+  to another number or to `ok`; and
   includes nest 15 deep, and the one that goes deeper fails, in a loop or
   not. Before, there was no limit: they may nest 100 deep for the audit,
   not 16, and an include loop is an error wherever it is, on `password`

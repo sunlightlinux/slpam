@@ -142,8 +142,9 @@ reads() {
 	{
 		cat "$r/libpam"
 		case $1 in
-		before) printf 'maximum level of substacks reached\000' ;;
-		since) printf 'maximum level of inclusions reached\000' ;;
+		before) printf 'maximum level of substacks reached\000expecting jump number\000' ;;
+		since) printf 'maximum level of inclusions reached\000expecting jump number\000%s\000' \
+			'expecting smaller jump number' ;;
 		esac
 	} > "$r/usr/lib/libpam.so.0"
 	shift
@@ -164,6 +165,15 @@ file "a loop past a sufficient line" 'auth sufficient pam_unix.so\nauth include 
 reads before 1 "login:2: error: an include loop: libpam follows it"
 reads since 0 "login:2: warning: includes nest deeper than 15"
 reads neither 1 "login:2: error: an include loop: Linux-PAM before 1.6"
+file "a jump of 2147483648 lines and more" 'auth [default=4294967295] pam_unix.so'
+reads before 0
+reads since 1 "login:1: error: libpam cannot read the control 'default=4294967295'"
+reads neither 1 "login:1: error: libpam cannot read the control 'default=4294967295'"
+file "a jump of 4294967297 lines" 'auth [default=4294967297] pam_unix.so\nauth required pam_unix.so'
+reads before 1 "login:1: error: libpam refuses every login"
+reads since 1 "login:1: error: libpam cannot read the control"
+file "a jump of 2147483647 lines" 'auth [success=ok default=2147483647] pam_unix.so'
+for kind in before since neither; do reads $kind 0; done
 
 [ "$fail" -eq 0 ] || exit 1
 echo "ok: the libpam to go by, and none"

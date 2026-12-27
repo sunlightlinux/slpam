@@ -53,8 +53,28 @@ static int take_name(const char **p, const char *const *names, size_t n)
         return -1;
 }
 
+/*
+ * How many lines to jump over. Before Linux-PAM 1.6 libpam counts in an int,
+ * which wraps: 4294967296 is 0, 4294967295 is "ok". Since, a number an int
+ * does not hold is one it cannot read. False for that, and for 0.
+ */
+static bool read_jump(const char **p, bool wraps, int *action)
+{
+        uint32_t jump = 0;
+
+        for (; **p >= '0' && **p <= '9'; ++*p) {
+                uint32_t digit = (uint32_t) (**p - '0');
+
+                if (!wraps && jump > (INT32_MAX - digit) / 10)
+                        return false;
+                jump = jump * 10 + digit;
+        }
+        *action = jump <= INT32_MAX ? (int) jump : -(int) (UINT32_MAX - jump) - 1;
+        return jump != 0;
+}
+
 /* The value=action pairs of a bracketed control. */
-static bool read_pairs(const char *p, int actions[PAM_ANSWERS])
+static bool read_pairs(const char *p, bool wraps, int actions[PAM_ANSWERS])
 {
         for (p += strspn(p, BLANKS); *p != '\0'; p += strspn(p, BLANKS)) {
                 int answer = take_name(&p, answer_names, PAM_ANSWERS + 1), action;
@@ -68,18 +88,8 @@ static bool read_pairs(const char *p, int actions[PAM_ANSWERS])
                 action = take_name(&p, action_names, sizeof(action_names) / sizeof(action_names[0]));
                 if (action >= 0)
                         action = -action;
-                else {
-                        uint32_t jump = 0;
-
-                        if (*p < '0' || *p > '9')
-                                return false;
-                        /* libpam counts in an int, which wraps: 4294967296 is 0, 4294967295 is "ok". */
-                        for (; *p >= '0' && *p <= '9'; p++)
-                                jump = jump * 10 + (uint32_t) (*p - '0');
-                        if (jump == 0)
-                                return false;
-                        action = jump <= INT32_MAX ? (int) jump : -(int) (UINT32_MAX - jump) - 1;
-                }
+                else if (!read_jump(&p, wraps, &action))
+                        return false;
                 if (answer < PAM_ANSWERS)
                         actions[answer] = action;
                 else
@@ -88,7 +98,7 @@ static bool read_pairs(const char *p, int actions[PAM_ANSWERS])
         return true;
 }
 
-bool pam_read_control(const char *control, int actions[PAM_ANSWERS])
+bool pam_read_control(const char *control, bool wraps, int actions[PAM_ANSWERS])
 {
         static const struct {
                 const char *name;
@@ -109,7 +119,7 @@ bool pam_read_control(const char *control, int actions[PAM_ANSWERS])
                 }
         set_all(actions, ACTION_UNSET);
         /* "[]" is read, and sets nothing: every answer is bad there too. */
-        if (control[strspn(control, BLANKS)] == '\0' || !read_pairs(control, actions)) {
+        if (control[strspn(control, BLANKS)] == '\0' || !read_pairs(control, wraps, actions)) {
                 set_all(actions, ACTION_BAD);
                 return false;
         }
@@ -287,7 +297,7 @@ static void visit(struct walk *w, size_t i, state s)
                 int repaired[PAM_ANSWERS];
 
                 if (h->unread)
-                        pam_read_control("required", repaired);
+                        pam_read_control("required", false, repaired);
                 take_any(w, i, s, h->unread ? repaired : h->actions);
                 return;
         }

@@ -279,7 +279,7 @@ static void fuzz_pamstack(const char *data, size_t len)
                 else if (level > 0 && line[1] % 4 == 1)
                         level--;
                 h[n].level = level;
-                h[n].unread = !pam_read_control(line + 2, h[n].actions);
+                h[n].unread = !pam_read_control(line + 2, (line[1] & 32) != 0, h[n].actions);
                 for (int i = 0; i < PAM_ANSWERS; i++)
                         CHECK(h[n].actions[i] != ACTION_UNSET && (!h[n].unread || h[n].actions[i] == ACTION_BAD));
                 n++;

@@ -600,7 +600,10 @@ for a tree with none of these.
 What Linux-PAM 1.6 changed in how libpam reads its files is told from the
 same
 .Pa libpam.so.0 ,
-by what is in it and not by a version.
+by what is in it and not by a version: how deep includes nest, and that a
+jump over more than 2147483647 lines is a control it cannot read, where the
+number used to wrap to another one or to
+.Cm ok .
 Where that does not tell, or there is none, each service is judged as both
 would read it, and what is an error for one of them is an error.
 .Pp
