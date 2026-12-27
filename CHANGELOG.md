@@ -244,8 +244,9 @@ For packagers: `CPPFLAGS` and `LDFLAGS` now reach all three outputs, and
 - A session made over Varlink stayed registered, until the login process
   ended, when there was no memory for the `ReleaseSession` call. It is
   released over D-Bus then, at logout too.
-- A login with no file descriptor left for the one in a D-Bus
-  `CreateSession` reply failed without releasing the session.
+- A login over D-Bus by a process with no file descriptor left for the one
+  in the `CreateSession` reply failed and left its session registered until
+  the process ended. It fails before the session is made.
 - `ReleaseSession` over D-Bus is tried a second time when memory runs out.
 - `area=` with a name that cannot be a directory's was logged as ignored
   but still turned off the record's `defaultArea`.

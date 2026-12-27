@@ -360,6 +360,99 @@ static bool refusal_is_final(const DBusError *err)
         return false;
 }
 
+/*
+ * dbus_connection_send_with_reply_and_block(), but for two things. *sent
+ * tells a failure of this side, with nothing sent, from an answer of the
+ * daemon's, which may have the same name.
+ *
+ * And with fd_in_reply it does not send a call whose answer could not be
+ * received: libdbus closes the connection when a message comes with a
+ * descriptor and the process can have no more, and the id of the session
+ * just made goes with it. So one is held from before the call until there
+ * is something to read, and given up only then. What remains is another
+ * thread that takes the last one between that close() and the recvmsg()
+ * after it.
+ */
+static DBusMessage *call_login1(DBusConnection *conn, DBusMessage *m, bool fd_in_reply, bool *sent,
+                                DBusError *err)
+{
+        const long long deadline = now_ms() + SLPAM_CALL_TIMEOUT_MS;
+        DBusPendingCall *pending = NULL;
+        DBusMessage *reply = NULL;
+        int sock = -1, spare = -1;
+
+        *sent = false;
+        if (!dbus_connection_get_unix_fd(conn, &sock)) {
+                dbus_set_error_const(err, DBUS_ERROR_DISCONNECTED, "the bus closed the connection");
+                return NULL;
+        }
+        if (fd_in_reply) {
+                spare = fcntl(sock, F_DUPFD_CLOEXEC, 3);
+                if (spare < 0) {
+                        dbus_set_error(err, DBUS_ERROR_LIMITS_EXCEEDED, "no file descriptor for the reply: %s",
+                                       strerror(errno));
+                        return NULL;
+                }
+        }
+        if (!dbus_connection_send_with_reply(conn, m, &pending, SLPAM_CALL_TIMEOUT_MS))
+                dbus_set_error_const(err, DBUS_ERROR_NO_MEMORY, "out of memory");
+        else if (pending == NULL)
+                dbus_set_error_const(err, DBUS_ERROR_DISCONNECTED, "the bus closed the connection");
+        else
+                *sent = true;
+
+        while (*sent && !dbus_pending_call_get_completed(pending)) {
+                struct pollfd p = { .fd = sock, .events = POLLIN };
+                DBusDispatchStatus status = dbus_connection_get_dispatch_status(conn);
+                long long left = deadline - now_ms();
+
+                if (left <= 0)
+                        break;
+                if (status == DBUS_DISPATCH_DATA_REMAINS) {
+                        status = dbus_connection_dispatch(conn);
+                        if (status != DBUS_DISPATCH_NEED_MEMORY)
+                                continue;
+                }
+                if (!dbus_connection_get_is_connected(conn))
+                        break;
+                /* It is here, and there was no memory to take it in. */
+                if (status == DBUS_DISPATCH_NEED_MEMORY && left > 10)
+                        left = 10;
+                if (dbus_connection_has_messages_to_send(conn))
+                        p.events |= POLLOUT;
+                /* What came last was not the reply. */
+                if (fd_in_reply && spare < 0)
+                        spare = fcntl(sock, F_DUPFD_CLOEXEC, 3);
+                if (poll(&p, 1, (int) left) <= 0)
+                        continue;
+                if (spare >= 0)
+                        close(spare);
+                spare = -1;
+                (void) dbus_connection_read_write(conn, 0);
+        }
+        if (spare >= 0)
+                close(spare);
+        if (pending != NULL) {
+                /* Asked of a call that is not completed, libdbus ends the process. */
+                if (dbus_pending_call_get_completed(pending))
+                        reply = dbus_pending_call_steal_reply(pending);
+                if (reply == NULL) {
+                        dbus_pending_call_cancel(pending);
+                        if (dbus_connection_get_is_connected(conn))
+                                dbus_set_error(err, DBUS_ERROR_NO_REPLY, "no reply within %d ms",
+                                               SLPAM_CALL_TIMEOUT_MS);
+                        else
+                                dbus_set_error_const(err, DBUS_ERROR_DISCONNECTED,
+                                                     "the bus closed the connection before a reply came");
+                } else if (dbus_set_error_from_message(err, reply)) {
+                        dbus_message_unref(reply);
+                        reply = NULL;
+                }
+                dbus_pending_call_unref(pending);
+        }
+        return reply;
+}
+
 static DBusMessage *call_create(pam_handle_t *handle, DBusConnection *conn,
                                 struct slpam_context *c, uid_t uid,
                                 const struct slpam_property *props, size_t n_props, bool *busy)
@@ -375,6 +468,7 @@ static DBusMessage *call_create(pam_handle_t *handle, DBusConnection *conn,
         for (int attempt = 0; attempt < 4; attempt++) {
                 const char *fallback;
                 DBusError err;
+                bool sent;
                 DBusMessage *m = dbus_message_new_method_call(SLPAM_LOGIN1_DEST, SLPAM_LOGIN1_PATH,
                                                               SLPAM_LOGIN1_IFACE,
                                                               with_pidfd ? "CreateSessionWithPIDFD"
@@ -387,10 +481,16 @@ static DBusMessage *call_create(pam_handle_t *handle, DBusConnection *conn,
                         break;
                 }
                 dbus_error_init(&err);
-                reply = dbus_connection_send_with_reply_and_block(conn, m, SLPAM_CALL_TIMEOUT_MS, &err);
+                reply = call_login1(conn, m, true, &sent, &err);
                 dbus_message_unref(m);
                 if (reply != NULL)
                         break;
+                if (!sent) {
+                        /* Whatever is wrong is on this side, and no session was made. */
+                        pam_syslog(handle, LOG_ERR, "CreateSession failed, nothing was sent: %s", err.message);
+                        dbus_error_free(&err);
+                        break;
+                }
                 if (with_pidfd && dbus_error_has_name(&err, DBUS_ERROR_UNKNOWN_METHOD)) {
                         dbus_error_free(&err);
                         with_pidfd = false;

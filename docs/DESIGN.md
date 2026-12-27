@@ -503,7 +503,12 @@ with its leader.
   kernel nothing changes and nothing is logged: the sockets are read with
   `recv()`, which has no room for descriptors, so the kernel closes them.
   The D-Bus connection is libdbus's, and must accept them: the reply to
-  `CreateSession` there carries the session fd.
+  `CreateSession` there carries the session fd. libdbus closes the
+  connection when it has no room for one, and the new session's id is lost
+  with it. So a spare descriptor is held while the call waits, and given up
+  when there is something to read; without one the call is not made. In a
+  program with threads another can still take it in that instant, and the
+  session then lasts as long as the process.
 - **Strings that are not UTF-8.** D-Bus strings must be UTF-8, and libdbus
   answers one that is not by calling `abort()` in the process that loaded
   the module. A remote host name, an X display or an `XDG_*` value that

@@ -27,6 +27,7 @@ MODE is how CreateSession answers:
     badid       as ok, but the session id is MOCK_ID
     badidexisting  as badid, for a session that already existed
     norelease   as ok, but ReleaseSession is refused
+    silent      never answers CreateSession
 
 With VARLINK_SOCKET, it also serves io.systemd.Login there, as
 systemd-logind does on /run/systemd/io.systemd.Login, recording each call
@@ -190,6 +191,8 @@ class Manager(dbus.service.Object):
             raise Error("System.Error.EBUSY", "Resource busy")
         if MODE == "error":
             raise Error(os.environ["MOCK_ERROR"], os.environ.get("MOCK_MESSAGE", "no"))
+        if MODE == "silent":
+            time.sleep(60)
         if MODE == "busy":
             raise Error("org.freedesktop.login1.SessionBusy", "Already running in a session")
         if MODE == "denied":

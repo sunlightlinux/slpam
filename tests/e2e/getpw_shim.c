@@ -267,21 +267,50 @@ long syscall(long number, ...)
 }
 
 /* libdbus comes with the module, out of the reach of RTLD_NEXT. */
-void *dbus_connection_send_with_reply_and_block(void *conn, void *message, int timeout_ms, void *error);
-void *dbus_connection_send_with_reply_and_block(void *conn, void *message, int timeout_ms, void *error)
+static void *libdbus(const char *symbol)
 {
         void *lib = dlopen("libdbus-1.so.3", RTLD_LAZY | RTLD_NOLOAD);
-        void *(*real)(void *, void *, int, void *) = dlsym(lib, __func__);
-        const char *(*member)(void *) = dlsym(lib, "dbus_message_get_member");
+        void *address = dlsym(lib, symbol);
+
+        dlclose(lib);
+        return address;
+}
+
+/* One call of the module's, for the first of the two below: it may use the other. */
+static int in_call;
+
+static void log_call(void *message, int timeout_ms)
+{
+        const char *(*member)(void *) = libdbus("dbus_message_get_member");
         const char *path = getenv("SLPAM_CALLS");
-        FILE *f = path != NULL ? fopen(path, "ae") : NULL;
+        FILE *f = path != NULL && !in_call ? fopen(path, "ae") : NULL;
 
         if (f != NULL) {
                 fprintf(f, "%s %d\n", member(message), timeout_ms);
                 fclose(f);
         }
-        dlclose(lib);
-        return real(conn, message, timeout_ms, error);
+}
+
+void *dbus_connection_send_with_reply_and_block(void *conn, void *message, int timeout_ms, void *error);
+void *dbus_connection_send_with_reply_and_block(void *conn, void *message, int timeout_ms, void *error)
+{
+        void *(*real)(void *, void *, int, void *) = libdbus(__func__);
+        void *reply;
+
+        log_call(message, timeout_ms);
+        in_call = 1;
+        reply = real(conn, message, timeout_ms, error);
+        in_call = 0;
+        return reply;
+}
+
+unsigned int dbus_connection_send_with_reply(void *conn, void *message, void **pending, int timeout_ms);
+unsigned int dbus_connection_send_with_reply(void *conn, void *message, void **pending, int timeout_ms)
+{
+        unsigned int (*real)(void *, void *, void **, int) = libdbus(__func__);
+
+        log_call(message, timeout_ms);
+        return real(conn, message, pending, timeout_ms);
 }
 
 int connect(int fd, const struct sockaddr *sa, socklen_t len)

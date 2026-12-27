@@ -3123,6 +3123,42 @@ class FailedCalls(Case):
             self.each(call, self.released, mode="badid", mock_env={"MOCK_ID": "c-7"})
 
 
+class Descriptors(Case):
+    """Logins of a process with hardly a file descriptor left to have."""
+
+    @real_nofile
+    def test_a_login_short_of_descriptors_leaves_no_session(self):
+        # libdbus drops the connection when it has no room for the fd in a
+        # CreateSession reply, and the id of the session goes with it.
+        how = {"dbus": {}, "no pidfd call": dict(mode="old"), "a FIFO": dict(mode="fifo"),
+               "limits": dict(data=["systemd.tasks_max=5"]), "varlink": dict(varlink="ok")}
+        for path, args in how.items():
+            opened = []
+            # The leak check at the end of the process opens a file itself.
+            for n in range(4 if Memory.KIND else 3, 25):
+                with self.subTest(path=path, nofile=n):
+                    r = self.login(capture_log=True, **dict(args, data=["nofile=%d" % n] + args.get("data", [])))
+                    self.assertEqual(r.status, 0)
+                    self.assertEqual(r.left, [], "opened %s, closed %s\n%s" % (r.opened, r.closed, r.log))
+                    self.assertEqual("XDG_SESSION_ID" in r.env, r.opened == PAM_SUCCESS)
+                    if r.opened == PAM_SUCCESS:
+                        self.assertEqual(r.closed, PAM_SUCCESS, r.log)
+                    opened.append(r.opened == PAM_SUCCESS)
+            # Both kinds were seen, and one more descriptor never hurts.
+            self.assertEqual(opened, sorted(opened), path)
+            self.assertEqual((opened[0], opened[-1]), (False, True), path)
+
+    def test_a_daemon_that_never_answers_on_dbus_holds_the_login_25_seconds(self):
+        r = self.login(mode="silent", capture_log=True)
+        self.assertEqual(r.status, 0)
+        self.assertNotEqual(r.opened, PAM_SUCCESS)
+        self.assertIn("CreateSession failed: no reply within 25000 ms", r.log)
+        self.assertEqual(len(r.called("CreateSessionWithPIDFD")), 1)
+        self.assertGreater(r.seconds, 24, "gave up before the deadline")
+        self.assertLess(r.seconds, 45)
+        self.assertEqual(len(set(r.fds)), 1, "fds leaked: %s" % r.fds)
+
+
 @unittest.skipUnless(os.environ.get("SLPAM_E2E_FAULTS") == "1", "make e2e-faults only")
 class Faults(Case):
     """Every call of the module's that faults.c can fail, failed in turn, on

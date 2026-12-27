@@ -112,6 +112,8 @@ WRAP(DBusConnection *, dbus_connection_open_private, (const char *a, DBusError *
 /* Before it is sent: a call that went out may have been acted on. */
 WRAP(DBusMessage *, dbus_connection_send_with_reply_and_block,
      (DBusConnection *c, DBusMessage *m, int t, DBusError *e), (c, m, t, e), no_memory(e))
+WRAP(dbus_bool_t, dbus_connection_send_with_reply,
+     (DBusConnection *c, DBusMessage *m, DBusPendingCall **p, int t), (c, m, p, t), FALSE)
 WRAP(DBusMessage *, dbus_message_new_method_call,
      (const char *d, const char *p, const char *i, const char *m), (d, p, i, m), NULL)
 WRAP(dbus_bool_t, dbus_message_iter_append_basic, (DBusMessageIter *i, int t, const void *v), (i, t, v), FALSE)
