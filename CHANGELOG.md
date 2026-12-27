@@ -172,6 +172,10 @@ For packagers: `CPPFLAGS` and `LDFLAGS` now reach all three outputs, and
 - A login registered over D-Bus with an inhibitor takes the lock on the
   same connection instead of opening a second one, and a line with
   `default-capability-bounding-set=` reads `cap_last_cap` less often.
+- The tests fail for about 170 more ways of weakening a check in the
+  module: who owns a file or a socket, how long a call may take, which
+  refusals end a login, what a login leaves behind. Each was a change to
+  the code that no test noticed. The module itself is not changed by this.
 
 ### Fixed
 

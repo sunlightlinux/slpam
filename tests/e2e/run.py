@@ -30,6 +30,7 @@ does, and that a real login works. Those need a machine; see TODO.md.
 import fcntl
 import json
 import os
+import platform
 import pty
 import re
 import resource
@@ -321,7 +322,7 @@ class Case(unittest.TestCase):
     def login(self, mode="ok", options="", tty="tty3", pamenv=(), environ=None, args=(),
               fake_home=False, on_pty=False, data=(), stop_bus=False, repeat=1, varlink=None,
               ignore_sigpipe=False, then=None, stale_varlink=False, capture_log=False, second=None, between=(), mock_env=(),
-              service="svc", fault_at=None, fault_call=None, fault_on=False):
+              service="svc", user=USER, fault_at=None, fault_call=None, fault_on=False):
         # fault_at: which of the module's calls fails (faults.c); fault_call:
         # of the calls of that name; fault_on: and every one after it.
         module = BUS.module if fault_at is None else BUS.faulty
@@ -407,7 +408,7 @@ class Case(unittest.TestCase):
                 env["FAULT_ON"] = "1"
         env.update(environ or {})
 
-        cmd = Memory.command() + [USER, os.path.join(self.dir, "pam.d"), report]
+        cmd = Memory.command() + [user, os.path.join(self.dir, "pam.d"), report]
         if tty is not None:
             cmd += ["--tty", tty]
         for kv in pamenv:
@@ -867,6 +868,38 @@ class RuntimeDirectory(Case):
         self.assertEqual(r.opened, PAM_SUCCESS)
         self.assertNotIn("XDG_RUNTIME_DIR", r.env)
 
+    def test_only_a_directory_of_the_users_is_exported(self):
+        # What the daemon names is looked at before root's word is put on
+        # it: an absolute path, not a link, a directory, the user's own.
+        link, plain = os.path.join(self.dir, "link"), os.path.join(self.dir, "file")
+        os.symlink(self.runtime, link)
+        open(plain, "w").close()
+        paths = [os.path.relpath(self.runtime), link, plain]
+        if os.geteuid() == 0:
+            other = os.path.join(self.dir, "other")
+            os.mkdir(other)
+            os.chown(other, 65534, 65534)
+            paths.append(other)
+        for path in paths:
+            r = self.login(mock_env={"MOCK_RUNTIME": path})
+            self.assertEqual((r.opened, r.env["XDG_SESSION_ID"]), (PAM_SUCCESS, "c7"), path)
+            self.assertNotIn("XDG_RUNTIME_DIR", r.env, path)
+        self.assertEqual(self.login().env["XDG_RUNTIME_DIR"], self.runtime)
+
+    def test_a_link_to_the_bus_socket_is_not_the_socket(self):
+        # Nor any other file.
+        s = socket.socket(socket.AF_UNIX)
+        self.addCleanup(s.close)
+        real = os.path.join(tempfile.mkdtemp(prefix="slpam-s", dir="/tmp"), "bus")
+        self.addCleanup(shutil.rmtree, os.path.dirname(real))
+        s.bind(real)
+        bus = os.path.join(self.runtime, "bus")
+        os.symlink(real, bus)
+        self.assertNotIn("DBUS_SESSION_BUS_ADDRESS", self.login().env)
+        os.unlink(bus)
+        open(bus, "w").close()
+        self.assertNotIn("DBUS_SESSION_BUS_ADDRESS", self.login().env)
+
     def test_user_bus_address_only_for_a_real_socket(self):
         r = self.login()
         self.assertNotIn("DBUS_SESSION_BUS_ADDRESS", r.env)
@@ -1065,6 +1098,41 @@ class UserRecord(Case):
         r = self.login(second="default-capability-bounding-set=~%d" % have[1])
         self.assertEqual(r.opened, PAM_SUCCESS)
         self.assertEqual(r.caps["CapBnd"], sum(1 << b for b in have[1:]))
+
+    def test_a_limit_the_login_may_not_raise_is_set_as_near_as_it_may(self):
+        # Above the hard limit without CAP_SYS_RESOURCE: refused by the
+        # kernel, and the limit in force, which can be larger than the
+        # record's soft one, must not stay for it.
+        base = self.login()
+        soft, hard = base.rlimits["NOFILE"]
+        if base.caps["CapEff"] >> 24 & 1:
+            self.skipTest("this login may raise any limit")
+        for cur, high, want in ((300, hard + 1, (300, hard)), (300, None, (300, hard)),
+                                (hard + 1, hard + 2, (hard, hard)), (None, None, (hard, hard))):
+            self.record({"resourceLimits": {"RLIMIT_NOFILE": {"cur": cur, "max": high}}})
+            r = self.login(capture_log=True)
+            self.assertEqual(r.rlimits["NOFILE"], want, (cur, high))
+            self.assertNotIn("cannot set", r.log)
+
+    def test_a_record_that_only_restricts_asks_for_no_higher_limit(self):
+        # With CAP_SYS_RESOURCE, as root's login has it, the kernel would
+        # give what is asked for: so what is asked for is looked at.
+        soft, hard = self.login().rlimits["NOFILE"]
+        asked = os.path.join(self.dir, "limits")
+        self.record({"uid": "0", "resourceLimits": {"RLIMIT_NOFILE": {"cur": None, "max": None}}})
+        r = self.login(capture_log=True, environ={"SLPAM_LIMITS": asked})
+        self.assertEqual(r.rlimits["NOFILE"], (soft, hard))
+        with open(asked) as f:
+            self.assertEqual(f.read().split("\n"), ["%d %d %d" % (resource.RLIMIT_NOFILE, soft, hard), ""])
+
+    def test_a_language_that_is_not_installed(self):
+        if platform.libc_ver()[0] != "glibc":
+            self.skipTest("musl takes any name for a locale it has")
+        self.record({"preferredLanguage": "xx_XX.UTF-8", "additionalLanguages": ["C"]})
+        r = self.login()
+        self.assertEqual(r.opened, PAM_SUCCESS)
+        self.assertNotIn("LANG", r.env)
+        self.assertNotIn("LANGUAGE", r.env)
 
     def test_a_time_zone_that_is_installed(self):
         if not os.path.exists("/usr/share/zoneinfo/UTC"):
@@ -1301,6 +1369,14 @@ class UserRecord(Case):
         create, = self.login(tty="tty3").called("CreateSessionWithPIDFD")
         self.assertEqual(create["class"], "user-early" if os.getuid() == 0 else "user-light")
 
+    def test_an_area_that_cannot_be_one_does_not_pick_the_class(self):
+        # A regular user's console login is of class user, and user-light
+        # into an area.
+        self.record({"disposition": "regular"})
+        for area, want in (("work", "user-light"), ("../work", "user")):
+            r = self.login(pamenv=["XDG_AREA=" + area], fake_home=True)
+            self.assertEqual(r.called("CreateSessionWithPIDFD")[0]["class"], want, area)
+
     def test_the_default_area(self):
         os.makedirs(os.path.join(self.home, "Areas", "work"), exist_ok=True)
         self.record({"defaultArea": "work"})
@@ -1501,10 +1577,28 @@ class Areas(Case):
         self.assertNotIn("XDG_AREA", r.env)
         self.assertEqual(r.conv, [], "a message went out under PAM_SILENT")
 
+    def test_an_area_without_a_runtime_directory_has_none(self):
+        # One set earlier in the stack is the user's main one, and would
+        # have the area's programs meet those of the main session there.
+        os.makedirs(os.path.join(self.home, "Areas", "work"))
+        for area, want in (("work", None), ("", "/run/user/main")):
+            r = self.login(mode="noruntime", options="area=" + area, pamenv=["XDG_RUNTIME_DIR=/run/user/main"],
+                           fake_home=True)
+            self.assertEqual((r.opened, r.env.get("XDG_AREA")), (PAM_SUCCESS, area or None))
+            self.assertEqual(r.env.get("XDG_RUNTIME_DIR"), want)
+
     def test_an_area_name_that_is_a_path_is_ignored(self):
         r = self.login(pamenv=["XDG_AREA=../../etc"], fake_home=True)
         self.assertEqual(r.opened, PAM_SUCCESS)
         self.assertEqual(r.env["HOME"], self.home)
+        self.assertFalse(os.path.exists(os.path.join(self.runtime, "Areas")))
+
+    def test_an_area_name_that_is_a_path_to_a_directory_is_ignored(self):
+        os.makedirs(os.path.join(self.home, "Areas"))
+        os.makedirs(os.path.join(self.home, "elsewhere"))
+        r = self.login(pamenv=["XDG_AREA=../elsewhere"], fake_home=True, capture_log=True)
+        self.assertEqual((r.opened, r.env["HOME"]), (PAM_SUCCESS, self.home))
+        self.assertIn("is not a valid file name", r.log)
         self.assertFalse(os.path.exists(os.path.join(self.runtime, "Areas")))
 
     def test_a_login_that_fails_after_the_session_exists_leaves_nothing(self):
@@ -1921,6 +2015,14 @@ class Capabilities(Case):
         # The process's own sets are left alone.
         self.assertTrue(r.caps["CapEff"] >> drop & 1)
 
+    def test_no_ambient_capability_the_line_takes_from_the_bounding_set(self):
+        # Not even for the moment until the bounding set is applied, which
+        # can fail.
+        bnd, have = self.bounded(2)
+        r = self.login(options="debug default-capability-bounding-set=~%d default-capability-ambient-set=%d,%d"
+                               % (have[0], have[0], have[1]), capture_log=True)
+        self.assertIn("ambient capabilities set to %#x\n" % (1 << have[1]), r.log)
+
     def test_the_last_capability_is_read_as_often_as_it_is_used(self):
         # To read a "~" list, to see that the set takes something away, and
         # to drop it. Not at close, which applies nothing. Counted over a
@@ -1993,6 +2095,13 @@ class Capabilities(Case):
         self.assertNotEqual(r.opened, PAM_SUCCESS)
         self.assertEqual(r.calls, [])
         self.assertEqual(r.caps["CapBnd"], bnd & ~(1 << have[0]), "a failed lookup lifted the bounding set")
+
+    def test_the_bounding_set_holds_without_a_user_name(self):
+        bnd, have = self.bounded(1)
+        r = self.login(options="default-capability-bounding-set=~%s" % CAP_NAMES[have[0]], user="")
+        self.assertNotEqual(r.opened, PAM_SUCCESS)
+        self.assertEqual(r.calls, [])
+        self.assertEqual(r.caps["CapBnd"], bnd & ~(1 << have[0]), "a login of nobody lifted the bounding set")
 
     def test_a_failure_does_not_fail_the_login(self):
         # Without root the kernel refuses both; the login goes on.
@@ -2895,6 +3004,46 @@ class Credentials(Case):
         self.assertEqual(r.env["SHELL_PROMPT_PREFIX"], "[box] ")
         self.assertNotIn("SHELL_WELCOME", r.env)
         self.assertNotIn("SHELL_PROMPT_SUFFIX", r.env, "a symlink in the credentials directory was followed")
+
+    def test_what_is_not_a_credential(self):
+        # An empty one, and a directory by the name of one.
+        creds = os.path.join(self.dir, "creds")
+        os.makedirs(os.path.join(creds, "shell.welcome"))
+        open(os.path.join(creds, "shell.prompt.prefix"), "w").close()
+        with open(os.path.join(creds, "shell.prompt.suffix"), "w") as f:
+            f.write("$ ")
+        r = self.login(environ={"CREDENTIALS_DIRECTORY": creds}, options="debug", capture_log=True)
+        self.assertEqual(r.env["SHELL_PROMPT_SUFFIX"], "$ ")
+        self.assertNotIn("SHELL_PROMPT_PREFIX", r.env)
+        self.assertNotIn("SHELL_WELCOME", r.env)
+        self.assertIn("ignoring credential shell.prompt.prefix", r.log)
+        self.assertIn("ignoring credential shell.welcome: not a file", r.log)
+        # Nor is a directory that is not named from the root.
+        r = self.login(environ={"CREDENTIALS_DIRECTORY": os.path.relpath(creds)})
+        self.assertNotIn("SHELL_PROMPT_SUFFIX", r.env)
+
+    def test_a_set_user_id_program_does_not_take_the_users_word(self):
+        # su and sudo: whoever runs one chose its environment.
+        creds = os.path.join(self.dir, "creds")
+        os.makedirs(creds)
+        with open(os.path.join(creds, "shell.welcome"), "w") as f:
+            f.write("hello")
+        environ = {"CREDENTIALS_DIRECTORY": creds, "XDG_SESSION_DESKTOP": "planted"}
+        for secure in ({}, {"SLPAM_SECURE": "1"}):
+            r = self.login(environ=dict(environ, **secure), capture_log=True)
+            self.assertEqual(r.opened, PAM_SUCCESS)
+            create, = r.called("CreateSessionWithPIDFD")
+            self.assertEqual((r.env.get("SHELL_WELCOME"), create["desktop"]),
+                             (None, "") if secure else ("hello", "planted"))
+
+    def test_a_credential_is_64_kib_at_most(self):
+        creds = os.path.join(self.dir, "creds")
+        os.makedirs(creds)
+        with open(os.path.join(creds, "shell.welcome"), "w") as f:
+            f.write("x" * 70000)
+        r = self.login(environ={"CREDENTIALS_DIRECTORY": creds})
+        self.assertEqual(r.opened, PAM_SUCCESS)
+        self.assertEqual(len(r.env["SHELL_WELCOME"]), 65536)
 
     def test_a_fifo_among_the_credentials_does_not_hold_the_login(self):
         creds = os.path.join(self.dir, "creds")

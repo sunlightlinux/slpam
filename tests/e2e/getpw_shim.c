@@ -136,6 +136,15 @@ int setsockopt(int fd, int level, int name, const void *value, socklen_t len)
         return real(fd, level, name, value, len);
 }
 
+/*
+ * With SLPAM_SECURE, what a set-user-ID program would get: nothing. A real
+ * one would not have this library preloaded.
+ */
+char *secure_getenv(const char *name)
+{
+        return getenv("SLPAM_SECURE") == NULL ? getenv(name) : NULL;
+}
+
 /* SLPAM_LIMITS names a file for the limits the module asks for: the resource, soft and hard. */
 #ifdef __GLIBC__
 int setrlimit(__rlimit_resource_t resource, const struct rlimit *l)
