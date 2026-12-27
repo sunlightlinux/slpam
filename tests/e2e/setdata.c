@@ -15,6 +15,7 @@
 
 #define _GNU_SOURCE
 
+#include <fcntl.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -142,11 +143,13 @@ PAM_EXTERN int pam_sm_open_session(pam_handle_t *handle, int flags, int argc, co
         return PAM_SUCCESS;
 }
 
+/* onclose=PATH: a file opened here, and left open. */
 PAM_EXTERN int pam_sm_close_session(pam_handle_t *handle, int flags, int argc, const char **argv)
 {
         (void) handle;
         (void) flags;
-        (void) argc;
-        (void) argv;
+        for (int i = 0; i < argc; i++)
+                if (strncmp(argv[i], "onclose=", 8) == 0 && open(argv[i] + 8, O_RDONLY) < 0)
+                        return PAM_SESSION_ERR;
         return PAM_SUCCESS;
 }

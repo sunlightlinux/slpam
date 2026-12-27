@@ -20,6 +20,8 @@ MODE is how CreateSession answers:
                 v258 (elogind), which ends the session when it is closed
     busy        org.freedesktop.login1.SessionBusy
     denied      org.freedesktop.DBus.Error.AccessDenied
+    oldnoprops  as noprops, and CreateSessionWithPIDFD is an unknown method
+    error       the error MOCK_ERROR, with the message MOCK_MESSAGE
     otheruid    a session that belongs to another user
     noruntime   a runtime directory that does not exist
     badid       as ok, but the session id is MOCK_ID
@@ -81,6 +83,7 @@ import dbus.service
 from gi.repository import GLib
 
 ADDRESS, LOG, RUNTIME, MODE = sys.argv[1:5]
+RUNTIME = os.environ.get("MOCK_RUNTIME", RUNTIME)
 VARLINK, VLMODE = (sys.argv[5], sys.argv[6]) if len(sys.argv) > 6 else ("", "")
 IFACE = "org.freedesktop.login1.Manager"
 
@@ -181,10 +184,12 @@ class Manager(dbus.service.Object):
         if MODE in ("oldclasses", "noincomplete") and cls not in ("", "user", "greeter", "lock-screen",
                                                                 "background"):
             raise Error("org.freedesktop.DBus.Error.InvalidArgs", "Invalid session class %s" % cls)
-        if MODE == "noprops" and cls == "user-incomplete":
+        if MODE in ("noprops", "oldnoprops") and cls == "user-incomplete":
             raise Error("org.freedesktop.DBus.Error.InvalidArgs", "Invalid session class %s" % cls)
-        if MODE == "noprops" and len(props) > 0:
+        if MODE in ("noprops", "oldnoprops") and len(props) > 0:
             raise Error("System.Error.EBUSY", "Resource busy")
+        if MODE == "error":
+            raise Error(os.environ["MOCK_ERROR"], os.environ.get("MOCK_MESSAGE", "no"))
         if MODE == "busy":
             raise Error("org.freedesktop.login1.SessionBusy", "Already running in a session")
         if MODE == "denied":
@@ -198,7 +203,7 @@ class Manager(dbus.service.Object):
                vtnr=int(vtnr), tty=str(tty), display=str(display), remote=bool(remote),
                ruser=str(ruser), rhost=str(rhost), flags=int(flags),
                properties=properties(props))
-        if MODE == "old":
+        if MODE in ("old", "oldnoprops"):
             raise Error("org.freedesktop.DBus.Error.UnknownMethod", "no such method")
         self.refuse(props, str(cls))
         return self.reply(int(uid), str(tty))
@@ -207,8 +212,8 @@ class Manager(dbus.service.Object):
     def CreateSession(self, uid, pid, service, typ, cls, desktop, seat, vtnr, tty, display,
                       remote, ruser, rhost, props):
         record("CreateSession", uid=int(uid), leader=int(pid), type=str(typ), tty=str(tty),
-               properties=properties(props))
-        self.refuse(props)
+               properties=properties(props), **{"class": str(cls)})
+        self.refuse(props, str(cls))
         return self.reply(int(uid), str(tty))
 
     @dbus.service.method(IFACE, in_signature="s", out_signature="")

@@ -10,12 +10,17 @@
  * "refuses" if SO_PASSRIGHTS was turned off on the socket before it and
  * "accepts" if not, then the path, an abstract one with '@' for its NUL.
  * It is the call that is seen, so an older kernel's refusal does not matter.
- * SLPAM_OPENS names one for the files it opens with open().
+ * SLPAM_OPENS names one for the files it opens with open(), and SLPAM_CALLS
+ * one for its D-Bus calls: the method, and how many milliseconds libdbus is
+ * to wait for the answer. With SLPAM_CONNECT_PAUSE=N a unix socket that has
+ * connected is N milliseconds old when the module goes on: time for the
+ * other end to close it. SLPAM_NO_PIDFD makes pidfd_open() unknown.
  */
 
 #define _GNU_SOURCE
 
 #include <dlfcn.h>
+#include <errno.h>
 #include <pwd.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -23,8 +28,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <syslog.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
+#include <unistd.h>
 
 int getpwnam_r(const char *name, struct passwd *pw, char *buf, size_t len, struct passwd **res)
 {
@@ -128,11 +136,67 @@ int setsockopt(int fd, int level, int name, const void *value, socklen_t len)
         return real(fd, level, name, value, len);
 }
 
+/* SLPAM_LIMITS names a file for the limits the module asks for: the resource, soft and hard. */
+#ifdef __GLIBC__
+int setrlimit(__rlimit_resource_t resource, const struct rlimit *l)
+#else
+int setrlimit(int resource, const struct rlimit *l)
+#endif
+{
+        int (*real)(int, const struct rlimit *) = dlsym(RTLD_NEXT, __func__);
+        const char *path = getenv("SLPAM_LIMITS");
+        FILE *f = path != NULL ? fopen(path, "ae") : NULL;
+
+        if (f != NULL) {
+                fprintf(f, "%d %llu %llu\n", (int) resource, (unsigned long long) l->rlim_cur,
+                        (unsigned long long) l->rlim_max);
+                fclose(f);
+        }
+        return real((int) resource, l);
+}
+
+/* A kernel before 5.3, with SLPAM_NO_PIDFD. */
+long syscall(long number, ...)
+{
+        long (*real)(long, ...) = dlsym(RTLD_NEXT, "syscall");
+        long a[6];
+        va_list ap;
+
+        if (number == SYS_pidfd_open && getenv("SLPAM_NO_PIDFD") != NULL) {
+                errno = ENOSYS;
+                return -1;
+        }
+        va_start(ap, number);
+        for (size_t i = 0; i < 6; i++)
+                a[i] = va_arg(ap, long);
+        va_end(ap);
+        return real(number, a[0], a[1], a[2], a[3], a[4], a[5]);
+}
+
+/* libdbus comes with the module, out of the reach of RTLD_NEXT. */
+void *dbus_connection_send_with_reply_and_block(void *conn, void *message, int timeout_ms, void *error);
+void *dbus_connection_send_with_reply_and_block(void *conn, void *message, int timeout_ms, void *error)
+{
+        void *lib = dlopen("libdbus-1.so.3", RTLD_LAZY | RTLD_NOLOAD);
+        void *(*real)(void *, void *, int, void *) = dlsym(lib, __func__);
+        const char *(*member)(void *) = dlsym(lib, "dbus_message_get_member");
+        const char *path = getenv("SLPAM_CALLS");
+        FILE *f = path != NULL ? fopen(path, "ae") : NULL;
+
+        if (f != NULL) {
+                fprintf(f, "%s %d\n", member(message), timeout_ms);
+                fclose(f);
+        }
+        dlclose(lib);
+        return real(conn, message, timeout_ms, error);
+}
+
 int connect(int fd, const struct sockaddr *sa, socklen_t len)
 {
         static int (*real)(int, const struct sockaddr *, socklen_t);
-        const char *log = getenv("SLPAM_SOCKETS");
+        const char *log = getenv("SLPAM_SOCKETS"), *pause_ms = getenv("SLPAM_CONNECT_PAUSE");
         const size_t base = offsetof(struct sockaddr_un, sun_path);
+        int r;
 
         if (real == NULL)
                 real = dlsym(RTLD_NEXT, "connect");
@@ -147,5 +211,8 @@ int connect(int fd, const struct sockaddr *sa, socklen_t len)
                         fclose(f);
                 }
         }
-        return real(fd, sa, len);
+        r = real(fd, sa, len);
+        if (r == 0 && pause_ms != NULL && sa->sa_family == AF_UNIX)
+                usleep((useconds_t) atoi(pause_ms) * 1000);
+        return r;
 }

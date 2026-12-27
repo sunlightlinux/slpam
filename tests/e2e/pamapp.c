@@ -163,6 +163,20 @@ static int open_fds(void)
         return n;
 }
 
+/* The descriptors a program run from here would get. */
+static int inheritable_fds(void)
+{
+        int n = 0;
+
+        for (int fd = 0; fd < 1024; fd++) {
+                int flags = fcntl(fd, F_GETFD);
+
+                if (flags >= 0 && (flags & FD_CLOEXEC) == 0)
+                        n++;
+        }
+        return n;
+}
+
 struct args {
         const char *user, *confdir, *tty, *rhost, *ruser, *display, *child, *service;
         int leave, linger, pause, setcred, endchild, bench;
@@ -244,7 +258,7 @@ static int one_login(const struct args *a, int verbose)
 {
         struct pam_conv c = { conv, NULL };
         pam_handle_t *h;
-        int r, before, opened;
+        int r, before, opened, passed_on;
 
         r = pam_start_confdir(a->service != NULL ? a->service : "svc", a->user, &c, a->confdir, &h);
         if (r != PAM_SUCCESS) {
@@ -265,6 +279,7 @@ static int one_login(const struct args *a, int verbose)
         if (a->setcred)
                 fprintf(report, "setcred %d\n", pam_setcred(h, PAM_ESTABLISH_CRED));
         before = open_fds();
+        passed_on = inheritable_fds();
         r = pam_open_session(h, a->flags);
         for (int i = 1; r == PAM_SUCCESS && i < a->opens; i++)
                 r = pam_open_session(h, a->flags);
@@ -279,6 +294,7 @@ static int one_login(const struct args *a, int verbose)
                         r = pam_open_session(h, a->flags);
         }
         opened = open_fds();
+        passed_on = inheritable_fds() - passed_on;
         if (verbose) {
                 char **env = pam_getenvlist(h);
 
@@ -336,7 +352,7 @@ static int one_login(const struct args *a, int verbose)
                         r = rc;
         }
         if (verbose)
-                fprintf(report, "fds %d %d %d\n", before, opened, open_fds());
+                fprintf(report, "fds %d %d %d\npassed-on %d\n", before, opened, open_fds(), passed_on);
         if (a->linger) {
                 char line[8];
 

@@ -254,6 +254,7 @@ class Login:
         self.log = ""                 # what the module logged, with capture_log
         self.connects = []            # the sockets it connected to, with capture_log
         self.opens = []               # the files it opened with open(), likewise
+        self.timeouts = []            # (method, milliseconds) of its D-Bus calls, likewise
         self.sigpipe = []             # after the open, then after the close
         self.left = []                # sessions the mock made and nobody released
         self.faults = []              # the calls that failed, with fault_at
@@ -285,6 +286,8 @@ class Login:
                 self.conv.append(rest)
             elif word == "fds":
                 self.fds = [int(n) for n in rest.split()]
+            elif word == "passed-on":
+                self.passed_on = int(rest)
             elif word == "heap":
                 cycle, used = rest.split()
                 self.heap[int(cycle)] = int(used)
@@ -387,10 +390,13 @@ class Case(unittest.TestCase):
         open(sockets, "w").close()
         opens = os.path.join(self.dir, "opens")
         open(opens, "w").close()
+        timeouts = os.path.join(self.dir, "timeouts")
+        open(timeouts, "w").close()
         if capture_log:
             env["SLPAM_SYSLOG"] = syslog
             env["SLPAM_SOCKETS"] = sockets
             env["SLPAM_OPENS"] = opens
+            env["SLPAM_CALLS"] = timeouts
         if fake_home or capture_log:
             env["LD_PRELOAD"] = ":".join(Memory.PRELOAD + [os.path.join(BUILD, "getpw_shim.so")])
         if fault_at is not None:
@@ -459,6 +465,8 @@ class Case(unittest.TestCase):
             login.connects = [line.split(" ", 1)[1] for line in f.read().splitlines()]
         with open(opens, errors="surrogateescape") as f:
             login.opens = f.read().splitlines()
+        with open(timeouts) as f:
+            login.timeouts = [(name, int(ms)) for name, ms in map(str.split, f)]
         with open(faults) as f:
             login.faults = f.read().split()
         with open(sessions) as f:
@@ -568,6 +576,19 @@ class Registration(Case):
         self.assertGreater(leader, 1)
         self.assertNotEqual(leader, os.getpid())
 
+    def test_a_kernel_without_pidfds_names_it_by_pid(self):
+        r = self.login(capture_log=True, environ={"SLPAM_NO_PIDFD": "1"})
+        self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+        self.assertEqual([c["call"] for c in r.calls], ["CreateSession", "ReleaseSession"])
+
+    def test_nothing_the_module_keeps_reaches_the_users_programs(self):
+        # The session's FIFO and the lock: a shell that had either would
+        # keep the session, or the machine awake, after the logout.
+        r = self.login(mode="fifo", options="inhibit=sleep")
+        self.assertEqual(r.opened, PAM_SUCCESS)
+        self.assertEqual(r.fds[1], r.fds[0] + 2)
+        self.assertEqual(r.passed_on, 0)
+
     def test_falls_back_to_create_session_on_an_older_daemon(self):
         r = self.login(mode="old")
         self.assertEqual((r.status, r.opened), (0, PAM_SUCCESS))
@@ -590,7 +611,27 @@ class Registration(Case):
         self.assertEqual(r.status, 0)
         self.assertNotEqual(r.opened, PAM_SUCCESS)
         self.assertNotIn("XDG_SESSION_ID", r.env)
-        self.assertEqual(r.called("ReleaseSession"), [])
+        # Asked once: the call without a pidfd is for a daemon that has no other.
+        self.assertEqual([c["call"] for c in r.calls], ["CreateSessionWithPIDFD"])
+
+    def test_a_refusal_is_not_forgotten_over_a_device_list(self):
+        # One from the process's environment is put into PAM's, after.
+        r = self.login(mode="denied", environ={"XDG_SESSION_EXTRA_DEVICE_ACCESS": "video"})
+        self.assertNotEqual(r.opened, PAM_SUCCESS)
+        self.assertNotIn("XDG_SESSION_EXTRA_DEVICE_ACCESS", r.env)
+        self.assertEqual(self.login(environ={"XDG_SESSION_EXTRA_DEVICE_ACCESS": "video"})
+                         .env["XDG_SESSION_EXTRA_DEVICE_ACCESS"], "video")
+
+    def test_every_call_to_the_bus_has_an_end(self):
+        # What libdbus waits by is what the module gives it, and -1 is its
+        # own 25 seconds, INT_MAX for ever.
+        r = self.login(options="inhibit=sleep", capture_log=True)
+        self.assertEqual([(name, ms) for name, ms in r.timeouts if name != "Hello"],
+                         [("CreateSessionWithPIDFD", 25000), ("Inhibit", 25000), ("ReleaseSession", 25000)])
+        hello = [ms for name, ms in r.timeouts if name == "Hello"]
+        self.assertEqual(len(hello), 2)
+        for ms in hello:
+            self.assertTrue(0 < ms <= 10000, hello)
 
     def test_class_none_registers_nothing(self):
         r = self.login(options="class=none")
@@ -674,6 +715,27 @@ class Registration(Case):
         calls = [(c["class"], len(c["properties"])) for c in r.called("CreateSessionWithPIDFD")]
         self.assertEqual(calls, [("user-incomplete", 1), ("user", 1), ("user", 0)])
 
+    def test_a_daemon_that_lacks_everything_newer_still_gets_the_session(self):
+        # No pidfd, no user-incomplete, no limits: each costs a call, and
+        # the last one is the plainest there is.
+        r = self.login(mode="oldnoprops", pamenv=["XDG_SESSION_CLASS=user", "XDG_SESSION_INCOMPLETE=yes"],
+                       data=["systemd.tasks_max=50"])
+        self.assertEqual(r.opened, PAM_SUCCESS)
+        self.assertEqual([(c["call"], c.get("class"), len(c.get("properties", ()))) for c in r.calls],
+                         [("CreateSessionWithPIDFD", "user-incomplete", 1), ("CreateSession", "user-incomplete", 1),
+                          ("CreateSession", "user", 1), ("CreateSession", "user", 0), ("ReleaseSession", None, 0)])
+
+    def test_the_class_is_given_up_for_its_own_refusal_only(self):
+        # An error that is not about the class, or not one a daemon refuses
+        # an argument with, leaves the class and fails the login.
+        invalid = "org.freedesktop.DBus.Error.InvalidArgs"
+        for error, message in ((invalid, "Invalid seat"),
+                               ("org.freedesktop.DBus.Error.AccessDenied", "Not for user-incomplete")):
+            r = self.login(mode="error", mock_env={"MOCK_ERROR": error, "MOCK_MESSAGE": message},
+                           pamenv=["XDG_SESSION_CLASS=user", "XDG_SESSION_INCOMPLETE=yes"])
+            self.assertNotEqual(r.opened, PAM_SUCCESS)
+            self.assertEqual([c["class"] for c in r.calls], ["user-incomplete"], message)
+
     def test_an_unreadable_incomplete_flag_is_no(self):
         r = self.login(pamenv=["XDG_SESSION_CLASS=user", "XDG_SESSION_INCOMPLETE=maybe"])
         create, = r.called("CreateSessionWithPIDFD")
@@ -685,6 +747,14 @@ class Registration(Case):
         self.assertEqual((create["type"], create["tty"], create["rhost"], create["ruser"]),
                          ("tty", "", "10.0.0.5", "ana"))
         self.assertTrue(create["remote"])
+
+    def test_a_release_that_is_refused_is_said_so_and_leaves_nothing(self):
+        # The lock goes all the same, and a second close has nothing to do.
+        r = self.login(mode="norelease", options="inhibit=sleep")
+        self.assertEqual(r.opened, PAM_SUCCESS)
+        self.assertNotEqual(r.closed, PAM_SUCCESS)
+        self.assertEqual(len(r.called("ReleaseSession")), 1)
+        self.assertEqual(r.fds[2], r.fds[0])
 
     def test_no_file_descriptor_is_left_open(self):
         r = self.login(options="inhibit=sleep")
@@ -725,6 +795,14 @@ class Registration(Case):
         self.assertEqual(r.called("ReleaseSession"), [])
         before, opened, closed = r.fds
         self.assertEqual((opened, closed), (before + 1, before))
+
+    def test_a_second_close_does_not_close_the_fifo_again(self):
+        # Two lines of the module, and a module between them that opens
+        # enough files for one to get the number the FIFO had.
+        r = self.login(mode="fifo", between=["onclose=/dev/null"] * 16, second="")
+        self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+        before, opened, closed = r.fds
+        self.assertEqual((opened, closed), (before + 1, before + 16), "somebody else's file was closed")
 
     def test_a_second_open_does_not_lose_the_first_fifo(self):
         r = self.login(mode="fifoexisting", args=["--opens", "2"])
@@ -1292,6 +1370,23 @@ class Limits(Case):
         self.assertNotEqual(r.opened, PAM_SUCCESS)
         self.assertEqual(len(r.called("CreateSessionWithPIDFD")), 1)
 
+    def test_which_refusals_are_final(self):
+        # After no answer the daemon may have made the session: a second
+        # call could make another.
+        bus = "org.freedesktop.DBus.Error."
+        for error in ("org.freedesktop.login1.SessionBusy", bus + "AccessDenied", bus + "NoReply", bus + "Timeout",
+                      bus + "Disconnected", bus + "ServiceUnknown", bus + "NameHasNoOwner", bus + "NoMemory"):
+            r = self.login(mode="error", mock_env={"MOCK_ERROR": error}, data=["systemd.tasks_max=50"])
+            self.assertEqual(len(r.calls), 1, error)
+            self.assertEqual(r.opened == PAM_SUCCESS, error.endswith("SessionBusy"), error)
+        # Any other may be about the limits, and is not asked a third time,
+        # nor a second when none were sent.
+        r = self.login(mode="error", mock_env={"MOCK_ERROR": bus + "Failed"})
+        self.assertEqual(len(r.calls), 1)
+        r = self.login(mode="error", mock_env={"MOCK_ERROR": bus + "Failed"}, data=["systemd.tasks_max=50"])
+        self.assertEqual([len(c["properties"]) for c in r.calls], [1, 0])
+        self.assertNotEqual(r.opened, PAM_SUCCESS)
+
     def test_a_value_that_cannot_be_parsed_is_left_out_not_fatal(self):
         r = self.login(data=["systemd.memory_max=lots", "systemd.tasks_max=-1",
                              "systemd.io_weight=0", "systemd.cpu_weight=20"])
@@ -1331,6 +1426,12 @@ class Inhibit(Case):
         r = self.login(options="inhibit=sleep", varlink="ok", capture_log=True)
         self.assertEqual(len(r.called("Inhibit")), 1)
         self.assertEqual((r.connects.count(BUS.varlink), r.connects.count(bus)), (2, 2), r.connects)
+
+    def test_no_lock_for_a_login_that_was_refused(self):
+        r = self.login(mode="denied", options="inhibit=sleep")
+        self.assertNotEqual(r.opened, PAM_SUCCESS)
+        self.assertEqual(r.called("Inhibit"), [])
+        self.assertEqual(len(set(r.fds)), 1)
 
     def test_no_lock_unless_asked(self):
         self.assertEqual(self.login().called("Inhibit"), [])
@@ -1436,6 +1537,7 @@ class Areas(Case):
         self.assertNotEqual(r.opened, PAM_SUCCESS)
         self.assertEqual(r.called("ReleaseSession"), [])
         self.assertEqual(r.env.get("XDG_SESSION_ID"), "c7")
+        self.assertEqual(len(set(r.fds)), 1, "the session's FIFO outlived the failed login")
         self.assertNotIn("XDG_AREA", r.env)
         self.assertEqual(r.env.get("HOME"), self.home)
 
@@ -1487,6 +1589,12 @@ class NotTrusted(Case):
         create, = r.called("CreateSessionWithPIDFD")
         self.assertEqual(create["desktop"], "KDE:GNOME")
 
+    def test_a_service_name_that_is_not_text(self):
+        for service in ("s\nvc", "s\udcffvc"):     # \xff
+            r = self.login(service=service)
+            self.assertEqual((r.status, r.opened), (0, PAM_SUCCESS))
+            self.assertEqual(r.called("CreateSessionWithPIDFD")[0]["service"], "")
+
     def test_a_tty_and_a_display_that_are_not_utf8(self):
         r = self.login(tty=b"tty\xff", args=["--display", b":\xff", "--ruser", b"\xff"])
         self.assertEqual(r.status, 0, "the process was ended by signal %d" % -r.status)
@@ -1523,6 +1631,7 @@ class NotTrusted(Case):
         self.assertNotEqual(r.opened, PAM_SUCCESS)
         self.assertLess(r.seconds, 20, "the login waited %.1f s on a bus that never answered" % r.seconds)
         self.assertGreater(r.seconds, 9, "gave up before the deadline")
+        self.assertEqual(len(set(r.fds)), 1, "fds leaked: %s" % r.fds)
 
     def login_on_a_bus_nobody_accepts_on(self, free):
         """A login whose bus is a socket nobody accepts on, with room for
@@ -1548,7 +1657,11 @@ class NotTrusted(Case):
         # Linux refuses a connection when there are more than the backlog
         # in the queue, so each one more in the backlog is one more place.
         listener.listen(free)
-        module = os.path.join(BUILD, "pam_slinit_fullqueue.so")
+        return self.login_on(sock, "on a bus with %d free places in its queue" % free)
+
+    def login_on(self, sock, what, environ=None):
+        """A login, which must fail, with the module built for a bus at `sock`."""
+        module = os.path.join(BUILD, "pam_slinit_otherbus.so")
         build_module(module, "unix:path=" + sock, BUS.varlink)
         pamd = os.path.join(self.dir, "pam.d-queue")
         os.makedirs(pamd, exist_ok=True)
@@ -1558,16 +1671,85 @@ class NotTrusted(Case):
         started = time.monotonic()
         try:
             proc = subprocess.run(Memory.command() + [USER, pamd, report, "--tty", "tty3"],
-                                  env=dict(os.environ, **Memory.environ()),
+                                  env=dict(os.environ, **dict(Memory.environ(), **(environ or {}))),
                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                   stderr=Memory.stderr(subprocess.DEVNULL), timeout=30)
         except subprocess.TimeoutExpired:
-            self.fail("the login still waited after 30 s on a bus with %d free places in its queue" % free)
+            self.fail("the login still waited after 30 s " + what)
         with open(report) as f:
             r = Login(proc.returncode, f.read(), [], b"", time.monotonic() - started)
         self.assertEqual(r.status, 0)
         self.assertNotEqual(r.opened, PAM_SUCCESS)
         return r
+
+    def login_on_a_bus_that(self, does, environ=None):
+        """A login whose bus is does(listener), which runs in a thread."""
+        d = tempfile.mkdtemp(prefix="slpam-h", dir="/tmp")
+        self.addCleanup(shutil.rmtree, d)
+        sock = os.path.join(d, "bus")
+        listener = socket.socket(socket.AF_UNIX)
+        listener.bind(sock)
+        listener.listen(4)
+        self.addCleanup(listener.close)
+        threading.Thread(target=does, args=(listener,), daemon=True).start()
+        r = self.login_on(sock, "on a bus that %s" % does.__name__.replace("_", " "), environ)
+        self.assertEqual(len(set(r.fds)), 1, "fds leaked: %s" % r.fds)
+        return r
+
+    def test_a_bus_that_hangs_up_ends_neither_the_login_nor_its_process(self):
+        # At the probe, whose first write then finds a broken pipe, or
+        # while the probe waits for the answer; and at libdbus's
+        # connection.
+        def hangs_up(listener):
+            for _ in range(2):
+                listener.accept()[0].close()
+
+        def hangs_up_later(listener):
+            for _ in range(2):
+                c = listener.accept()[0]
+                c.recv(64)
+                time.sleep(0.3)
+                c.close()
+
+        shim = ":".join(Memory.PRELOAD + [os.path.join(BUILD, "getpw_shim.so")])
+        for does, environ in ((hangs_up, {"LD_PRELOAD": shim, "SLPAM_CONNECT_PAUSE": "300"}),
+                              (hangs_up_later, {})):
+            r = self.login_on_a_bus_that(does, environ)
+            self.assertLess(r.seconds, 5, "%.1f s on a connection that was closed" % r.seconds)
+
+    def test_a_bus_that_stops_half_way_has_ten_seconds_in_all(self):
+        # From the probe to Hello. The wedged bus of the test above does not
+        # get past the probe.
+        held = []
+
+        def probe(listener, after):
+            c = listener.accept()[0]
+            c.recv(64)
+            time.sleep(after)
+            c.sendall(b"REJECTED EXTERNAL\r\n")
+            held.append(c)
+            held.append(listener.accept()[0])
+            return held[-1]
+
+        def does_not_authenticate(listener):
+            probe(listener, 4)
+
+        def does_not_answer_hello(listener):
+            c = probe(listener, 0)
+            said = b""
+            for word, answer in ((b"AUTH ", b"OK " + b"0" * 32), (b"NEGOTIATE_UNIX_FD", b"AGREE_UNIX_FD"),
+                                 (b"BEGIN", b"")):
+                while word not in said:
+                    said += c.recv(512)
+                if answer:
+                    c.sendall(answer + b"\r\n")
+
+        for does in (does_not_authenticate, does_not_answer_hello):
+            r = self.login_on_a_bus_that(does)
+            self.assertGreater(r.seconds, 9, does.__name__)
+            self.assertLess(r.seconds, 13, does.__name__)
+        for c in held:
+            c.close()
 
     def test_a_bus_whose_queue_is_full_does_not_hold_the_login(self):
         # The ten seconds above bound the handshake, not libdbus's connect(),
@@ -1624,6 +1806,12 @@ class NotTrusted(Case):
             r = self.login(options=options, tty=":7393", capture_log=True)
             self.assertEqual(r.opened, PAM_SUCCESS)
             self.assertEqual("@/tmp/.X11-unix/X7393" in r.connects, asked, (options, r.connects))
+
+    def test_no_x_server_is_asked_about_another_seat(self):
+        # A VT is seat0's, and the answer would move the session there.
+        r = self.login(tty=":7393", pamenv=["XDG_SEAT=seat1"], capture_log=True)
+        self.assertEqual(r.called("CreateSessionWithPIDFD")[0]["seat"], "seat1")
+        self.assertNotIn("@/tmp/.X11-unix/X7393", r.connects)
 
     def test_an_x_peer_with_no_vt_gives_no_seat(self):
         # The peer is this very process: the right uid, and a controlling
@@ -2456,6 +2644,12 @@ class Varlink(Case):
         self.assertEqual(create["parameters"]["ExtraDeviceAccess"], ["render", "webcam"])
         self.assertEqual(r.env["XDG_SESSION_EXTRA_DEVICE_ACCESS"], "render::webcam")
 
+    def test_a_device_list_that_is_not_text_is_not_sent(self):
+        for value in (b"vid\neo", b"vid\xffeo"):
+            r = self.login(varlink="ok", pamenv=[b"XDG_SESSION_EXTRA_DEVICE_ACCESS=" + value])
+            self.assertEqual((r.status, r.opened), (0, PAM_SUCCESS))
+            self.assertNotIn("ExtraDeviceAccess", r.called("varlink.CreateSession")[0]["parameters"])
+
     def test_a_refused_device_list_does_not_cost_the_session(self):
         # pam_systemd fails the login here; the list is an extra, and may
         # come from a lax stack: the session is registered without it.
@@ -2495,10 +2689,12 @@ class Varlink(Case):
         # cannot have created a session, and D-Bus cannot create a second.
         # This one stays, as slinit-logind does when it is at its limit of
         # connections: D-Bus at once, not after a wait for its successor.
-        r = self.login(varlink="unread")
+        r = self.login(varlink="unread", capture_log=True)
         self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
         self.assertEqual(r.called("varlink.CreateSession"), [])
         self.assertEqual(len(r.called("CreateSessionWithPIDFD")), 1)
+        # The second time it does this it has not gone, and is not tried again.
+        self.assertEqual(r.connects.count(BUS.varlink), 2)
         self.assertEqual(r.env["XDG_SESSION_ID"], "c7")
         self.assertLess(r.seconds, 5)
 
@@ -2520,8 +2716,13 @@ class Varlink(Case):
     def test_the_daemon_that_comes_back_may_have_no_varlink(self):
         for mode in ("dies", "stops"):
             with self.subTest(mode):
-                r = self.login(varlink=mode, then=(0, None))
+                r = self.login(varlink=mode, then=(0, None), capture_log=True)
                 self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+                # A look at the bus is a second at most, whatever is asked.
+                asked = [ms for name, ms in r.timeouts if name == "GetConnectionUnixProcessID"]
+                self.assertTrue(asked)
+                for ms in asked:
+                    self.assertTrue(0 < ms <= 1000, asked)
                 self.assertEqual([c["call"] for c in r.calls], ["CreateSessionWithPIDFD", "ReleaseSession"])
                 self.assertLess(r.seconds, 7, "waited for a Varlink socket with the daemon there")
                 self.assertEqual(len(set(r.fds)), 1, "fds leaked: %s" % r.fds)
