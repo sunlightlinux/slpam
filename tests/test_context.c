@@ -662,6 +662,7 @@ static void test_area_runtime(void)
         char dir[] = "/tmp/slpam-areas-XXXXXX", *got = NULL;
         const uid_t other = geteuid() == 0 ? 65534 : geteuid();
         struct stat st;
+        int r;
 
         if (mkdtemp(dir) == NULL || chdir(dir) < 0) {
                 printf("FAIL no directory for areas: %s\n", strerror(errno));
@@ -703,8 +704,10 @@ static void test_area_runtime(void)
         /* Without root a directory cannot be given away. */
         expect_int("fixture", geteuid() != 0 || (chmod(".", 0777) == 0 && seteuid(65534) == 0), 1);
         expect_int("fixture", mkdir("e", 0755), 0);
-        expect_int("a directory that cannot be handed over", slpam_area_runtime("e", "work", 65533, getgid(), &got),
-                   -EPERM);
+        /* EINVAL is the kernel's answer in a user namespace where that
+         * uid has no mapping, as in a package build. */
+        r = slpam_area_runtime("e", "work", 65533, getgid(), &got);
+        expect_int("a directory that cannot be handed over", r == -EPERM || r == -EINVAL, 1);
         expect_int("fixture", seteuid(getuid()), 0);
         (void) prctl(PR_SET_DUMPABLE, 1);
         expect_int("nothing left of it, nor of any", system("test -z \"$(ls -A e; find . -name '.#*')\""), 0);
