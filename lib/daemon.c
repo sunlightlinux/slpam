@@ -499,8 +499,7 @@ static int vsock_address(const char *s, int type, struct sl_notify_addr *ret)
         };
         const char *colon = strchr(s, ':');
         uint32_t cid = SL_VSOCK_ANY, port;
-        char word[32];
-        size_t l;
+        char *word;
         int r;
 
         if (!colon)
@@ -510,19 +509,19 @@ static int vsock_address(const char *s, int type, struct sl_notify_addr *ret)
                 return r;
         if (port == SL_VSOCK_ANY)
                 return -EINVAL;
-        l = (size_t)(colon - s);
-        if (l == 0 || l >= sizeof(word))
+        if (colon == s)
                 return -EINVAL;
-        memcpy(word, s, l);
-        word[l] = '\0';
+        word = strndup(s, (size_t)(colon - s));
+        if (!word)
+                return -ENOMEM;
         for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
                 if (strcmp(word, names[i].name) == 0)
                         cid = names[i].cid;
-        if (cid == SL_VSOCK_ANY && strcmp(word, "any") != 0 && strcmp(word, "-1") != 0) {
+        if (cid == SL_VSOCK_ANY && strcmp(word, "any") != 0 && strcmp(word, "-1") != 0)
                 r = vsock_number(word, &cid);
-                if (r < 0)
-                        return r;
-        }
+        free(word);
+        if (r < 0)
+                return r;
         /* An address to listen on, not one to send to. */
         if (cid == SL_VSOCK_ANY)
                 return -EINVAL;
