@@ -843,8 +843,10 @@ class Registration(Case):
     def test_three_hundred_logins_do_not_grow_the_heap(self):
         # -z nodelete is what this guards. Without it every pam_end()
         # unloaded libdbus and orphaned its process-wide state: about
-        # 4.8 kB a login.
-        r = self.login(args=["--cycles", "300"])
+        # 4.8 kB a login. malloc's per-thread cache is off: mallinfo2()
+        # counts what was freed into it as in use, and how full it is after
+        # 100 logins depends on how the bus's messages happened to arrive.
+        r = self.login(args=["--cycles", "300"], environ={"GLIBC_TUNABLES": "glibc.malloc.tcache_count=0"})
         self.assertEqual(r.status, 0)
         if Memory.KIND:
             # The logins ran, and what they leaked is in the report.
@@ -852,7 +854,8 @@ class Registration(Case):
         if not r.heap:
             self.skipTest("no mallinfo2 on this libc")
         self.assertEqual(sorted(r.heap), [0, 100, 200, 300])
-        self.assertLess(r.heap[300] - r.heap[100], 16 * 1024,
+        # The least a login can leave is malloc's smallest chunk, 32 bytes.
+        self.assertLess(r.heap[300] - r.heap[100], 200 * 32,
                         "heap grew from %d to %d bytes over 200 logins" % (r.heap[100], r.heap[300]))
 
 
