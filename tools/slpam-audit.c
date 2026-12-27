@@ -60,7 +60,7 @@
 #define HEAD (64 << 10)     /* bytes looked at of a larger shared object */
 #define MAX_NEEDS 100       /* libraries one shared object may name */
 #define MAX_LIBRARIES 200   /* and all of those, with what they need */
-#define MAX_EFFORT 10000000 /* about microseconds, for the whole run: a full system takes some thousands */
+#define MAX_EFFORT 10000000 /* units of work for the whole run, some tenths of a microsecond to a few: spend() */
 #define MAX_TOKENS 256      /* words on one line; more is reported, not dropped silently */
 
 enum level { NOTE, WARNING, ERROR };
@@ -254,8 +254,15 @@ static void put_text(FILE *f, const char *s, size_t n)
         const unsigned char *p = (const unsigned char *) s, *end = p + n;
 
         while (p < end) {
-                size_t k = utf8_len(p);
+                const unsigned char *plain = p;
+                size_t k;
 
+                while (p < end && *p >= 0x20 && *p < 0x7f)
+                        p++;
+                fwrite(plain, 1, (size_t) (p - plain), f);
+                if (p == end)
+                        break;
+                k = utf8_len(p);
                 if (k == 0 || (size_t) (end - p) < k || *p < 0x20 || *p == 0x7f) {
                         fprintf(f, "\\x%02x", *p++);
                         continue;
@@ -396,7 +403,7 @@ static FILE *fopen_in_root(const char *path)
                 errno = EFBIG;
                 return NULL;
         }
-        spend((unsigned long) st.st_size / 512);
+        spend((unsigned long) st.st_size / 128);
         f = fdopen(fd, "r");
         if (f == NULL) {
                 /* close() may set errno, and the caller reports fdopen()'s. */
@@ -1743,9 +1750,19 @@ static int same_target(const void *a, const void *b)
 
 static void add_target(const struct pamline *l, bool missing)
 {
+        static char *last, *last_path;  /* most lines are in the file of the one before */
         struct target key, *t, **seen;
-        char *path = resolved(l->file);
+        char *path;
 
+        /* For each line there is a finding to print and a hunk or a part of one. */
+        spend(5);
+        if (last == NULL || strcmp(last, l->file) != 0) {
+                free(last);
+                free(last_path);
+                last = xstrdup(l->file);
+                last_path = resolved(l->file);
+        }
+        path = last_path != NULL ? xstrdup(last_path) : NULL;
         if (path == NULL) {
                 report(l->file, l->lineno, NULL, WARNING,
                        "cannot tell which file this is; change %s here by hand", l->module);
@@ -3433,6 +3450,13 @@ int main(int argc, char **argv)
         if (migrating) {
                 out = stderr;
                 quiet = true;
+                /*
+                 * It is unbuffered, and a report is many small pieces. exit() writes what is left.
+                 * The buffer is ours, since musl makes none.
+                 */
+                static char buffer[1 << 16];
+
+                setvbuf(stderr, buffer, _IOFBF, sizeof(buffer));
         }
 
         if (strcmp(root, "/") != 0) {
