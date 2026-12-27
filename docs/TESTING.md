@@ -358,7 +358,7 @@ to `main` (and by hand, `workflow_dispatch`). Its jobs:
 
 | Job | Runs |
 |---|---|
-| `build` (gcc, clang) | the build with `-Werror`, `make check`, `test`, `test-audit`, `test-san`, `check-lib`, `test-lib`, then the build and `install` the way a packager passes `CFLAGS` and `LDFLAGS` |
+| `build` (gcc, clang) | the build with `-Werror`, `make check`, `test`, `test-audit`, `test-san`, `check-lib`, `test-lib`, `test-build`, then the build and `install` the way a packager passes `CFLAGS` and `LDFLAGS` |
 | `static-analysis` | clang's `scan-build --status-bugs`, `gcc -fanalyzer -Werror`, `make lint-man` |
 | `e2e` | `make e2e` as the runner's user, then as root (the capability cases); `make e2e-san` and `make e2e-faults` as root |
 | `real-daemon` | the e2e cases against slinit-logind built from `SLINIT_TAG`, with `SLPAM_E2E_LIMITS=1`; `tests/integration/container.sh`; `tests/integration/pam-elogind.sh` |

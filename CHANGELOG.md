@@ -252,6 +252,9 @@ reach all three outputs.
 - `CPPFLAGS` reaches the module, the library and `slpam-audit`, and
   `LDFLAGS` the last two as well. A `-D_FORTIFY_SOURCE` set there was
   dropped.
+- A `_FORTIFY_SOURCE` level set in `CPPFLAGS` is the one built with. The
+  default `CFLAGS` set level 2 after it, with a warning for each file, and
+  the build stopped under `-Werror`.
 - `make install` installs the pkg-config file 0644, whatever the umask is.
 - `make test-audit` failed as root with BusyBox's `setpriv`, which cannot
   change the user; those cases are skipped there.

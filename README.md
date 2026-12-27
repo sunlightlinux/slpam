@@ -60,7 +60,8 @@ sudo make install    # module, slpam-audit, libslinit-login, the manual pages, N
 `slpam-audit`. A `CFLAGS` of your own, on make's command line or in the
 environment, replaces the default one, hardening flags included
 (`-fstack-protector-strong -fstack-clash-protection -D_FORTIFY_SOURCE=2`):
-pass those again if you want them.
+pass those again if you want them. A `_FORTIFY_SOURCE` level (or `-U`) in
+`CPPFLAGS` replaces the default level 2.
 
 `make install-elogind-compat` also links `libelogind.so.0` to
 `libslinit-login.so.0`, for programs already built against libelogind.

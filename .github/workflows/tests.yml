@@ -80,6 +80,9 @@ jobs:
       - name: libslinit-login, unit tests (plain, then ASan and UBSan)
         run: make CC=${{ matrix.cc }} test-lib
 
+      - name: What the Makefile does with a caller's flags
+        run: make CC=${{ matrix.cc }} test-build
+
       # v1.10.0 shipped with this broken. xbps-src passes CFLAGS and
       # LDFLAGS on make's command line, a command-line variable discards a
       # plain `+=`, and the module's own flags — -fPIC, -shared, the

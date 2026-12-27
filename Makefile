@@ -7,7 +7,10 @@ CC      ?= cc
 PKGCONF ?= pkg-config
 
 CFLAGS  ?= -O2 -g -Wall -Wextra -Wformat=2 -Wshadow -Wstrict-prototypes \
-           -fstack-protector-strong -fstack-clash-protection -D_FORTIFY_SOURCE=2
+           -fstack-protector-strong -fstack-clash-protection $(FORTIFY_DEFAULT)
+# The default level, unless the caller's CPPFLAGS has a say (a level of its
+# own, or -U): CFLAGS comes after CPPFLAGS and would redefine it.
+FORTIFY_DEFAULT = $(if $(findstring _FORTIFY_SOURCE,$(CPPFLAGS)),,-D_FORTIFY_SOURCE=2)
 # What the caller put in LDFLAGS, taken before the module's own are added:
 # the library and slpam-audit get these and none of the module's.
 USER_LDFLAGS := $(LDFLAGS)
@@ -161,6 +164,10 @@ check-lib: $(LIB)
 	if [ "$$got" != "libc " ]; then echo "needs '$$got', want 'libc '" >&2; exit 1; fi; \
 	echo "needs exactly: $$got"
 
+
+# What the Makefile does with a caller's flags (tests/build/flags.sh).
+test-build:
+	MAKE='$(MAKE)' CC='$(CC)' tests/build/flags.sh
 
 # Fixture trees under tests/audit, each with the findings it must produce.
 test-audit: $(AUDIT)
@@ -411,4 +418,4 @@ clean:
 	rm -rf tests/fuzz/corpus
 	rm -rf tests/e2e/_build tests/e2e/__pycache__
 
-.PHONY: all audit check check-lib lib test-lib install-elogind-compat fuzz fuzz-gcc integration test test-san test-audit e2e e2e-san e2e-valgrind e2e-faults soak bench install lint-man clean
+.PHONY: all audit check check-lib lib test-lib test-build install-elogind-compat fuzz fuzz-gcc integration test test-san test-audit e2e e2e-san e2e-valgrind e2e-faults soak bench install lint-man clean
