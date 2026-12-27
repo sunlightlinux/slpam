@@ -585,20 +585,24 @@ int slpam_login1_create_session(pam_handle_t *handle, DBusConnection *conn,
 
 int slpam_login1_release_session(pam_handle_t *handle, DBusConnection *conn, const char *id)
 {
-        DBusMessage *m, *reply;
+        DBusMessage *m, *reply = NULL;
         DBusError err;
 
-        m = dbus_message_new_method_call(SLPAM_LOGIN1_DEST, SLPAM_LOGIN1_PATH, SLPAM_LOGIN1_IFACE,
-                                         "ReleaseSession");
-        if (m == NULL || !dbus_message_append_args(m, DBUS_TYPE_STRING, &id, DBUS_TYPE_INVALID)) {
+        dbus_error_init(&err);
+        /* Once more when memory ran out: a session not released here lasts as long as this process. */
+        for (int attempt = 0; attempt < 2; attempt++) {
+                dbus_error_free(&err);
+                m = dbus_message_new_method_call(SLPAM_LOGIN1_DEST, SLPAM_LOGIN1_PATH, SLPAM_LOGIN1_IFACE,
+                                                 "ReleaseSession");
+                if (m != NULL && dbus_message_append_args(m, DBUS_TYPE_STRING, &id, DBUS_TYPE_INVALID))
+                        reply = dbus_connection_send_with_reply_and_block(conn, m, SLPAM_CALL_TIMEOUT_MS, &err);
+                else
+                        dbus_set_error_const(&err, DBUS_ERROR_NO_MEMORY, "out of memory");
                 if (m != NULL)
                         dbus_message_unref(m);
-                pam_syslog(handle, LOG_ERR, "out of memory building ReleaseSession");
-                return PAM_BUF_ERR;
+                if (!dbus_error_has_name(&err, DBUS_ERROR_NO_MEMORY))
+                        break;
         }
-        dbus_error_init(&err);
-        reply = dbus_connection_send_with_reply_and_block(conn, m, SLPAM_CALL_TIMEOUT_MS, &err);
-        dbus_message_unref(m);
         if (reply == NULL) {
                 char esc[128];
 

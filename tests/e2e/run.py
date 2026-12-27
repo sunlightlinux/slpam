@@ -2751,6 +2751,11 @@ class FailedCalls(Case):
                   mode="fifoexisting")
 
 
+    def test_memory_runs_out_for_the_release_itself(self):
+        for call in ("dbus_message_append_args", "dbus_connection_send_with_reply_and_block"):
+            self.each(call, self.released, mode="badid", mock_env={"MOCK_ID": "c-7"})
+
+
 @unittest.skipUnless(os.environ.get("SLPAM_E2E_FAULTS") == "1", "make e2e-faults only")
 class Faults(Case):
     """Every call of the module's that faults.c can fail, failed in turn, on
