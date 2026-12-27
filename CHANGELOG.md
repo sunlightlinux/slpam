@@ -208,6 +208,8 @@ reach all three outputs.
 - A session made over Varlink stayed registered, until the login process
   ended, when there was no memory for the `ReleaseSession` call. It is
   released over D-Bus then, at logout too.
+- A login with no file descriptor left for the one in a D-Bus
+  `CreateSession` reply failed without releasing the session.
 - `area=` with a name that cannot be a directory's was logged as ignored
   but still turned off the record's `defaultArea`.
 - A user record's `matchMachineId` and `matchNotMachineId` written as a

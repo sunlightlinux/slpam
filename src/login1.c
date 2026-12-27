@@ -455,6 +455,30 @@ static DBusMessage *call_create(pam_handle_t *handle, DBusConnection *conn,
         return reply;
 }
 
+/*
+ * The id in a CreateSession reply, and whether the session existed before,
+ * without the file descriptor between them: that is the one thing
+ * dbus_message_get_args() makes a copy of, and so can fail for. NULL when it
+ * is not such a reply.
+ */
+static const char *reply_session_id(DBusMessage *reply, dbus_bool_t *existing)
+{
+        const char *id = NULL;
+        DBusMessageIter it;
+        int type;
+
+        if (!dbus_message_has_signature(reply, "soshusub"))
+                return NULL;
+        dbus_message_iter_init(reply, &it);
+        dbus_message_iter_get_basic(&it, &id);
+        while ((type = dbus_message_iter_get_arg_type(&it)) != DBUS_TYPE_INVALID) {
+                if (type == DBUS_TYPE_BOOLEAN)
+                        dbus_message_iter_get_basic(&it, existing);
+                dbus_message_iter_next(&it);
+        }
+        return id;
+}
+
 int slpam_login1_create_session(pam_handle_t *handle, DBusConnection *conn,
                                 struct slpam_context *c, uid_t uid,
                                 const struct slpam_property *props, size_t n_props,
@@ -487,6 +511,11 @@ int slpam_login1_create_session(pam_handle_t *handle, DBusConnection *conn,
                                    DBUS_TYPE_INVALID)) {
                 pam_syslog(handle, LOG_ERR, "cannot parse the CreateSession reply: %s", err.message);
                 dbus_error_free(&err);
+                /* Nobody else knows the session exists: release it now. */
+                existing = false;
+                id = reply_session_id(reply, &existing);
+                if (!existing && slpam_session_id_releasable(id))
+                        (void) slpam_login1_release_session(handle, conn, id);
                 dbus_message_unref(reply);
                 return SLPAM_CREATE_FAILED;
         }

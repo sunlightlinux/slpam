@@ -2742,6 +2742,15 @@ class FailedCalls(Case):
         self.assertEqual([c["id"] for c in r.called("ReleaseSession")], ["c9"])
 
 
+    def test_a_dbus_reply_whose_fd_cannot_be_taken(self):
+        # dbus_message_get_args() duplicates the fd, and fails when the
+        # process has no more to give.
+        self.each("dbus_message_get_args", self.released)
+        # A session that existed before is not this login's to end.
+        self.each("dbus_message_get_args", lambda r: self.assertEqual(r.called("ReleaseSession"), []),
+                  mode="fifoexisting")
+
+
 @unittest.skipUnless(os.environ.get("SLPAM_E2E_FAULTS") == "1", "make e2e-faults only")
 class Faults(Case):
     """Every call of the module's that faults.c can fail, failed in turn, on
