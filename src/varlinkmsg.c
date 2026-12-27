@@ -388,8 +388,9 @@ int slpam_varlink_parse_reply(const char *text, size_t len, bool session,
         if (e == -EINVAL) {
                 const char *id = slpam_json_string(slpam_json_get(params, "Id"));
 
-                /* Out of memory, it is only not released: its leader's end ends it. */
                 lost = id != NULL ? strdup(id) : NULL;
+                if (id != NULL && lost == NULL)
+                        e = -ENOMEM;
         }
 out:
         slpam_json_free(root);

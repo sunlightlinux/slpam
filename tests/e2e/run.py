@@ -2712,6 +2712,28 @@ class Credentials(Case):
         self.assertNotIn("SHELL_PROMPT_PREFIX", r.env)
 
 
+class FailedCalls(Case):
+    """A call of the module's that fails for want of memory or of a file
+    descriptor (faults.c), where that once left a session behind. All of
+    them on every path: Faults, below."""
+
+    def each(self, call, check, **how):
+        """A login for every call of that name with that one failing, and check() on it."""
+        for n in range(1, 1000):
+            r = self.login(fault_at=n, fault_call=call, capture_log=True, **how)
+            if not r.faults:
+                self.assertGreater(n, 1, "the module never calls %s" % call)
+                return
+            with self.subTest(call=call, n=n, **how):
+                check(r)
+
+    def test_memory_runs_out_while_a_varlink_reply_is_read(self):
+        # The reply is read again: it is all there is to know the session by.
+        for varlink, calls in (("ok", ("malloc", "realloc", "strdup")), ("badruntime", ("strdup",))):
+            for call in calls:
+                self.each(call, self.released, varlink=varlink)
+
+
 @unittest.skipUnless(os.environ.get("SLPAM_E2E_FAULTS") == "1", "make e2e-faults only")
 class Faults(Case):
     """Every call of the module's that faults.c can fail, failed in turn, on

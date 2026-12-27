@@ -284,6 +284,12 @@ static int call(pam_handle_t *handle, bool debug, const char *method, const char
 
         err[0] = '\0';
         e = slpam_varlink_parse_reply(buf, end, session, rep, err, sizeof(err));
+        /*
+         * Once more, with what the first reading took free again: the reply
+         * is all there is to know a session by that may have been made.
+         */
+        if (e == -ENOMEM)
+                e = slpam_varlink_parse_reply(buf, end, session, rep, err, sizeof(err));
         if (e == -ENOMEM)
                 pam_syslog(handle, LOG_ERR, "out of memory reading the %s reply", method);
         else if (e < 0)

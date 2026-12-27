@@ -202,6 +202,9 @@ reach all three outputs.
   out inheritable and ambient. Now the others are raised and the rest is
   lowered, and the refusal is logged as before. A login that starts as root
   with every capability is not affected.
+- A login that ran out of memory while it read the `CreateSession` reply
+  over Varlink failed and left the session registered until its process
+  ended. The reply is read once more.
 - `area=` with a name that cannot be a directory's was logged as ignored
   but still turned off the record's `defaultArea`.
 - A user record's `matchMachineId` and `matchNotMachineId` written as a
