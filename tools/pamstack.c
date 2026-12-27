@@ -152,6 +152,7 @@ struct states {
 
 #define MAX_STATES 1024          /* at one line: a real stack has a handful */
 #define MAX_WORK 50000000UL      /* steps for one stack */
+#define MAX_HANDLERS (1U << 20)  /* lines of one: ten times what slpam-audit reads */
 
 struct walk {
         const struct pam_handler *h;
@@ -307,17 +308,20 @@ enum pam_verdict pam_stack_run(const struct pam_handler *h, size_t n, const stru
         struct walk w = { .h = h, .n = n, .run = run, .lines = lines };
         enum pam_verdict verdict = STACK_REFUSES;
 
+        if (n > MAX_HANDLERS)
+                return STACK_TOO_LARGE;
         w.at = calloc(n + 1, sizeof(*w.at));
         w.unit = calloc(n + 1, sizeof(*w.unit));
         w.end = calloc(n + 1, sizeof(*w.end));
         w.gave_up = w.at == NULL || w.unit == NULL || w.end == NULL;
-        for (size_t i = n; !w.gave_up && i-- > 0;) {
-                w.unit[i] = i + 1;
-                while (w.unit[i] < n && h[w.unit[i]].level > h[i].level)
-                        w.unit[i] = w.end[w.unit[i]];
-                w.end[i] = w.unit[i];
-                if (w.end[i] < n && h[w.end[i]].level == h[i].level)
-                        w.end[i] = w.end[w.end[i]];
+        /* From the last line back. */
+        for (size_t done = 0; !w.gave_up && done < n; done++) {
+                size_t i = n - 1 - done, to = i + 1;
+
+                while (to < n && h[to].level > h[i].level)
+                        to = w.end[to];
+                w.unit[i] = to;
+                w.end[i] = to < n && h[to].level == h[i].level ? w.end[to] : to;
         }
         if (!w.gave_up && n > 0) {
                 /* The stack starts at level 0, where nothing is decided. */
