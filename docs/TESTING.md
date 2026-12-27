@@ -360,7 +360,7 @@ to `main` (and by hand, `workflow_dispatch`). Its jobs:
 |---|---|
 | `build` (gcc, clang) | the build with `-Werror`, `make check`, `test`, `test-audit`, `test-san`, `check-lib`, `test-lib`, then the build and `install` the way a packager passes `CFLAGS` and `LDFLAGS` |
 | `static-analysis` | clang's `scan-build --status-bugs`, `gcc -fanalyzer -Werror`, `make lint-man` |
-| `e2e` | `make e2e` as the runner's user, then as root (the capability cases) |
+| `e2e` | `make e2e` as the runner's user, then as root (the capability cases); `make e2e-san` and `make e2e-faults` as root |
 | `real-daemon` | the e2e cases against slinit-logind built from `SLINIT_TAG`, with `SLPAM_E2E_LIMITS=1`; `tests/integration/container.sh`; `tests/integration/pam-elogind.sh` |
 | `elogind` | the e2e cases against Alpine 3.22's elogind |
 | `libelogind-differential` | `tests/lib/differential.sh` against Void's libelogind 252.39, pinned by checksum |
@@ -370,8 +370,8 @@ to `main` (and by hand, `workflow_dispatch`). Its jobs:
 | `triage` | only when a job above failed: calls `.github/workflows/ci-triage.yml`, which writes a short reading of the failed jobs' logs into the run's summary; advice, not a gate |
 
 `tests/lib/differential -p` is not run: it needs a live system. Nor is
-`make fuzz-gcc`: the `fuzz` job has clang. Nor are `make e2e-san`,
-`make e2e-valgrind` and `make e2e-faults`: run them for a change in the module (CONTRIBUTING.md).
+`make fuzz-gcc`: the `fuzz` job has clang. Nor is `make e2e-valgrind`:
+run it for a change in the module (CONTRIBUTING.md).
 
 Every job there runs on Ubuntu or Alpine. The [`Jenkinsfile`](../Jenkinsfile)
 at the root runs the gcc leg of `build` on a Sunlight build machine,

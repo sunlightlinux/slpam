@@ -205,8 +205,8 @@ tests/lib/differential.sh LIBELOGIND  # libslinit-login against libelogind, answ
 with `SLPAM_E2E_LOGIND` or `SLPAM_E2E_ELOGIND` naming a daemon, and as
 root in a privileged container, it runs the same cases against the real
 slinit-logind or elogind. Nothing touches the machine's own `/etc/pam.d`
-or bus. CI runs all of it, except `make bench`, `make soak`, `make e2e-san`,
-`make e2e-valgrind`, `make e2e-faults`, `make fuzz-gcc` (its `fuzz` job has clang) and
+or bus. CI runs all of it, except `make bench`, `make soak`,
+`make e2e-valgrind`, `make fuzz-gcc` (its `fuzz` job has clang) and
 `tests/lib/differential -p` (a live system), on every pull request and every push to `main`, with gcc and
 clang, two static analysers and on musl. None of it shows a display manager or a console
 login on a real VT. [docs/TESTING.md](docs/TESTING.md) has what each

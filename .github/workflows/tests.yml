@@ -176,6 +176,17 @@ jobs:
       - name: End-to-end tests as root
         run: sudo make e2e
 
+      # The same cases with the module, the PAM application and its helper
+      # module under ASan and UBSan: a case fails on anything they report
+      # in the login process. Then each allocation and libdbus call the
+      # module makes failing in turn. Both need gcc, which builds a shared
+      # object with its sanitizer runtime linked in.
+      - name: End-to-end tests under ASan and UBSan
+        run: sudo make e2e-san
+
+      - name: End-to-end tests with each call failing in turn
+        run: sudo make e2e-faults
+
   # The module against slinit-logind itself rather than the mock: that the
   # daemon accepts what the module sends (the pidfd, the properties array),
   # that a session ends at logout and when its leader exits, that a login
@@ -193,7 +204,7 @@ jobs:
   real-daemon:
     runs-on: ubuntu-latest
     env:
-      SLINIT_TAG: v4.11.0
+      SLINIT_TAG: v4.24.2
     steps:
       - uses: actions/checkout@v7
 
