@@ -550,7 +550,7 @@ bool sl_word_in(const char *list, const char *word)
 {
         size_t wl = strlen(word);
 
-        if (!list || wl == 0)
+        if (!list || wl == 0 || strchr(list, '\\'))
                 return false;
         for (const char *p = list; *p;) {
                 size_t len;

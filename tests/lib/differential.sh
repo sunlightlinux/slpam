@@ -158,11 +158,24 @@ ex=$tmp/ex
 mkdir -p "$ex/sessions" "$ex/users" "$ex/seats" "$ex/machines"
 printf '%s\n' UID=1000 ACTIVE=1 'DESKTOP="a\\x41"' > "$ex/sessions/escape1"
 printf '%s\n' UID=1000 ACTIVE=1 'DESKTOP="a\\q"' > "$ex/sessions/escape2"
+printf "ACTIVE_UID='%s\n1000'\nUIDS='%s\n1000'\n" '\' '\' > "$ex/seats/b1"
+printf '%s\n' "ACTIVE_UID='\\1000'" "UIDS='1000 x\\'" > "$ex/seats/b2"
+echo STATE=active > "$ex/users/1000"
 cat > "$tmp/exceptions" <<'EOF'
 < sd_session_get_desktop(escape1) = 0 "aA"
 > sd_session_get_desktop(escape1) = 0 "a\x41"
 < sd_session_get_desktop(escape2) = -22
 > sd_session_get_desktop(escape2) = 0 "a\q"
+< sd_uid_is_on_seat(0, 0, b2) = -22
+> sd_uid_is_on_seat(0, 0, b2) = 0
+< sd_uid_is_on_seat(1000, 0, b2) = 1
+> sd_uid_is_on_seat(1000, 0, b2) = 0
+< sd_uid_is_on_seat(1000, 1, b2) = 1
+> sd_uid_is_on_seat(1000, 1, b2) = 0
+< sd_uid_is_on_seat(54321, 0, b2) = -22
+> sd_uid_is_on_seat(54321, 0, b2) = 0
+< sd_uid_is_on_seat(7, 0, b2) = -22
+> sd_uid_is_on_seat(7, 0, b2) = 0
 EOF
 # Those that are refused: NAME ERROR of each.
 printf 'UID=1000\nUID=1002\nACTIVE=0\nACTIVE=1\nSTATE=closing\n' > "$ex/sessions/twice"

@@ -70,6 +70,9 @@ int sl_strv_split(const char *s, char ***ret, size_t *ret_n);
 /* Drops later duplicates in place; the new length. */
 size_t sl_strv_uniq(char **l);
 void sl_strv_free(char **l);
+/* Whether word is one of list's, split on whitespace. A list with a
+ * backslash has none: libelogind takes the escapes out, so that one before
+ * a blank joins two words, and no logind writes any. */
 bool sl_word_in(const char *list, const char *word);
 
 bool sl_session_id_valid(const char *id);

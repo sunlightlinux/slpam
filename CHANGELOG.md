@@ -325,6 +325,9 @@ For packagers: `CPPFLAGS` and `LDFLAGS` now reach all three outputs, and
   `sd_session_is_active()` and `sd_uid_is_on_seat()` say no,
   `sd_session_is_remote()` yes and `sd_uid_get_state()` `offline`; every
   other call fails.
+- `libslinit-login`: `sd_uid_is_on_seat()` is 0 for a seat whose uid list
+  has a backslash in it. One before a line break in quotes made the word
+  after it a uid of its own, which it is not to libelogind.
 - **`libslinit-login`: the owner of a process outside the caller's cgroup
   namespace is no longer read from a file outside
   `/run/systemd/sessions`.** A cgroup or seat name with `..` in it is

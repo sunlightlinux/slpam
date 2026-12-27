@@ -477,6 +477,9 @@ static void test_parsers(void)
         CHECK(sl_word_in("1 22 333", "22"));
         CHECK(!sl_word_in("1 22 333", "2"));
         CHECK(!sl_word_in(NULL, "2"));
+        CHECK(!sl_word_in("\\\n22", "22"));
+        CHECK(!sl_word_in("22 1\\", "22"));
+        CHECK(!sl_word_in("\\22", "22"));
 }
 
 /* --- sd-login ----------------------------------------------------------- */
