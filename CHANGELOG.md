@@ -2,7 +2,19 @@
 
 ## Unreleased
 
-What an upgrade will change in the module: a login from `127.0.0.1` or
+## 1.17.0 — 2026-12-27
+
+A minor release that makes the module, the library and `slpam-audit`
+stricter about what they trust. A login whose session cannot be used, or
+whose memory or descriptors ran out, no longer leaves that session at the
+login daemon; a user record whose uid cannot be checked only restricts;
+the kernel refusing one capability does not keep the others from being
+lowered. `libslinit-login` sends `sd_notify()` over `AF_VSOCK`, reads
+login records as libelogind does, and a record no login daemon wrote can
+no longer read as "active" to polkit. `slpam-audit` judges a stack as the
+system's own libpam walks it, and holds against a hostile `--root` tree.
+
+What an upgrade changes in the module: a login from `127.0.0.1` or
 `::1` is registered as remote. A session opened through the PAM service
 `systemd-user` is of class `manager` or `manager-early`, with no
 terminal. The Varlink socket is used only when root, or the module's own
