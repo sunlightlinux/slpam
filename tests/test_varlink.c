@@ -27,6 +27,8 @@ static int failures, checks;
         } \
 } while (0)
 
+#define RELEASE_START "{\"method\":\"io.systemd.Login.ReleaseSession\",\"parameters\":{\"Id\":\""
+
 /* The message without its NUL, which must be the last byte and counted. */
 static void expect_message(char *msg, size_t len, const char *want, const char *what)
 {
@@ -86,13 +88,34 @@ static void test_create_request(void)
 
         /* Escaping: a string that slipped past slpam_utf8 stays one string. */
         c = (struct slpam_context) { .type = "tty", .session_class = "user",
-                                     .desktop = "a\"b\\c\n\x01\x7f\xc3\xa9" };
+                                     .desktop = "a\"b\\c\n\x01\x1f\x7f\xc3\xa9" };
         m = slpam_varlink_create_request(&c, 1, &bare, NULL, &len);
         expect_message(m, len,
                        "{\"method\":\"io.systemd.Login.CreateSession\",\"parameters\":{\"UID\":1,"
                        "\"PID\":{\"pid\":42},\"Type\":\"tty\",\"Class\":\"user\","
-                       "\"Desktop\":\"a\\\"b\\\\c\\u000a\\u0001\\u007f\xc3\xa9\",\"Remote\":false}}",
+                       "\"Desktop\":\"a\\\"b\\\\c\\u000a\\u0001\\u001f\\u007f\xc3\xa9\",\"Remote\":false}}",
                        "escaping");
+}
+
+/* A message is a string at every length its buffer grows at (test-san sees the byte after it). */
+static void test_message_lengths(void)
+{
+        char id[1200];
+
+        for (size_t n = 1; n < sizeof(id); n++) {
+                size_t len = 0;
+                char *m;
+
+                memset(id, 'a', n);
+                id[n] = '\0';
+                m = slpam_varlink_release_request(id, &len);
+                checks++;
+                if (m == NULL || len != strlen(m) + 1 || len != strlen(RELEASE_START "\"}}") + n + 1) {
+                        printf("FAIL %s:%d: an id of %zu bytes makes %zu\n", __FILE__, __LINE__, n, len);
+                        failures++;
+                }
+                free(m);
+        }
 }
 
 static void test_release_request(void)
@@ -119,6 +142,13 @@ static void test_boot_id(void)
         EXPECT(!slpam_varlink_boot_id("0123abcd-89ab-cdef-0123-456789abcdef0", out), "long");
         EXPECT(!slpam_varlink_boot_id("0123abcd-89ab-cdef-0123-456789abcdef\n\n", out), "two newlines");
         EXPECT(!slpam_varlink_boot_id("", out), "empty");
+        EXPECT(!slpam_varlink_boot_id("0123abcd-89ab-cdef-0123-456789abcdeG", out), "not hex, upper case");
+        for (size_t i = 8; i <= 23; i += 5) {
+                char id[] = "0123abcd-89ab-cdef-0123-456789abcdef";
+
+                id[i] = '0';
+                EXPECT(!slpam_varlink_boot_id(id, out), "a digit for the dash: %s", id);
+        }
         EXPECT(strcmp(out, "unchanged") == 0, "a refused id changed out: %s", out);
 }
 
@@ -159,6 +189,8 @@ static void test_session_reply(void)
                 "{\"parameters\":{\"Id\":\"c3\",\"UID\":1}}",
                 "{\"parameters\":{\"Id\":\"c3\",\"RuntimePath\":\"run/user\",\"UID\":1}}",
                 "{\"parameters\":{\"Id\":\"c3\",\"RuntimePath\":\"/r\\n\",\"UID\":1}}",
+                "{\"parameters\":{\"Id\":\"c3\",\"RuntimePath\":\"/r\\u001f\",\"UID\":1}}",
+                "{\"parameters\":{\"Id\":\"c3\",\"RuntimePath\":\"/r\\u007f\",\"UID\":1}}",
                 "{\"parameters\":{\"Id\":\"c3\",\"RuntimePath\":\"/r\"}}",
                 "{\"parameters\":{\"Id\":\"c3\",\"RuntimePath\":\"/r\",\"UID\":-1}}",
                 "{\"parameters\":{\"Id\":\"c3\",\"RuntimePath\":\"/r\",\"UID\":4294967295}}",
@@ -213,6 +245,9 @@ static void test_errors(void)
         EXPECT(parse("{\"error\":\"x.Y\",\"parameters\":{\"parameter\":7}}", true, &r) == 0 && r.parameter == NULL,
                "a parameter that is not a string is not one");
         slpam_varlink_reply_clear(&r);
+        EXPECT(parse("{\"error\":\"x.Y\",\"parameters\":{\"parameter\":\"Cl\\nass\"}}", true, &r) == 0 &&
+               r.parameter == NULL, "nor one with a newline, which goes to the log");
+        slpam_varlink_reply_clear(&r);
         EXPECT(parse("{\"error\":\"x.Y\",\"parameters\":null}", false, &r) == 0, "null parameters");
         slpam_varlink_reply_clear(&r);
         EXPECT(parse("{\"error\":\"\"}", true, &r) == -EINVAL, "an empty error name");
@@ -223,6 +258,10 @@ static void test_errors(void)
         slpam_varlink_reply_clear(&r);
         EXPECT(parse("{\"parameters\":{}}", false, &r) == 0 && r.error == NULL, "empty parameters");
         slpam_varlink_reply_clear(&r);
+        /* Nothing is asked of it, but that it is a reply. */
+        EXPECT(parse("[]", false, &r) == -EINVAL, "an array for a reply to a release");
+        EXPECT(parse("{\"parameters\":[]}", false, &r) == -EINVAL, "an array for its parameters");
+        EXPECT(parse("{\"continues\":true}", false, &r) == -EINVAL, "one that goes on");
 }
 
 static void test_size(void)
@@ -256,12 +295,29 @@ static void test_session_id(void)
         EXPECT(slpam_session_id_releasable("c-1") && slpam_session_id_releasable("selfie") &&
                !slpam_session_id_releasable("") && !slpam_session_id_releasable(NULL) &&
                !slpam_session_id_releasable("self") && !slpam_session_id_releasable("auto"), "ids to release");
+
+        /* ASCII letters and digits, and no byte beside them; 64 of them, and 255 to release. */
+        for (int c = 1; c < 256; c++) {
+                char id[] = { 'c', (char) c, '\0' };
+                bool want = strchr("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ", c) != NULL;
+
+                EXPECT(slpam_varlink_session_id_ok(id) == want, "byte %#x in an id", (unsigned) c);
+        }
+        for (size_t n = 63; n <= 257; n++) {
+                char id[258];
+
+                memset(id, 'c', n);
+                id[n] = '\0';
+                EXPECT(slpam_varlink_session_id_ok(id) == (n <= 64), "an id of %zu bytes", n);
+                EXPECT(slpam_session_id_releasable(id) == (n <= 255), "an id of %zu bytes, to release", n);
+        }
 }
 
 int main(void)
 {
         test_create_request();
         test_release_request();
+        test_message_lengths();
         test_boot_id();
         test_session_reply();
         test_errors();

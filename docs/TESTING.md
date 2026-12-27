@@ -23,7 +23,11 @@ reply case for every rule the header gives.
 `unixsock.c`, and to `varlink.c` on a daemon's replies, on the running
 kernel. That the kernel refuses them needs Linux 6.16; on an older one
 the program says that part is skipped, and checks that the descriptors
-are closed when the reply is read. To run it on another machine's kernel,
+are closed when the reply is read. It also puts `varlink.c` in front of
+daemons that misbehave (silent, hung up, another user's, one that takes no
+call) and checks what is made of each, and the wait, on a clock of its own
+that skips ahead when nothing comes. The cases about another user's daemon
+need root. To run it on another machine's kernel,
 build it static and copy it there (it needs only a directory to write in,
 `TMPDIR` or `/tmp`):
 
