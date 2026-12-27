@@ -18,13 +18,15 @@
  * SLPAM_STOPPED=sent:METHOD or polled:METHOD is a login process that was
  * stopped for a minute and more in that D-Bus call, just after it was sent or
  * just after poll() said that there is something to read, while the reply
- * came.
+ * came. With SLPAM_THIEF=METHOD another thread, as it were, takes every
+ * descriptor there is to have whenever that call waits.
  */
 
 #define _GNU_SOURCE
 
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <pwd.h>
 #include <stdarg.h>
@@ -314,10 +316,12 @@ void *dbus_connection_send_with_reply_and_block(void *conn, void *message, int t
         return reply;
 }
 
-/* The call that is waited for on a socket of its own, and what SLPAM_STOPPED does to it. */
+/* The call that is waited for on a socket of its own, and what SLPAM_STOPPED and SLPAM_THIEF do to it. */
 static struct {
         int sock;
-        bool stops;
+        bool stops, thief;
+        int taken[64];
+        size_t n;
 } waits = { .sock = -1 };
 
 static int real_poll(struct pollfd *p, nfds_t n, int ms)
@@ -364,6 +368,14 @@ int its_poll(struct pollfd *p, nfds_t n, int ms)
         const bool ours = n == 1 && waits.sock >= 0 && p->fd == waits.sock;
         int r;
 
+        /* Not when libdbus polls, just before it reads, with no time to wait. */
+        while (ours && ms > 0 && waits.thief && waits.n < 64) {
+                int fd = fcntl(waits.sock, F_DUPFD_CLOEXEC, 3);
+
+                if (fd < 0)
+                        break;
+                waits.taken[waits.n++] = fd;
+        }
         r = real_poll(p, n, ms);
         if (ours && waits.stops && r > 0) {
                 waits.stops = false;
@@ -378,7 +390,7 @@ unsigned int dbus_connection_send_with_reply(void *conn, void *message, void **p
         unsigned int (*real)(void *, void *, void **, int) = libdbus(__func__);
         unsigned int (*get_fd)(void *, int *) = libdbus("dbus_connection_get_unix_fd");
         const char *(*member)(void *) = libdbus("dbus_message_get_member");
-        const char *stopped = getenv("SLPAM_STOPPED");
+        const char *stopped = getenv("SLPAM_STOPPED"), *thief = getenv("SLPAM_THIEF");
         const char *method = stopped != NULL ? strchr(stopped, ':') : NULL;
         unsigned int r;
 
@@ -388,7 +400,8 @@ unsigned int dbus_connection_send_with_reply(void *conn, void *message, void **p
                 return r;
         waits.sock = -1;
         waits.stops = method != NULL && strcmp(method + 1, member(message)) == 0;
-        if (waits.stops)
+        waits.thief = thief != NULL && strcmp(thief, member(message)) == 0;
+        if (waits.stops || waits.thief)
                 (void) get_fd(conn, &waits.sock);
         if (waits.stops && strncmp(stopped, "sent:", 5) == 0) {
                 waits.stops = false;
@@ -397,6 +410,17 @@ unsigned int dbus_connection_send_with_reply(void *conn, void *message, void **p
         return r;
 }
 
+/* The reply is here: the other thread lets go of what it took. */
+void *dbus_pending_call_steal_reply(void *pending);
+void *dbus_pending_call_steal_reply(void *pending)
+{
+        void *(*real)(void *) = libdbus(__func__);
+
+        while (waits.n > 0)
+                close(waits.taken[--waits.n]);
+        waits.sock = -1;
+        return real(pending);
+}
 
 int connect(int fd, const struct sockaddr *sa, socklen_t len)
 {

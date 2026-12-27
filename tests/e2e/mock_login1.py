@@ -28,6 +28,7 @@ MODE is how CreateSession answers:
     badidexisting  as badid, for a session that already existed
     norelease   as ok, but ReleaseSession is refused
     silent      never answers CreateSession
+    signalled   as ok, but sends the caller a signal first, and the reply later
     othersignature  makes a session, and answers without the session fd
     nomem       as ok, but ReleaseSession answers that memory ran out
     nomemgone   the same, with the session released
@@ -82,6 +83,7 @@ import time
 
 import dbus
 import dbus.bus
+import dbus.lowlevel
 import dbus.mainloop.glib
 import dbus.service
 from gi.repository import GLib
@@ -201,10 +203,16 @@ class Manager(dbus.service.Object):
         if MODE == "denied":
             raise Error("org.freedesktop.DBus.Error.AccessDenied", "no")
 
-    @dbus.service.method(IFACE, in_signature="uhsssssussbssta(sv)",
+    @dbus.service.method(IFACE, in_signature="uhsssssussbssta(sv)", sender_keyword="sender",
                          out_signature="sosusub" if MODE == "othersignature" else "soshusub")
     def CreateSessionWithPIDFD(self, uid, pidfd, service, typ, cls, desktop, seat, vtnr, tty,
-                               display, remote, ruser, rhost, flags, props):
+                               display, remote, ruser, rhost, flags, props, sender=None):
+        if MODE == "signalled":
+            signal = dbus.lowlevel.SignalMessage("/org/freedesktop/login1", IFACE, "UserNew")
+            signal.set_destination(sender)
+            self.connection.send_message(signal)
+            self.connection.flush()
+            time.sleep(0.5)
         record("CreateSessionWithPIDFD", uid=int(uid), leader=pid_of(pidfd), service=str(service),
                type=str(typ), **{"class": str(cls)}, desktop=str(desktop), seat=str(seat),
                vtnr=int(vtnr), tty=str(tty), display=str(display), remote=bool(remote),

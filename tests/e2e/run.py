@@ -3243,6 +3243,16 @@ class Descriptors(Case):
             self.assertEqual(opened, sorted(opened), path)
             self.assertEqual((opened[0], opened[-1]), (False, True), path)
 
+    @real_nofile
+    def test_the_descriptor_for_the_reply_is_held_after_another_message_too(self):
+        # A thread that takes what there is: getpw_shim.c. The spare is given
+        # up for each message, and the first is a signal.
+        for mode in ("ok", "signalled"):
+            with self.subTest(mode=mode):
+                r = self.login(mode=mode, data=["nofile=20"], capture_log=True,
+                               environ={"SLPAM_THIEF": "CreateSessionWithPIDFD"})
+                self.assertEqual((r.status, r.opened, r.closed, r.left), (0, PAM_SUCCESS, PAM_SUCCESS, []), r.log)
+
     def test_a_daemon_that_never_answers_on_dbus_holds_the_login_25_seconds(self):
         r = self.login(mode="silent", capture_log=True)
         self.assertEqual(r.status, 0)
