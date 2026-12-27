@@ -50,7 +50,10 @@ static long long now_ms(void)
 
 /*
  * Waits for events on fd until deadline. 1 ready, 0 the deadline passed,
- * -1 with errno for anything else.
+ * -1 with errno for anything else. When the deadline has passed it still
+ * looks, without waiting: a process that was stopped, and whose poll() a
+ * signal ended, may have the reply here, with the id of a session in it.
+ * What is read or sent after that is bounded by the size of the message.
  */
 static int wait_for(int fd, short events, long long deadline)
 {
@@ -60,7 +63,7 @@ static int wait_for(int fd, short events, long long deadline)
                 int r;
 
                 if (left <= 0)
-                        return 0;
+                        return poll(&p, 1, 0) > 0;
                 r = poll(&p, 1, left > 60000 ? 60000 : (int) left);
                 if (r > 0)
                         return 1;

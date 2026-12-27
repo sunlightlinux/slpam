@@ -18,7 +18,9 @@
  * SLPAM_STOPPED=sent:METHOD or polled:METHOD is a login process that was
  * stopped for a minute and more in that D-Bus call, just after it was sent or
  * just after poll() said that there is something to read, while the reply
- * came. With SLPAM_THIEF=METHOD another thread, as it were, takes every
+ * came. Over Varlink, interrupted:METHOD is one that was stopped while it
+ * waited, and whose poll() a signal then ended; unsent:METHOD the same for a
+ * call the socket had no room for. With SLPAM_THIEF=METHOD another thread, as it were, takes every
  * descriptor there is to have whenever that call waits.
  */
 
@@ -320,6 +322,7 @@ void *dbus_connection_send_with_reply_and_block(void *conn, void *message, int t
 static struct {
         int sock;
         bool stops, thief;
+        bool varlink, unsent;
         int taken[64];
         size_t n;
 } waits = { .sock = -1 };
@@ -361,6 +364,43 @@ static void stop_until_replied(int sock)
         }
 }
 
+/* The same for a Varlink reply, which ends with a NUL. */
+static void stop_until_replied_varlink(int sock)
+{
+        const struct timespec nap = { .tv_nsec = 5 * 1000000L };
+        char buf[4096];
+
+        for (;;) {
+                ssize_t n = recv(sock, buf, sizeof(buf), MSG_PEEK | MSG_DONTWAIT);
+
+                if (n > 0 && memchr(buf, '\0', (size_t) n) != NULL)
+                        break;
+                (void) real_nanosleep(&nap, NULL);
+        }
+        its_clock.lost += 60 * 1000000000LL;
+}
+
+ssize_t send(int fd, const void *buf, size_t len, int flags)
+{
+        ssize_t (*real)(int, const void *, size_t, int) = dlsym(RTLD_NEXT, "send");
+        const char *stopped = getenv("SLPAM_STOPPED");
+        const char *method = stopped != NULL ? strchr(stopped, ':') : NULL;
+        static bool done;
+
+        /* The method's name with its interface, which no D-Bus message has in it. */
+        if (method == NULL || done || strncmp(method + 1, "io.systemd.", 11) != 0 ||
+            memmem(buf, len, method + 1, strlen(method + 1)) == NULL)
+                return real(fd, buf, len, flags);
+        done = true;
+        waits.sock = fd;
+        waits.stops = waits.varlink = true;
+        waits.unsent = strncmp(stopped, "unsent:", 7) == 0;
+        if (!waits.unsent)
+                return real(fd, buf, len, flags);
+        errno = EAGAIN;
+        return -1;
+}
+
 /* By another name: libc declares that poll() only writes to p, and gcc warns of reading it. */
 int its_poll(struct pollfd *p, nfds_t n, int ms) __asm__("poll");
 int its_poll(struct pollfd *p, nfds_t n, int ms)
@@ -375,6 +415,15 @@ int its_poll(struct pollfd *p, nfds_t n, int ms)
                 if (fd < 0)
                         break;
                 waits.taken[waits.n++] = fd;
+        }
+        if (ours && waits.stops && waits.varlink) {
+                waits.stops = waits.varlink = false;
+                if (waits.unsent)
+                        its_clock.lost += 60 * 1000000000LL;
+                else
+                        stop_until_replied_varlink(waits.sock);
+                errno = EINTR;
+                return -1;
         }
         r = real_poll(p, n, ms);
         if (ours && waits.stops && r > 0) {

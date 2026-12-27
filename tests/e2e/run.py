@@ -3217,6 +3217,21 @@ class Stopped(Case):
     def test_a_session_released_meanwhile_is_released(self):
         self.stopped("ReleaseSession")
 
+    def test_the_same_over_varlink(self):
+        # poll() is ended by a signal the process handles: the kernel does
+        # not start it again by itself then. unsent: before the call is out,
+        # when giving up is no loss but the wrong thing to say of the daemon.
+        for at in ("interrupted", "unsent"):
+            for method in ("CreateSession", "ReleaseSession"):
+                with self.subTest(at=at, method=method):
+                    r = self.login(varlink="ok", capture_log=True,
+                                   environ={"SLPAM_STOPPED": "%s:io.systemd.Login.%s" % (at, method)})
+                    self.assertEqual((r.status, r.opened, r.closed, r.left), (0, PAM_SUCCESS, PAM_SUCCESS, []),
+                                     r.log)
+                    self.assertEqual([c["call"] for c in r.calls],
+                                     ["varlink.CreateSession", "varlink.ReleaseSession"])
+                    self.assertEqual(len(set(r.fds)), 1, "fds leaked: %s" % r.fds)
+
 
 class Descriptors(Case):
     """Logins of a process with hardly a file descriptor left to have."""

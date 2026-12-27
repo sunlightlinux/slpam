@@ -254,6 +254,11 @@ For packagers: `CPPFLAGS` and `LDFLAGS` now reach all three outputs, and
 - A session made over Varlink stayed registered, until the login process
   ended, when there was no memory for the `ReleaseSession` call. It is
   released over D-Bus then, at logout too.
+- A login process that was stopped or did not get to run until the 25
+  seconds were over, and whose wait a signal then ended, did not look at the
+  Varlink reply that had arrived meanwhile: the login failed and left its
+  session registered until the process ended, and a logout failed for a
+  release that was done. It looks once more, without waiting.
 - A login over D-Bus by a process with no file descriptor left for the one
   in the `CreateSession` reply failed and left its session registered until
   the process ended. It fails before the session is made. With a daemon
