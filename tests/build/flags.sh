@@ -65,5 +65,22 @@ elif ! "$MAKE" CC="$CC" MODULE="$tmp/pam_slinit.so" AUDIT="$tmp/slpam-audit" \
 	fail "LDFLAGS=-no-pie: make check"
 fi
 
+# CFLAGS and LDFLAGS from the environment, and a make run by make, as the
+# end-to-end tests run one: the inner one must be given what the caller
+# set, not that with the outer one's own flags added.
+nested() {
+	"$MAKE" --no-print-directory CC="$CC" \
+		--eval "nested: ; \$(MAKE) -B MODULE=$tmp/pam_slinit.so USERDB_ROOT=/nowhere $tmp/pam_slinit.so" \
+		nested >"$tmp/log" 2>&1
+}
+if ! (export LDFLAGS=-Wl,-O1; nested); then
+	grep -v '^ ' "$tmp/log" >&2
+	fail "LDFLAGS in the environment: a make run by make failed"
+fi
+if ! (export CFLAGS='-O1 -Werror'; nested); then
+	grep -v '^ ' "$tmp/log" >&2
+	fail "CFLAGS in the environment: a make run by make failed"
+fi
+
 [ "$failed" = 0 ] && echo "flags: all cases pass"
 exit "$failed"

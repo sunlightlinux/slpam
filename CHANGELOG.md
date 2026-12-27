@@ -258,6 +258,10 @@ reach all three outputs.
 - `LDFLAGS=-no-pie` built a `slpam-audit` that is not position
   independent. `make check` now checks `slpam-audit` too (PIE, RELRO,
   `BIND_NOW`).
+- With `LDFLAGS`, `CFLAGS` or `LDLIBS` set in the environment, a `make`
+  run by `make` was given the outer one's own flags on top of the
+  caller's: `LDFLAGS=... make e2e` did not link, and a `CFLAGS` with
+  `-Werror` did not compile.
 - `make install` installs the pkg-config file 0644, whatever the umask is.
 - `make test-audit` failed as root with BusyBox's `setpriv`, which cannot
   change the user; those cases are skipped there.

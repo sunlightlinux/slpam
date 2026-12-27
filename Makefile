@@ -11,17 +11,18 @@ CFLAGS  ?= -O2 -g -Wall -Wextra -Wformat=2 -Wshadow -Wstrict-prototypes \
 # The default level, unless the caller's CPPFLAGS has a say (a level of its
 # own, or -U): CFLAGS comes after CPPFLAGS and would redefine it.
 FORTIFY_DEFAULT = $(if $(findstring _FORTIFY_SOURCE,$(CPPFLAGS)),,-D_FORTIFY_SOURCE=2)
-# What the caller put in LDFLAGS, taken before the module's own are added:
-# the library and slpam-audit get these and none of the module's.
-USER_LDFLAGS := $(LDFLAGS)
-
-# override: a packager passes CFLAGS and LDFLAGS on make's command line
-# (xbps-src does), and a command-line variable silently discards a plain
-# `+=`. These are not preferences to be replaced: without -fPIC and
-# -shared there is no module, and without the version script and
-# -fvisibility=hidden it exports whatever it likes.
-override CFLAGS  += -fPIC -fvisibility=hidden
-override CFLAGS  += $(shell $(PKGCONF) --cflags dbus-1)
+# CFLAGS, CPPFLAGS, LDFLAGS and LDLIBS are the caller's and are never
+# added to: make hands one that came from the environment on to the
+# programs it runs, a make among them (the end-to-end tests run one), and
+# that one would add to it again. What the build cannot do without is in
+# the MODULE_ variables, which follow the caller's on each line: a packager
+# passes CFLAGS and LDFLAGS on make's command line (xbps-src does), and
+# without -fPIC and -shared there is no module, and without the version
+# script and -fvisibility=hidden it exports whatever it likes.
+MODULE_CFLAGS = -fPIC -fvisibility=hidden $(MODULE_DEFS)
+# The headers and addresses the module's sources are compiled with, which
+# slpam-audit needs too.
+MODULE_DEFS = $(shell $(PKGCONF) --cflags dbus-1)
 
 # The system bus address is compiled in, from what dbus was built with,
 # and never taken from the environment at run time: an address can name a
@@ -31,32 +32,32 @@ SYSTEM_BUS_ADDRESS ?= $(shell $(PKGCONF) --variable=system_bus_default_address d
 ifeq ($(strip $(SYSTEM_BUS_ADDRESS)),)
 SYSTEM_BUS_ADDRESS = unix:path=/run/dbus/system_bus_socket
 endif
-override CFLAGS  += -DSLPAM_SYSTEM_BUS_ADDRESS='"$(SYSTEM_BUS_ADDRESS)"'
+MODULE_DEFS += -DSLPAM_SYSTEM_BUS_ADDRESS='"$(SYSTEM_BUS_ADDRESS)"'
 
 # Where io.systemd.Login listens: the Varlink socket a session is
 # registered through before D-Bus is tried (src/varlink.c). A path, compiled
 # in and never read from the environment, like the bus address; only a test
 # build points it elsewhere (tests/e2e).
 VARLINK_LOGIN_ADDRESS ?= /run/systemd/io.systemd.Login
-override CFLAGS  += -DSLPAM_VARLINK_LOGIN_ADDRESS='"$(VARLINK_LOGIN_ADDRESS)"'
+MODULE_DEFS += -DSLPAM_VARLINK_LOGIN_ADDRESS='"$(VARLINK_LOGIN_ADDRESS)"'
 
 # Where the module looks for /etc/userdb and the other user-record
 # directories, and /etc/machine-id: under this directory. Empty, the real
 # ones; only a test build sets it (tests/e2e).
 USERDB_ROOT ?=
-override CFLAGS  += -DSLPAM_USERDB_ROOT='"$(USERDB_ROOT)"'
+MODULE_DEFS += -DSLPAM_USERDB_ROOT='"$(USERDB_ROOT)"'
 
 # -z defs so an undefined symbol fails the link here rather than at
 # dlopen time, inside sshd, on somebody's only route into the machine.
-override LDFLAGS += -shared -Wl,-z,defs,-z,relro,-z,now
-override LDFLAGS += -Wl,--version-script=src/pam_slinit.sym
+MODULE_LDFLAGS = -shared -Wl,-z,defs,-z,relro,-z,now
+MODULE_LDFLAGS += -Wl,--version-script=src/pam_slinit.sym
 # nodelete: libdbus keeps process-wide state (its message cache, its locks,
 # the bus addresses) that only dbus_shutdown() frees, and that call is not
 # ours to make inside somebody else's process. If pam_end() unloaded this
 # module, libdbus would go with it and all of that would be lost each time,
 # a few kilobytes per login in a daemon that does not fork for each one.
-override LDFLAGS += -Wl,-z,nodelete
-override LDLIBS  += $(shell $(PKGCONF) --libs dbus-1) -lpam
+MODULE_LDFLAGS += -Wl,-z,nodelete
+MODULE_LDLIBS = $(shell $(PKGCONF) --libs dbus-1) -lpam
 
 DESTDIR    ?=
 PREFIX     ?= /usr
@@ -97,18 +98,17 @@ all: $(MODULE) $(AUDIT) $(LIB)
 
 # The Makefile too: a changed link flag must not leave the old object in place.
 $(MODULE): $(SRCS) $(HDRS) src/pam_slinit.sym Makefile
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(SRCS) -o $@ $(LDFLAGS) $(LDLIBS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(MODULE_CFLAGS) $(SRCS) -o $@ $(LDFLAGS) $(MODULE_LDFLAGS) $(LDLIBS) $(MODULE_LDLIBS)
 
 # slpam-audit: checks /etc/pam.d and sshd_config for what makes the module
 # unsafe or ineffective. It shares the argument parser with the module, so
 # an argument it calls unknown is one the module ignores.
 
-# Its own link flags: the module's LDFLAGS make a shared object. Of
-# LDFLAGS it gets what the caller passed (USER_LDFLAGS), before its own
-# -pie and -z flags: the last one wins.
+# Its own link flags, MODULE_LDFLAGS make a shared object: the caller's
+# LDFLAGS, then -pie and the -z flags, for the last one wins.
 $(AUDIT): $(AUDIT_SRCS) $(HDRS) tools/migrate.h tools/pamconf.h tools/pammod.h tools/pamstack.h tools/sshconf.h Makefile
-	$(CC) $(CPPFLAGS) $(filter-out -fPIC -fvisibility=hidden,$(CFLAGS)) -fPIE $(AUDIT_SRCS) -o $@ \
-		$(USER_LDFLAGS) -pie -Wl,-z,relro,-z,now
+	$(CC) $(CPPFLAGS) $(filter-out -fPIC -fvisibility=hidden,$(CFLAGS)) $(MODULE_DEFS) -fPIE $(AUDIT_SRCS) -o $@ \
+		$(LDFLAGS) -pie -Wl,-z,relro,-z,now
 
 audit: $(AUDIT)
 
@@ -117,7 +117,7 @@ audit: $(AUDIT)
 # resolves here unchanged.
 $(LIB): $(LIB_SRCS) $(LIB_HDRS) lib/libslinit-login.sym Makefile
 	$(CC) -Iinclude $(CPPFLAGS) $(filter-out -fvisibility=hidden,$(CFLAGS)) -fPIC -fvisibility=hidden \
-		$(LIB_SRCS) -o $@ $(USER_LDFLAGS) -shared -Wl,-soname,$(LIB_SONAME) \
+		$(LIB_SRCS) -o $@ $(LDFLAGS) -shared -Wl,-soname,$(LIB_SONAME) \
 		-Wl,--version-script=lib/libslinit-login.sym -Wl,-z,defs,-z,relro,-z,now
 
 lib: $(LIB)
