@@ -74,6 +74,11 @@ for v in 010 0 00 +1 -1 ' 1' 0x10 0b11 0o17 08 1.0 4294967296 184467440737095516
         printf 'UID="%s"\nVTNR="%s"\n' "$v" "$v" > "$fx/sessions/c$n"
         n=$((n + 1))
 done
+n=80
+for v in '\0131' '\0140' '\013' '\013-1' '\013 01' '\013+7' '\0131x' '\t1'; do
+        printf "UID=\"$v\"\nVTNR=\"$v\"\n" > "$fx/sessions/c$n"
+        n=$((n + 1))
+done
 # Blanks are a value, nothing at all is none.
 printf 'UID=1000\nACTIVE="  "\nSTATE=" "\nSEAT="\t"\nTTY=""\nTYPE="" ""\nCLASS=""x\nSERVICE=\\\n\n' > "$fx/sessions/c40"
 # Quotes, escapes and blanks where they change what is read.

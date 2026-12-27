@@ -90,6 +90,9 @@ static const struct polkit_case {
           0, 0, 1, ALLOW_ANY },
         { "quoted", BYTES(SOUND("0", "online") "SERVICE=\"\x01\nACTIVE=1\"\n"), BYTES("STATE=online\n"),
           0, 0, 0, ALLOW_INACTIVE },
+        /* A uid libelogind reads: the user's state decides, not ACTIVE=. */
+        { "uid-after-tab", BYTES("UID=\"\v1000\"\nACTIVE=1\nSEAT=seat0\n"), BYTES("STATE=online\n"),
+          0, 0, 0, ALLOW_INACTIVE },
         /* No session: is_active() is an error, as from libelogind. */
         { "missing", NONE, BYTES("STATE=active\n"), 0, 0, 1, ALLOW_ANY },
         { "missing-both", NONE, NONE, 0, 0, 1, ALLOW_ANY },

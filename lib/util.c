@@ -628,7 +628,11 @@ int sl_parse_uid(const char *s, uid_t *ret)
         unsigned long long v;
         char *end;
 
-        if (!s || !isdigit((unsigned char)*s) || (s[0] == '0' && s[1]))
+        /* libelogind does not look for the two blanks its own list lacks,
+         * and strtoull() goes past them. To refuse what it reads would
+         * have polkitd ask for the session's ACTIVE= in place of the
+         * user's state. */
+        if (!s || (!isdigit((unsigned char)*s) && *s != '\v' && *s != '\f') || (s[0] == '0' && s[1]))
                 return -EINVAL;
         errno = 0;
         v = strtoull(s, &end, 10);

@@ -448,6 +448,13 @@ static void test_parsers(void)
         CHECK_EQ(sl_parse_uid("00", &u), -EINVAL);
         CHECK_EQ(sl_parse_uid("0", &u), 0);
         CHECK_EQ(u, 0);
+        CHECK_EQ(sl_parse_uid("\v1000", &u), 0);
+        CHECK_EQ(u, 1000);
+        CHECK_EQ(sl_parse_uid("\f0", &u), 0);
+        CHECK_EQ(u, 0);
+        CHECK_EQ(sl_parse_uid("\v", &u), -EINVAL);
+        CHECK_EQ(sl_parse_uid("\v-1", &u), -ERANGE);
+        CHECK_EQ(sl_parse_uid("\t1", &u), -EINVAL);
         CHECK_EQ(sl_safe_atou("+3", &v), 0);
         CHECK_EQ(v, 3);
         CHECK_EQ(sl_safe_atou("010", &v), 0);

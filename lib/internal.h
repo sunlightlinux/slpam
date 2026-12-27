@@ -81,7 +81,8 @@ bool sl_hostname_valid(const char *name);
 bool sl_uid_valid(uid_t uid);
 
 /* Strict, as systemd and libelogind are for a uid: digits only, no
- * leading zero. -EINVAL, -ERANGE, -ENXIO for a number that is no uid's. */
+ * leading zero, but for one that begins with a vertical tab or form feed,
+ * which strtoull() reads as it does any number. -EINVAL, -ERANGE, -ENXIO for a number that is no uid's. */
 int sl_parse_uid(const char *s, uid_t *ret);
 /*
  * Every other number, as systemd's safe_atou64() and libelogind's read

@@ -225,11 +225,9 @@ On purpose, and invisible to a program that uses the calls as documented:
 - **A seat's list of uids with a backslash in it has nobody in it.**
   libelogind drops the backslash and keeps what follows, a blank too, in
   `UIDS=` and `ACTIVE_UID=`, so that `\1000` is 1000, and fails for one at
-  the end; here
-  `sd_uid_is_on_seat()` is 0 for all of them, the answer that allows
-  less, and `sd_seat_get_sessions()` fails. In a session's own `UID=`, a
-  vertical tab or form feed before the number is `-EINVAL`, where
-  libelogind skips it. No logind writes any of these.
+  the end; here `sd_uid_is_on_seat()` is 0 for all of them, the answer
+  that allows less, and `sd_seat_get_sessions()` fails. No logind writes
+  one.
 - **A name stays in its directory.** The kernel shows a process outside
   the caller's cgroup namespace at a path like `/../c1`; libelogind
   follows it out of `/run/systemd/sessions` to find the process's owner,
