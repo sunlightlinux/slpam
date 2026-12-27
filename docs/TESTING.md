@@ -167,10 +167,10 @@ call after it failing too. That is some 2400 logins under ASan and UBSan,
 five minutes on a machine busy with other work. None may crash, be reported
 by the sanitizers or leave a descriptor open. With one call failing, no
 session may be left at the mock daemon either, whether the login failed or
-was closed, and whatever the close returned. It is not part of `make e2e`, whose `FailedCalls` cases have the places where that
-went wrong once. A reply that never arrives is not covered: the module
-cannot release a session whose id it was not told, and that one ends with
-the login process.
+was closed, and whatever the close returned. It is not part of `make e2e`,
+whose `FailedCalls` cases have the places where that went wrong once. A
+reply that never arrives is not covered: the module cannot release a session
+whose id it was not told, and that one ends with the login process.
 
 ## The Makefile's flags
 

@@ -15,16 +15,17 @@ itself. A D-Bus `CreateSession` reply with a session id that is not one
 fails the login, as do `self` and `auto` over either transport. A login
 refused because another session holds its VT now succeeds with no session
 over Varlink too. With `optional`, a login whose user the module cannot
-find now has the line's capability sets. Where the kernel refuses one
-capability of a set (the process lacks it, or `CAP_SETPCAP`), the rest of
-the set is now applied, so such a login can have other ambient and
-inheritable capabilities than before.
+find now has the line's capability sets. A login over D-Bus needs one
+more free file descriptor than before with a daemon that has no
+`CreateSessionWithPIDFD`; without it, the login fails.
 
-For `default-capability-ambient-set=` in a process that is not permitted
-one of the capabilities the line names: all the others are now ambient,
-where the first refusal ended it, and without `CAP_SETPCAP` they are now
-inheritable too, where none was. The one that is not permitted is no longer
-made inheritable, as it was with `CAP_SETPCAP`. A login program that runs as
+Where the kernel refuses a process one capability of a set, the rest of the
+set is now applied; the first refusal used to end it. Of a line's
+`default-capability-ambient-set=`, all the process is permitted is now
+ambient, and without `CAP_SETPCAP` now inheritable too, where none was; what
+it is not permitted is no longer made inheritable, as it was with
+`CAP_SETPCAP`. What a bounding set leaves out now goes from the inheritable
+and ambient sets without `CAP_SETPCAP` too. A login program that runs as
 root with every capability is not affected.
 
 A stack with two `pam_slinit.so` lines can end stricter than before, also
@@ -255,7 +256,10 @@ For packagers: `CPPFLAGS` and `LDFLAGS` now reach all three outputs, and
   released over D-Bus then, at logout too.
 - A login over D-Bus by a process with no file descriptor left for the one
   in the `CreateSession` reply failed and left its session registered until
-  the process ended. It fails before the session is made.
+  the process ended. It fails before the session is made. With a daemon
+  that has no `CreateSessionWithPIDFD` it takes one free descriptor more
+  than it did: under an `RLIMIT_NOFILE` that left just enough, such a login
+  now fails.
 - `ReleaseSession` over D-Bus is tried a second time when memory runs out
   before it is sent, and so is the connection to the bus: a logout that
   could not make it left the session registered until the process ended.
