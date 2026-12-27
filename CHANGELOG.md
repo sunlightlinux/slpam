@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Fixed
+
+- `slpam-audit` no longer warns "libpam cannot be read: a program that
+  gets this one does not start" about
+  `/usr/lib/ld-linux-x86-64.so.2/libpam.so.0` on a system that is in
+  order. It took every name with `-linux-` in a directory of libraries
+  for one of Debian's per-machine directories, and Void and Sunlight
+  keep the dynamic linker there under such a name. Only directories, and
+  links that lead to one, are taken now. (In 1.17.0 and 1.17.1, on every
+  Void or Sunlight system; found on the first machine updated.)
+
 ## 1.17.1 — 2026-12-27
 
 A patch release for those who build the package: one test of 1.17.0

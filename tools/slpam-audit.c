@@ -538,7 +538,15 @@ static void find_lib_dirs(void)
 
                 free(path);
                 while (dh != NULL && (e = readdir(dh)) != NULL && n_lib_dirs < MAX_LIB_DIRS - n_usual) {
-                        if (strstr(e->d_name, "-linux-") == NULL)
+                        const int fd = dirfd(dh);
+                        struct stat st;
+
+                        if (fd < 0 || strstr(e->d_name, "-linux-") == NULL)
+                                continue;
+                        /* Not the dynamic linker, ld-linux-x86-64.so.2, where it is in /usr/lib;
+                         * a link is followed under the root, when something is looked for in it. */
+                        if (fstatat(fd, e->d_name, &st, AT_SYMLINK_NOFOLLOW) < 0 ||
+                            (!S_ISDIR(st.st_mode) && !S_ISLNK(st.st_mode)))
                                 continue;
                         if (asprintf(&path, "%s/%s", usual[i], e->d_name) < 0) {
                                 oom = true;
@@ -814,8 +822,9 @@ static void find_libpam(void)
                 }
                 d = read_object(path, 0, &len, &st);
                 if (d == NULL)
-                        why = errno == EINVAL ? "is not a regular file" : errno != ENOENT ? "cannot be read" :
-                              named(path) ? "is a link that leads nowhere" : "";
+                        /* ENOTDIR: a link named like a directory of libraries leads to a file. */
+                        why = errno == EINVAL ? "is not a regular file" : errno == ENOTDIR ? "" :
+                              errno != ENOENT ? "cannot be read" : named(path) ? "is a link that leads nowhere" : "";
                 else if (!elf_open(&f, d, len))
                         why = "is not a shared object";
                 else

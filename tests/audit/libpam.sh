@@ -67,6 +67,16 @@ expect 0
 "$audit" --root "$r" | grep -q "note: of the libpams here" ||
 	{ echo "FAIL $name: the choice is not said"; fail=$((fail + 1)); }
 
+# Void has the dynamic linker in /usr/lib, named like Debian's directories.
+fresh "a dynamic linker in the directory of libraries"
+libpam x86_64 /usr/lib
+object x86_64 "$r/usr/lib/security/pam_unix.so"
+object x86_64 "$r/usr/lib/ld-linux-x86-64.so.2"
+expect 0
+ln -s ld-linux-x86-64.so.2 "$r/usr/lib/ld-linux-x86-64.so.1"
+name="and a link to it"
+expect 0
+
 fresh "a libpam for no program here"
 libpam x86_64 /usr/lib
 object x86_64 "$r/usr/lib/security/pam_unix.so"
