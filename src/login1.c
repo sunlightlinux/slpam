@@ -687,20 +687,26 @@ int slpam_login1_release_session(pam_handle_t *handle, DBusConnection *conn, con
 {
         DBusMessage *m, *reply = NULL;
         DBusError err;
+        bool sent = false;
 
         dbus_error_init(&err);
-        /* Once more when memory ran out: a session not released here lasts as long as this process. */
+        /*
+         * Once more when memory ran out before it was sent: a session not
+         * released here lasts as long as this process. Not when the daemon
+         * answers that it has none: that took its time, and it may have
+         * released the session.
+         */
         for (int attempt = 0; attempt < 2; attempt++) {
                 dbus_error_free(&err);
                 m = dbus_message_new_method_call(SLPAM_LOGIN1_DEST, SLPAM_LOGIN1_PATH, SLPAM_LOGIN1_IFACE,
                                                  "ReleaseSession");
                 if (m != NULL && dbus_message_append_args(m, DBUS_TYPE_STRING, &id, DBUS_TYPE_INVALID))
-                        reply = dbus_connection_send_with_reply_and_block(conn, m, SLPAM_CALL_TIMEOUT_MS, &err);
+                        reply = call_login1(conn, m, false, &sent, &err);
                 else
                         dbus_set_error_const(&err, DBUS_ERROR_NO_MEMORY, "out of memory");
                 if (m != NULL)
                         dbus_message_unref(m);
-                if (!dbus_error_has_name(&err, DBUS_ERROR_NO_MEMORY))
+                if (sent || !dbus_error_has_name(&err, DBUS_ERROR_NO_MEMORY))
                         break;
         }
         if (reply == NULL) {

@@ -3119,8 +3119,26 @@ class FailedCalls(Case):
 
 
     def test_memory_runs_out_for_the_release_itself(self):
-        for call in ("dbus_message_append_args", "dbus_connection_send_with_reply_and_block"):
+        for call in ("dbus_message_append_args", "dbus_connection_send_with_reply"):
             self.each(call, self.released, mode="badid", mock_env={"MOCK_ID": "c-7"})
+
+
+class RefusedRelease(Case):
+    """ReleaseSession answered with an error: it was sent, and is not sent again."""
+
+    def test_a_release_the_daemon_refuses_is_not_repeated(self):
+        for mode, left in (("norelease", ["c7"]), ("nomem", ["c7"]), ("nomemgone", [])):
+            with self.subTest(mode=mode, at="logout"):
+                r = self.login(mode=mode, capture_log=True)
+                self.assertEqual(r.opened, PAM_SUCCESS)
+                self.assertNotEqual(r.closed, PAM_SUCCESS)
+                self.assertEqual(len(r.called("ReleaseSession")), 1)
+                self.assertEqual(r.left, left)
+                self.assertIn("ReleaseSession c7 failed: ", r.log)
+            with self.subTest(mode=mode, at="a failed login"):
+                r = self.login(mode=mode, varlink="badruntimenorelease")
+                self.assertNotEqual(r.opened, PAM_SUCCESS)
+                self.assertEqual(len(r.called("ReleaseSession")), 1)
 
 
 class Descriptors(Case):

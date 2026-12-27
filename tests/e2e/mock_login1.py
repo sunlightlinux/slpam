@@ -28,6 +28,8 @@ MODE is how CreateSession answers:
     badidexisting  as badid, for a session that already existed
     norelease   as ok, but ReleaseSession is refused
     silent      never answers CreateSession
+    nomem       as ok, but ReleaseSession answers that memory ran out
+    nomemgone   the same, with the session released
 
 With VARLINK_SOCKET, it also serves io.systemd.Login there, as
 systemd-logind does on /run/systemd/io.systemd.Login, recording each call
@@ -224,7 +226,10 @@ class Manager(dbus.service.Object):
         record("ReleaseSession", id=str(session_id), fifo_open=fifo_open())
         if MODE == "norelease":
             raise Error("org.freedesktop.DBus.Error.AccessDenied", "no")
-        session("-", str(session_id))
+        if MODE != "nomem":
+            session("-", str(session_id))
+        if MODE in ("nomem", "nomemgone"):
+            raise Error("org.freedesktop.DBus.Error.NoMemory", "Cannot allocate memory")
 
     @dbus.service.method(IFACE, in_signature="ssss", out_signature="h")
     def Inhibit(self, what, who, why, mode):

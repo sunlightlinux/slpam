@@ -247,7 +247,8 @@ For packagers: `CPPFLAGS` and `LDFLAGS` now reach all three outputs, and
 - A login over D-Bus by a process with no file descriptor left for the one
   in the `CreateSession` reply failed and left its session registered until
   the process ended. It fails before the session is made.
-- `ReleaseSession` over D-Bus is tried a second time when memory runs out.
+- `ReleaseSession` over D-Bus is tried a second time when memory runs out
+  before it is sent.
 - `area=` with a name that cannot be a directory's was logged as ignored
   but still turned off the record's `defaultArea`.
 - A user record's `matchMachineId` and `matchNotMachineId` written as a
