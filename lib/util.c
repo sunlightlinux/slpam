@@ -83,12 +83,14 @@ static int read_small_file(const char *path, char **ret, size_t *ret_len)
                 if (len == cap) {
                         char *nb;
 
-                        if (cap >= ENV_FILE_MAX) {
+                        if (cap > ENV_FILE_MAX) {
                                 free(buf);
                                 close(fd);
                                 return -EFBIG;
                         }
-                        cap = cap * 2 > ENV_FILE_MAX ? ENV_FILE_MAX : cap * 2;
+                        /* One byte over the limit, to tell a file of just
+                         * that size from a larger one. */
+                        cap = cap * 2 > ENV_FILE_MAX ? ENV_FILE_MAX + 1 : cap * 2;
                         nb = realloc(buf, cap + 1);
                         if (!nb) {
                                 free(buf);

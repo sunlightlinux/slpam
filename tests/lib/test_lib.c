@@ -308,12 +308,14 @@ static void test_env_refused(void)
         if (big) {
                 memset(big, 'x', max + 1);
                 memcpy(big, "ACTIVE=", 7);
-                big[max - 1] = '\0';
-                fx("/env/r", big);
-                CHECK_EQ(sl_env_get(fx_path("/env/r"), "ACTIVE", &v, NULL), 0);
-                CHECK(v && strlen(v) == max - 1 - 7);
-                free(v), v = NULL;
-                big[max - 1] = 'x';
+                for (size_t l = max - 1; l <= max; l++) {
+                        big[l] = '\0';
+                        fx("/env/r", big);
+                        CHECK_EQ(sl_env_get(fx_path("/env/r"), "ACTIVE", &v, NULL), 0);
+                        CHECK(v && strlen(v) == l - 7);
+                        free(v), v = NULL;
+                        big[l] = 'x';
+                }
                 big[max + 1] = '\0';
                 fx("/env/r", big);
                 CHECK_EQ(sl_env_get(fx_path("/env/r"), "ACTIVE", &v, NULL), -EFBIG);
