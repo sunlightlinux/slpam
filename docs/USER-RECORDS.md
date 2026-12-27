@@ -39,8 +39,10 @@ file found for the user is the one used, so a package can ship a record
 in `/usr/lib/userdb` and the administrator override it in `/etc/userdb`.
 
 `userName` must be the user's name. `uid` is optional; if it is given and
-is not the uid in `/etc/passwd`, the record is not used. If it is not a uid
-at all (`"1000"` is a string), only what the record restricts is applied:
+is not the uid in `/etc/passwd`, the record is not used, unless this
+machine's `binding` or a matching `perMachine` section says otherwise. If it
+is not a uid at all (`"1000"` is a string), or only such a section or
+`binding` gives another uid, only what the record restricts is applied:
 see [below](#when-the-uid-cannot-be-checked).
 
 An account that `/etc/passwd` has under two names can have one record: list

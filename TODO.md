@@ -71,8 +71,9 @@ module is. The plan is in sldocs:
 
 - **Releases.** slpam 1.13.0 and slinit 4.9.0, which carries the
   limits and CreateSession checks, are cut (2026-11-30).
-- **CI pin.** Done: CI builds slinit-logind v4.9.0 and runs the limit
-  cases (`SLPAM_E2E_LIMITS=1`).
+- **CI pin.** Done: CI builds a pinned slinit-logind release
+  (`SLINIT_TAG` in `.github/workflows/tests.yml`, now v4.24.2) and runs the
+  limit cases (`SLPAM_E2E_LIMITS=1`).
 - **`pam_systemd_loadkey`** (a key from the kernel keyring as
   `PAM_AUTHTOK`, for unlocking a keyring at autologin) is not ported:
   it reads what systemd-cryptsetup leaves in root's keyring, and nothing
@@ -88,8 +89,8 @@ module is. The plan is in sldocs:
 
 - **Release.** slpam 1.14.0 is cut, and slinit 4.11.0 (2026-12-01)
   serves `io.systemd.Login`, the daemon side of its Varlink
-  registration. CI pins slinit-logind v4.11.0, so the Varlink cases run
-  there too.
+  registration. CI's pinned slinit-logind is newer, so the Varlink cases
+  run there too.
 
 - **Per-user limits from user records.** systemd-logind puts a record's
   `memoryMax`, `tasksMax`, `cpuWeight` and `ioWeight` on the user's

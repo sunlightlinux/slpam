@@ -101,9 +101,10 @@ grep -rl pam_elogind /etc/pam.d
 
 `gdm-launch-environment` names the module twice, upstream; change both,
 or drop the second. With both changed, `slpam-audit` warns that the
-module appears a second time in one stack: harmless (the second finds
-the session open and adds nothing but its `default-capability-*` sets, if
-it has any), and the one warning to expect.
+module appears a second time in one stack: harmless, and the one warning to
+expect. The second finds the session open and applies only its
+`default-capability-*` sets, if it has any, and a user record's umask and
+limits where they are stricter than what is then in force.
 
 `examples/pam.d/` in this repository has a migrated `system-login` and a
 greeter stack to compare against.

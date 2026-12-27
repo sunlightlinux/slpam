@@ -198,6 +198,7 @@ tests/audit-differential/run.sh  # slpam-audit against libpam and sshd -T (root,
 make fuzz            # libFuzzer over the parsers, FUZZ_SECONDS (60) long; needs clang
 make fuzz-gcc        # the same checks with gcc alone: FUZZ_RUNS (300000) inputs from FUZZ_SEED (1)
 make lint-man        # the manual pages through mandoc -Tlint, warnings fatal
+make test-build      # the Makefile with a caller's CPPFLAGS, CFLAGS and LDFLAGS
 make test-lib        # libslinit-login against fixture trees, plain and under ASan/UBSan
 tests/lib/differential.sh LIBELOGIND  # libslinit-login against libelogind, answer by answer
 ```

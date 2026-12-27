@@ -50,7 +50,7 @@ Depending on what the change touches, run as well:
 | `lib/`, `include/` (libslinit-login) | `make check-lib test-lib`, and `tests/lib/differential.sh` against a libelogind |
 | a parser | `make test-san`, and `make fuzz` (clang) or `make fuzz-gcc` (gcc alone) |
 | `man/` | `make lint-man` (mandoc) |
-| the flags in the `Makefile` | `make test-build`: the outputs with a caller's `CPPFLAGS` and `LDFLAGS` |
+| the flags in the `Makefile` | `make test-build`: the outputs with a caller's `CPPFLAGS`, `CFLAGS` and `LDFLAGS` |
 
 [docs/TESTING.md](docs/TESTING.md) says what each one covers.
 

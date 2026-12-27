@@ -164,6 +164,15 @@ went wrong once. A reply that never arrives is not covered: the module
 cannot release a session whose id it was not told, and that one ends with
 the login process.
 
+## The Makefile's flags
+
+`make test-build` (`tests/build/flags.sh`) builds the three outputs as a
+packager might: a `_FORTIFY_SOURCE` level in `CPPFLAGS`, on make's command
+line and in the environment, which must be the only one passed;
+`LDFLAGS=-no-pie`, after which `make check` must still find `slpam-audit`
+position independent; and `LDFLAGS` or `CFLAGS` from the environment to a
+`make` that runs `make`, as the end-to-end tests do.
+
 ## What a login costs
 
 `make bench` (`tests/bench/run.py`) is not a test and no other target
@@ -377,7 +386,8 @@ Every job there runs on Ubuntu or Alpine. The [`Jenkinsfile`](../Jenkinsfile)
 at the root runs the gcc leg of `build` on a Sunlight build machine,
 against the distribution's own PAM, libdbus and C library, on every
 branch and pull request: the `-Werror` build, `check`, `test`,
-`test-audit`, `test-san`, `check-lib` and `test-lib`. A failed run, and
+`test-audit`, `test-san`, `check-lib` and `test-lib` (not `test-build`
+or the packager step). A failed run, and
 the first good one after it, is posted to ntfy. clang, the static
 analysers and the end-to-end jobs stay in `tests.yml`.
 

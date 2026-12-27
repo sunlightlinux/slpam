@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-What an upgrade will change: a login from `127.0.0.1` or `::1` is
-registered as remote. A session opened through the PAM service
+What an upgrade will change in the module: a login from `127.0.0.1` or
+`::1` is registered as remote. A session opened through the PAM service
 `systemd-user` is of class `manager` or `manager-early`, with no
 terminal. The Varlink socket is used only when root, or the module's own
 user, listens on it; otherwise the module warns and uses D-Bus, so a
@@ -15,7 +15,10 @@ itself. A D-Bus `CreateSession` reply with a session id that is not one
 fails the login, as do `self` and `auto` over either transport. A login
 refused because another session holds its VT now succeeds with no session
 over Varlink too. With `optional`, a login whose user the module cannot
-find now has the line's capability sets.
+find now has the line's capability sets. Where the kernel refuses one
+capability of a set (the process lacks it, or `CAP_SETPCAP`), the rest of
+the set is now applied, so such a login can have other ambient and
+inheritable capabilities than before.
 
 A stack with two `pam_slinit.so` lines can end stricter than before, also
 one that worked: a user record's umask bits and limits hold at the second
@@ -30,17 +33,34 @@ or is another account's only by a `perMachine` section or `binding`, now
 applies only what it restricts; before, it applied in full. A uid that
 only such a section or binding corrects now makes the record apply, where
 it was not used. A record also applies under its aliases and
-`name@realm`, and takes this machine's `status`, when the uid matches. An
-`area=` that is not a valid name no longer masks the record's
-`defaultArea`. `class=none` no longer asks the X server for its VT.
+`name@realm`, and takes this machine's `status`, when the uid matches. A
+umask written as a string, one capability name without brackets and a
+`matchMachineId` written as a UUID now take effect. A language after the
+first that is not a locale's name is no longer exported. An `area=` that
+is not a valid name no longer masks the record's `defaultArea`.
+`class=none` no longer asks the X server for its VT.
 
-`slpam-audit` can exit 1, or 2, on a configuration it passed before, and
-counts fewer services, since a file that is only a part of others is no
-longer judged by itself. In `libslinit-login`, `sd_peer_get_*()` answer
-`-ESRCH` for a peer that is gone (Linux 6.5 and later),
-`sd_notify_barrier()` returns 0 without a manager, and there are 102
-symbols, three of them new. For packagers: `CPPFLAGS` and `LDFLAGS` now
-reach all three outputs.
+`slpam-audit` can exit 1, or 2, on a configuration it passed before: it
+judges include loops, controls, jumps and unusable modules as libpam
+does, strictly in the services people log in through (`man slpam-audit`
+lists them); a configuration file it cannot read is an error; with
+`--strict`, so is every new warning, one for a system with no
+`libpam.so.0` to go by among them. It counts fewer services, since a file
+that is only a part of others is no longer judged by itself. `--root`
+exits 2 on a kernel older than 5.6. `--migrate` prints no diff, and exits
+1, when `pam_slinit.so` is not installed and a changed session stack would
+refuse every login.
+
+In `libslinit-login`, `sd_peer_get_*()` answer `-ESRCH` for a peer that
+is gone (Linux 6.5 and later). A login record with a NUL, bytes that are
+not UTF-8, a field set twice or a control character outside quotes is
+refused, `UID=010` is an error, and an empty field is unset.
+`sd_listen_fds()` answers 0 when `LISTEN_PIDFDID` names another process.
+`sd_notify_barrier()` returns 0 without a manager. There are 103 symbols,
+four of them new.
+
+For packagers: `CPPFLAGS` and `LDFLAGS` now reach all three outputs, and
+`make check` also checks `slpam-audit`.
 
 ### Added
 
@@ -80,13 +100,16 @@ reach all three outputs.
   the daemon restarted under them, and fails if anything of them is left:
   descriptors, memory, PAM data, records, bus objects, inhibitors or
   cgroups. Not part of any other target (docs/TESTING.md).
+- `make test-build` checks what the Makefile does with a caller's
+  `CPPFLAGS`, `CFLAGS` and `LDFLAGS`. CI runs it.
 - `make bench` measures what `pam_open_session()` and
   `pam_close_session()` cost on each path through the module, against a
   stand-in login daemon. It is not a test.
 - `make e2e-san` and `make e2e-valgrind` run the end-to-end cases with the
   login process under ASan and UBSan, or under valgrind, and fail a case on
   any invalid access, leak, undefined behaviour (the first) or descriptor
-  left open (the second) found while it ran. CI runs neither.
+  left open (the second) found while it ran. CI runs `e2e-san` and
+  `e2e-faults`, not `e2e-valgrind`.
 - `make e2e-faults` fails each allocation, socket, libdbus and libpam call
   of the module's in turn, and checks that no login crashes, leaves a file
   descriptor open or, when it fails, a session registered.
@@ -294,9 +317,9 @@ reach all three outputs.
   been reused**, as another session or user. The peer is now held by a
   pidfd (Linux 6.5 and later), and one that is gone is `-ESRCH`.
 - **`libslinit-login`: a login record no login daemon wrote is refused.**
-  One with a NUL in it or that is not UTF-8 is `-EINVAL`, as in libelogind,
-  and so is one with a field set twice or a control character outside
-  quotes. Before, the last `ACTIVE=` or `UID=` won. These files tell
+  One with a NUL in it is `-EBADMSG` and one that is not UTF-8 `-EINVAL`,
+  as in libelogind; one with a field set twice or a control character
+  outside quotes is `-EBADMSG` for the calls that read that field. Before, the last `ACTIVE=` or `UID=` won. These files tell
   polkit who is active.
 - **`libslinit-login`: the owner of a process outside the caller's cgroup
   namespace is no longer read from a file outside
