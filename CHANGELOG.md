@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 1.17.2 — 2026-12-27
+
+A patch release for Void and Sunlight: `slpam-audit` warned about a
+libpam that is not there, on a system in order. The module and the
+library do not change.
+
 ### Fixed
 
 - `slpam-audit` no longer warns "libpam cannot be read: a program that
