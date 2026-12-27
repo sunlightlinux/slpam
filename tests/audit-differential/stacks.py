@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Random stacks with broken lines: slpam-audit's verdicts against libpam's.
 
-  stacks.py WORK AUDIT STACKAPP MODULES COUNT SEED [debian]
+  stacks.py WORK AUDIT STACKAPP LIBPAM MODULES COUNT SEED
 
 A stack is a few lines with random controls, some in an include or a
 substack; some of its modules are not installed, and some lines are ones
@@ -49,10 +49,13 @@ CONTROLS = [
     ("[success=1 default=ignore]", False), ("[success=2 default=ignore]", False),
     ("[success=2 default=bad]", True), ("[success=ok default=1]", None), ("[default=1]", None),
     ("[success=ok default=2]", None), ("[success=ignore default=1]", None),
+]
+# Before Linux-PAM 1.6 these wrap, to a jump, "ok" and what is no action; since, libpam cannot read them.
+WRAPPED = [
     ("[default=4294967297]", None), ("[default=4294967295]", True),
     ("[success=ok default=4294967293]", True), ("[default=2147483648]", True),
 ]
-UNREADABLE = ("[success=okay default=ignore]", "[default=4294967296]", "[]", "[success=ok default]", "optionl")
+UNREADABLE = ["[success=okay default=ignore]", "[default=4294967296]", "[]", "[success=ok default]", "optionl"]
 
 
 class Case:
@@ -144,7 +147,15 @@ def ask(stackapp, confdir, queries):
 
 
 def main():
-    work, audit, stackapp, modules, count, seed = sys.argv[1:7]
+    work, audit, stackapp, libpam, modules, count, seed = sys.argv[1:8]
+    os.makedirs(f"{work}/probe")
+    with open(f"{work}/probe/svc", "w", encoding="ascii") as f:
+        f.write("auth [default=4294967295] pam_permit.so\n")
+        f.write("account required pam_permit.so\nsession required pam_permit.so\n")
+    if ask(stackapp, f"{work}/probe", ["svc -"])["svc"][0]:
+        CONTROLS.extend(WRAPPED)
+    else:
+        UNREADABLE.extend(control for control, _ in WRAPPED)
     rng = random.Random(int(seed))
     cases = [Case(rng, f"svc{i}") for i in range(int(count))]
     for which, tree in enumerate(("real", "mended", "open")):
@@ -154,12 +165,12 @@ def main():
             for name, lines in c.files.items():
                 with open(f"{conf}/{name}", "w", encoding="ascii") as f:
                     f.write("".join(line[which] + "\n" for line in lines))
-    os.makedirs(f"{work}/real/usr/lib/security")
+    os.makedirs(f"{work}/real{modules}")
+    os.makedirs(f"{work}/real/usr/lib", exist_ok=True)
+    shutil.copy(libpam, f"{work}/real/usr/lib/libpam.so.0")
     for module in ("permit", "deny", "answers"):
         # What the audit wants of a module it does not load: that libpam could.
-        shutil.copy(f"{modules}/pam_{module}.so", f"{work}/real/usr/lib/security/")
-    if "debian" in sys.argv[7:]:
-        open(f"{work}/real/etc/debian_version", "w", encoding="ascii").close()
+        shutil.copy(f"{modules}/pam_{module}.so", f"{work}/real{modules}/")
 
     real, mended, opened = (f"{work}/{tree}/etc/pam.d" for tree in ("real", "mended", "open"))
     usual = ask(stackapp, real, [c.query("0", "0", "0") for c in cases])

@@ -19,9 +19,13 @@
 #   nobody [SERVICE]              libpam refuses, or the program is killed; slpam-audit has an error
 #   warns TEXT [SERVICE]          libpam refuses; slpam-audit warns of it with TEXT, and has no error
 #   strict TEXT [SERVICE]         libpam lets the login in; slpam-audit has an error, with TEXT
-#   loops in|out [SERVICE]        an include loop. libpam says so when the program runs out of open
-#                                 files first, and crashes when it runs out of stack; slpam-audit has
-#                                 an error for the loop
+#   loops in|out [SERVICE]        an include loop. A libpam that sets it no limit says so when the
+#                                 program runs out of open files first, and crashes when it runs out of
+#                                 stack; slpam-audit has an error for the loop. One that does says so
+#                                 however little stack there is, and it is as for `check`
+#
+# Which of the two this libpam is, is asked of it first (`limited`), and so
+# is what the cases that depend on it expect.
 #
 # libpam runs with limits set here, not with those of the machine or the
 # container, since a loop is where they decide what it does.
@@ -105,6 +109,12 @@ strict() {
 }
 
 loops() {
+	if [ "$limited" = yes ]; then
+		login "${2:-svc}" 1024 256
+		[ "$ended $says" = "0 $1" ] || differs "and with little stack ends with $ended"
+		check "$@"
+		return
+	fi
 	look "${2:-svc}"
 	[ "$1" = "$says" ] || differs "the case expects '$1'"
 	printf '%s\n' "$errors" | grep -q 'an include loop' || differs "slpam-audit has no error for the loop"
@@ -115,6 +125,16 @@ loops() {
 
 fresh baseline; w /etc/pam.d/svc "$LOGIN
 $SESSION"; check in
+
+# Whether libpam sets includes a limit: with little stack a loop is the end of one that does not.
+fresh probe; w /etc/pam.d/svc "auth include svc"
+login svc 1024 256
+case $ended in
+0) limited=yes ;;
+139) limited=no ;;
+*) echo "FAIL an include loop with little stack ends with $ended"; exit 1 ;;
+esac
+rm -rf "$c"
 
 # --- a login service is one whatever its file says ---
 fresh typo-in-pam_slinit; w /etc/pam.d/sshd "$LOGIN
@@ -222,7 +242,10 @@ usable module-text pam_bad.so; echo '/* GNU ld script */' > "$c$M/pam_bad.so"; c
 usable module-dangling pam_bad.so; ln -s /nonexistent "$c$M/pam_bad.so"; check out
 usable module-linked-to-empty pam_bad.so; ln -s pam_bad.so.1 "$c$M/pam_bad.so"; : > "$c$M/pam_bad.so.1"; check out
 usable module-other-class pam_bad.so
-(printf '\177ELF\001\001\001'; tail -c +8 "$c$M/pam_permit.so") > "$c$M/pam_bad.so"; check out
+(printf '\177ELF\001\001\001'; tail -c +8 "$c$M/pam_permit.so") > "$c$M/pam_bad.so"
+# musl does not look at the class, and loads this one, which no compiler makes.
+login svc 1024 8192
+if [ "$says" = in ]; then strict 'pam_bad.so is'; else check out; fi
 # What a full disk or an interrupted copy leaves. libpam refuses, or the program is killed: nobody logs in.
 damaged() {
 	usable "$1" pam_bad.so
@@ -330,15 +353,24 @@ if [ "$says" != in ] || [ -n "$errors" ]; then differs "slpam-audit judges the f
 
 # --- includes in includes ---
 nested() {
-	fresh "$1-$2-deep"; w /etc/pam.d/svc "auth $1 n1
+	fresh "${1#@}-$2-deep"; w /etc/pam.d/svc "${3-auth }$1 n1
 account required pam_permit.so
 $SESSION"
-	for i in $(seq 1 $(($2 - 1))); do w "/etc/pam.d/n$i" "auth $1 n$((i + 1))"; done
+	for i in $(seq 1 $(($2 - 1))); do w "/etc/pam.d/n$i" "${3-auth }$1 n$((i + 1))"; done
 	w "/etc/pam.d/n$2" "auth required pam_permit.so"
 }
-nested include 18; check in
-nested include 60; check in
-nested include 120; strict 'not checked further'
+nested include 15; check in
+if [ "$limited" = yes ]; then
+	nested include 16; check out
+	nested include 60; check out
+	nested include 120; check out
+else
+	nested include 16; check in
+	nested include 60; check in
+	nested include 120; strict 'not checked further'
+fi
+nested @include 15 ''; check any
+nested @include 16 ''; check any
 nested substack 15; check in
 nested substack 16; check out
 fresh include-itself; w /etc/pam.d/svc "auth include svc
@@ -352,9 +384,10 @@ $SESSION
 password include svc"; loops in
 fresh loop-in-other; w /etc/pam.d/svc "$LOGIN
 $SESSION"; w /etc/pam.d/other "auth include other"; look other
-printf '%s\n' "$errors" | grep -q 'an include loop' || differs "slpam-audit has no error for the loop"
+printf '%s\n' "$errors" | grep -q 'an include loop\|nest deeper' || differs "slpam-audit has no error for the loop"
 login svc 1024 256
-[ "$ended" = 139 ] || differs "and svc with little stack ends with $ended, not with a crash"; rm -rf "$c"
+if [ "$limited" = yes ]; then want="0 in"; else want="139 "; fi
+[ "$ended $says" = "$want" ] || differs "and svc with little stack ends with $ended, not as '$want'"; rm -rf "$c"
 fresh loop-with-a-substack; w /etc/pam.d/svc "auth sufficient pam_permit.so
 auth substack svc
 account required pam_permit.so
@@ -378,4 +411,5 @@ if [ "$fail" -ne 0 ]; then
 	echo "$fail trees read differently"
 	exit 1
 fi
+echo "ok: this libpam limits how deep includes nest: $limited"
 echo "ok: $n systems judged alike by libpam and slpam-audit, or as slpam-audit(8) says"

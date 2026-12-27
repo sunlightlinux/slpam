@@ -21,8 +21,11 @@
 # and Sunlight ship in what a jump does to pam_setcred(). STACKS and SEED
 # set how many random stacks there are and which.
 #
-# What it shows is specific to the libpam it runs against (Ubuntu's has
-# Debian's @include patch; the audit follows that patch).
+# Every tree the audit reads has the libpam under test in it, since what
+# that makes of a file is the question: Ubuntu's knows Debian's @include,
+# and Linux-PAM 1.6 reads lines, jumps and nested includes in another way
+# than 1.5.3. What a case expects of that is asked of the libpam, never
+# taken from the name of a distribution: run it on several.
 
 set -u
 # What libpam does with an include loop depends on these: the same ones everywhere.
@@ -35,13 +38,42 @@ root=$(cd "$here/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cc -O1 "$root/tests/e2e/pamapp.c" -o "$work/pamapp" -lpam || exit 2
+if [ -n "${LIBPAM:-}" ]; then
+	cc -O1 "$here/stackapp.c" -o "$work/stackapp" -L"$LIBPAM/lib" -Wl,-rpath,"$LIBPAM/lib" -lpam || exit 2
+else
+	cc -O1 "$here/stackapp.c" -o "$work/stackapp" -lpam || exit 2
+fi
+# The libpam a program loads, and the directory of its modules.
+libpam_of() { ldd "$1" | sed -n 's/.*libpam\.so\.0 => \([^ ]*\).*/\1/p'; }
+modules_of() { strings "$1" 2>/dev/null | sed -n 's|^\(/.*/security\)/$|\1|p' | head -1; }
+# The links of a merged /usr that this system has, in the root $1.
+lib_links() {
+	mkdir -p "$1/usr/lib"
+	for l in /lib /lib64 /usr/lib64; do
+		if [ -L $l ] && [ ! -e "$1$l" ]; then
+			mkdir -p "$1$(dirname "$(readlink -f $l)")"
+			ln -s "$(readlink $l)" "$1$l"
+		fi
+	done
+}
+# with_libpam TREE LIBPAM MODULE...: those, where that libpam looks for them.
+with_libpam() {
+	lib_links "$1"
+	mkdir -p "$1$(modules_of "$2")"
+	cp -L "$2" "$1/usr/lib/libpam.so.0"
+	for m in "${@:3}"; do cp "$(modules_of "$2")/pam_$m.so" "$1$(modules_of "$2")/"; done
+}
 printf 'XDG_SEAT DEFAULT=evil\n' > /root/.pam_environment
 bash "$here/cases.sh" "$work/cases" >/dev/null
+lib=$(libpam_of "$work/pamapp")
+[ -d "$(modules_of "$lib")" ] || { echo "run.sh: $lib does not say where its modules are" >&2; exit 2; }
 
 fail=0 n=0
 for c in "$work"/cases/*; do
 	name=$(basename "$c")
 	n=$((n + 1))
+	with_libpam "$c" "$lib" env permit
+	cp "$(modules_of "$lib")/pam_permit.so" "$c$(modules_of "$lib")/pam_slinit.so"
 	"$work/pamapp" root "$c/etc/pam.d" "$work/report" --setcred 1 >/dev/null 2>&1
 	if grep -q '^env XDG_SEAT=evil' "$work/report"; then libpam=reads; else libpam=clean; fi
 	if "$root/tools/slpam-audit" --root "$c" --quiet 2>/dev/null | grep -q 'error: pam_env.so user_readenv=1'; then
@@ -61,23 +93,12 @@ done
 # MODDIR is the directory of libpam's own modules. The pam_slinit.so
 # line, optional, missing and first, makes the service one whose logins the
 # audit answers for, and changes nothing for libpam.
-if [ -n "${LIBPAM:-}" ]; then
-	moddir=$LIBPAM/lib/security debian=
-	cc -O1 "$here/stackapp.c" -o "$work/stackapp" -L"$LIBPAM/lib" -Wl,-rpath,"$LIBPAM/lib" -lpam || exit 2
-else
-	debian=$([ -e /etc/debian_version ] && echo debian)
-	moddir=$(dirname "$(find /usr/lib /usr/lib64 -name pam_permit.so 2>/dev/null | head -1)")
-	cc -O1 "$here/stackapp.c" -o "$work/stackapp" -lpam || exit 2
-fi
+lib=$(libpam_of "$work/stackapp")
+moddir=$(modules_of "$lib")
 # $1 the tree, $2 its stack, with \n between lines.
 tree() {
-	mkdir -p "$1/etc/pam.d" "$1/usr/lib/security" "$1$moddir"
-	for dir in /usr/lib/security "$moddir"; do
-		cp "$moddir/pam_permit.so" "$moddir/pam_deny.so" "$1$dir/"
-	done
-	# Whose libpam reads these files: only Debian's knows @include.
-	: > "$1/etc/os-release"
-	[ -z "$debian" ] || : > "$1/etc/debian_version"
+	mkdir -p "$1/etc/pam.d"
+	with_libpam "$1" "$lib" permit deny
 	{
 		printf -- '-session optional pam_slinit.so\n'
 		case $2 in auth*) ;; *) echo 'auth required pam_permit.so' ;; esac
@@ -118,7 +139,7 @@ while IFS='|' read -r name stack; do
 	migrate_n=$((migrate_n + 1))
 	c="$work/migrate/$name"
 	tree "$c" "$stack"
-	cp "$moddir/pam_permit.so" "$c/usr/lib/security/pam_elogind.so"
+	cp "$moddir/pam_permit.so" "$c$moddir/pam_elogind.so"
 	cp -a "$c" "$c.after"
 	sed -i 's/pam_elogind/pam_slinit/' "$c.after/etc/pam.d/svc"
 	libpam=$(libpam_says "$c.after")
@@ -131,9 +152,8 @@ done < "$here/migrate.txt"
 
 # And random stacks, where the audit's reasons are checked too.
 cc -O1 -shared -fPIC "$here/pam_answers.c" -o "$moddir/pam_answers.so" || exit 2
-# shellcheck disable=SC2086
-python3 "$here/stacks.py" "$work/stacks" "$root/tools/slpam-audit" "$work/stackapp" "$moddir" \
-	"${STACKS:-300}" "${SEED:-1}" $debian || fail=$((fail + 1))
+python3 "$here/stacks.py" "$work/stacks" "$root/tools/slpam-audit" "$work/stackapp" "$lib" "$moddir" \
+	"${STACKS:-300}" "${SEED:-1}" || fail=$((fail + 1))
 rm -f "$moddir/pam_answers.so"
 
 # And whole systems, for where libpam looks for files and modules, and
@@ -150,7 +170,8 @@ if [ -n "${VOID:-}" ]; then
 	cc -O1 "$here/stackapp.c" -o "$work/stackapp-tree" -lpam || exit 2
 else
 	basemod=$moddir
-	mkdir -p "$base$basemod" "$base/usr/lib"
+	lib_links "$base"
+	mkdir -p "$base$basemod"
 	for m in permit deny warn nologin; do
 		# A libpam built for this test may have been given fewer; they are the same modules.
 		[ -e "$moddir/pam_$m.so" ] && from=$moddir || from=$(dirname "$(find /usr/lib -name pam_permit.so | head -1)")
@@ -160,7 +181,7 @@ else
 		ldd "$work/stackapp"
 		ldd "$base$basemod"/*.so
 	} | grep -o '/[^ ]*' | sed 's/:$//' | grep -v "^$work" | sort -u | while read -r lib; do
-		mkdir -p "$base$(dirname "$lib")"
+		mkdir -p "$base$(readlink -f "$(dirname "$lib")")"
 		cp -L "$lib" "$base$lib"
 	done
 	cp "$work/stackapp" "$work/stackapp-tree"
@@ -200,6 +221,13 @@ sshd_n=0 sshd_skipped=0
 if [ -x /usr/sbin/sshd ]; then
 	mkdir -p /run/sshd
 	[ -e /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -A >/dev/null
+	# One built without PAM says no to every UsePAM.
+	if (cd / && /usr/sbin/sshd -T -f /dev/null -o UsePAM=yes 2>/dev/null) | grep -qix 'usepam yes'; then
+		knows_pam=yes
+	else
+		knows_pam=no
+		echo "skipped whether sshd uses PAM: this one is built without"
+	fi
 	for layout in "$here"/sshd/*/; do
 		name=$(basename "$layout")
 		c="$work/sshd/$name"
@@ -223,13 +251,13 @@ if [ -x /usr/sbin/sshd ]; then
 		sshd=$(printf '%s\n' "$effective" | python3 "$here/sshd_effective.py")
 		sshd=${sshd%%:*}
 		# A warning, not an unsafe file: whether sshd would use PAM at all.
-		if printf '%s\n' "$effective" | grep -qx 'usepam yes'; then pam=yes; else pam=no; fi
+		if printf '%s\n' "$effective" | grep -qix 'usepam yes'; then pam=yes; else pam=no; fi
 		if "$root/tools/slpam-audit" --root "$c" --quiet 2>/dev/null | grep -q 'warning: UsePAM'; then
 			warned=no
 		else
 			warned=yes
 		fi
-		if [ "$pam" != "$warned" ]; then
+		if [ $knows_pam = yes ] && [ "$pam" != "$warned" ]; then
 			echo "FAIL sshd layout $name: sshd usepam $pam, slpam-audit says $warned"
 			fail=$((fail + 1))
 		fi

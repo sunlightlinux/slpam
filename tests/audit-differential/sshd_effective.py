@@ -50,6 +50,7 @@ def match_pattern_list(s, patterns):
 hits = set()
 for line in sys.stdin.buffer.read().decode("latin1").splitlines():
     key, _, value = line.partition(" ")
+    key = key.lower()  # OpenSSH 10 prints them as sshd_config(5) spells them
     if key == "acceptenv":
         hits |= {g for g in GUARDED if match_pattern(g, value)}
     elif key == "permituserenvironment" and value != "no":
