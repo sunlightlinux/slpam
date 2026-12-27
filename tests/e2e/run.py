@@ -3199,6 +3199,25 @@ class RefusedRelease(Case):
                 self.assertEqual(len(r.called("ReleaseSession")), 1)
 
 
+class Stopped(Case):
+    """A login process that did not run while the reply came, until the time to wait was over."""
+
+    def stopped(self, method):
+        for at in ("polled", "sent"):
+            with self.subTest(at=at):
+                r = self.login(capture_log=True, environ={"SLPAM_STOPPED": "%s:%s" % (at, method)})
+                self.assertEqual((r.status, r.opened, r.closed), (0, PAM_SUCCESS, PAM_SUCCESS), r.log)
+                self.assertEqual([c["call"] for c in r.calls], ["CreateSessionWithPIDFD", "ReleaseSession"])
+                self.assertEqual(r.left, [])
+                self.assertEqual(len(set(r.fds)), 1, "fds leaked: %s" % r.fds)
+
+    def test_a_session_made_meanwhile_is_the_logins(self):
+        self.stopped("CreateSessionWithPIDFD")
+
+    def test_a_session_released_meanwhile_is_released(self):
+        self.stopped("ReleaseSession")
+
+
 class Descriptors(Case):
     """Logins of a process with hardly a file descriptor left to have."""
 

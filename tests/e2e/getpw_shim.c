@@ -15,18 +15,25 @@
  * to wait for the answer. With SLPAM_CONNECT_PAUSE=N a unix socket that has
  * connected is N milliseconds old when the module goes on: time for the
  * other end to close it. SLPAM_NO_PIDFD makes pidfd_open() unknown.
+ * SLPAM_STOPPED=sent:METHOD or polled:METHOD is a login process that was
+ * stopped for a minute and more in that D-Bus call, just after it was sent or
+ * just after poll() said that there is something to read, while the reply
+ * came.
  */
 
 #define _GNU_SOURCE
 
 #include <dlfcn.h>
 #include <errno.h>
+#include <poll.h>
 #include <pwd.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 #include <syslog.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -149,6 +156,7 @@ int setsockopt(int fd, int level, int name, const void *value, socklen_t len)
 static struct {
         bool stopped, told;
         long long now, start;           /* nanoseconds */
+        long long lost;                 /* what it did not see pass: SLPAM_STOPPED */
 } its_clock;
 
 /*
@@ -192,6 +200,8 @@ int clock_gettime(clockid_t id, struct timespec *t)
                 return 0;
         }
         r = real_clock_gettime(id, t);
+        if (r == 0 && id == CLOCK_MONOTONIC)
+                t->tv_sec += (time_t) (its_clock.lost / 1000000000);
         if (r == 0 && id == CLOCK_MONOTONIC)
                 its_clock.now = t->tv_sec * 1000000000LL + t->tv_nsec;
         return r;
@@ -304,14 +314,89 @@ void *dbus_connection_send_with_reply_and_block(void *conn, void *message, int t
         return reply;
 }
 
+/* The call that is waited for on a socket of its own, and what SLPAM_STOPPED does to it. */
+static struct {
+        int sock;
+        bool stops;
+} waits = { .sock = -1 };
+
+static int real_poll(struct pollfd *p, nfds_t n, int ms)
+{
+        return ((int (*)(struct pollfd *, nfds_t, int)) dlsym(RTLD_NEXT, "poll"))(p, n, ms);
+}
+
+/* The number at p in a message, in this machine's order, as libdbus on the same machine writes it. */
+static size_t number_at(const char *p)
+{
+        uint32_t n;
+
+        memcpy(&n, p, sizeof(n));
+        return n;
+}
+
+/*
+ * Until a method return or an error is there to be read, and then a minute
+ * passes. What comes first may be a signal. Nothing is taken from the socket.
+ */
+static void stop_until_replied(int sock)
+{
+        const struct timespec nap = { .tv_nsec = 5 * 1000000L };
+        char buf[4096];
+
+        for (;;) {
+                ssize_t n = recv(sock, buf, sizeof(buf), MSG_PEEK | MSG_DONTWAIT);
+
+                /* The type, and the lengths of the body and of the header's fields. */
+                for (size_t at = 0; n > 0 && at + 16 <= (size_t) n;
+                     at += 16 + ((number_at(buf + at + 12) + 7) & ~(size_t) 7) + number_at(buf + at + 4))
+                        if (buf[at + 1] == 2 || buf[at + 1] == 3) {
+                                its_clock.lost += 60 * 1000000000LL;
+                                return;
+                        }
+                (void) real_nanosleep(&nap, NULL);
+        }
+}
+
+/* By another name: libc declares that poll() only writes to p, and gcc warns of reading it. */
+int its_poll(struct pollfd *p, nfds_t n, int ms) __asm__("poll");
+int its_poll(struct pollfd *p, nfds_t n, int ms)
+{
+        const bool ours = n == 1 && waits.sock >= 0 && p->fd == waits.sock;
+        int r;
+
+        r = real_poll(p, n, ms);
+        if (ours && waits.stops && r > 0) {
+                waits.stops = false;
+                stop_until_replied(waits.sock);
+        }
+        return r;
+}
+
 unsigned int dbus_connection_send_with_reply(void *conn, void *message, void **pending, int timeout_ms);
 unsigned int dbus_connection_send_with_reply(void *conn, void *message, void **pending, int timeout_ms)
 {
         unsigned int (*real)(void *, void *, void **, int) = libdbus(__func__);
+        unsigned int (*get_fd)(void *, int *) = libdbus("dbus_connection_get_unix_fd");
+        const char *(*member)(void *) = libdbus("dbus_message_get_member");
+        const char *stopped = getenv("SLPAM_STOPPED");
+        const char *method = stopped != NULL ? strchr(stopped, ':') : NULL;
+        unsigned int r;
 
         log_call(message, timeout_ms);
-        return real(conn, message, pending, timeout_ms);
+        r = real(conn, message, pending, timeout_ms);
+        if (in_call || !r)
+                return r;
+        waits.sock = -1;
+        waits.stops = method != NULL && strcmp(method + 1, member(message)) == 0;
+        if (waits.stops)
+                (void) get_fd(conn, &waits.sock);
+        if (waits.stops && strncmp(stopped, "sent:", 5) == 0) {
+                waits.stops = false;
+                stop_until_replied(waits.sock);
+        }
+        return r;
 }
+
 
 int connect(int fd, const struct sockaddr *sa, socklen_t len)
 {

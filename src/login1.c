@@ -398,6 +398,7 @@ static DBusMessage *call_login1(DBusConnection *conn, DBusMessage *m, bool fd_in
         DBusPendingCall *pending = NULL;
         DBusMessage *reply = NULL;
         int sock = -1, spare = -1;
+        bool late = false;
 
         *sent = false;
         if (!dbus_connection_get_unix_fd(conn, &sock)) {
@@ -422,17 +423,27 @@ static DBusMessage *call_login1(DBusConnection *conn, DBusMessage *m, bool fd_in
         while (*sent && !dbus_pending_call_get_completed(pending)) {
                 struct pollfd p = { .fd = sock, .events = POLLIN };
                 DBusDispatchStatus status = dbus_connection_get_dispatch_status(conn);
-                long long left = deadline - now_ms();
+                long long left;
 
-                if (left <= 0)
-                        break;
+                /* Only this completes the call, so the time is looked at after it. */
                 if (status == DBUS_DISPATCH_DATA_REMAINS) {
                         status = dbus_connection_dispatch(conn);
                         if (status != DBUS_DISPATCH_NEED_MEMORY)
                                 continue;
                 }
-                if (!dbus_connection_get_is_connected(conn))
+                if (late || !dbus_connection_get_is_connected(conn))
                         break;
+                /*
+                 * A process that was stopped can find the time gone and the
+                 * reply here, with the id of a session: one last look, that
+                 * does not wait. Nothing else adds to what is dispatched
+                 * above, so that comes to an end.
+                 */
+                left = deadline - now_ms();
+                if (left <= 0) {
+                        late = true;
+                        left = 0;
+                }
                 /* It is here, and there was no memory to take it in. */
                 if (status == DBUS_DISPATCH_NEED_MEMORY && left > 10)
                         left = 10;
