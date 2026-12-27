@@ -153,8 +153,8 @@ static void test_session_reply(void)
                 "{\"parameters\":{\"Id\":\"c-3\",\"RuntimePath\":\"/r\",\"UID\":1}}",
                 "{\"parameters\":{\"Id\":\"c\\n\",\"RuntimePath\":\"/r\",\"UID\":1}}",
                 "{\"parameters\":{\"Id\":\"../c\",\"RuntimePath\":\"/r\",\"UID\":1}}",
-                "{\"parameters\":{\"Id\":\"c11111111111111111111111111111111111111111111111111111111111111111\","
-                "\"RuntimePath\":\"/r\",\"UID\":1}}",
+                ("{\"parameters\":{\"Id\":\"c11111111111111111111111111111111111111111111111111111111111111111\","
+                 "\"RuntimePath\":\"/r\",\"UID\":1}}"),
                 "{\"parameters\":{\"Id\":3,\"RuntimePath\":\"/r\",\"UID\":1}}",
                 "{\"parameters\":{\"Id\":\"c3\",\"UID\":1}}",
                 "{\"parameters\":{\"Id\":\"c3\",\"RuntimePath\":\"run/user\",\"UID\":1}}",

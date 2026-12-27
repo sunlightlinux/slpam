@@ -532,8 +532,8 @@ static void test_daemon_accepts(void)
         static const char *const desktops_bad[] = { "a\"b", "a'b", "a\\b", "a\nUID=0", "a\tb", "a\x7f" };
 
         static const char *const inhibits_ok[] = { "sleep", "shutdown:sleep", "idle:handle-lid-switch",
-                                                    "handle-power-key:handle-suspend-key:handle-hibernate-key:"
-                                                    "handle-reboot-key" };
+                                                    ("handle-power-key:handle-suspend-key:handle-hibernate-key:"
+                                                     "handle-reboot-key") };
         static const char *const inhibits_bad[] = { NULL, "", "suspend", "sleep:", ":sleep", "sleep::idle",
                                                      "shutdown,sleep", "handle", "Sleep", "sleep " };
 
