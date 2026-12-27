@@ -318,9 +318,13 @@ For packagers: `CPPFLAGS` and `LDFLAGS` now reach all three outputs, and
   pidfd (Linux 6.5 and later), and one that is gone is `-ESRCH`.
 - **`libslinit-login`: a login record no login daemon wrote is refused.**
   One with a NUL in it is `-EBADMSG` and one that is not UTF-8 `-EINVAL`,
-  as in libelogind; one with a field set twice or a control character
-  outside quotes is `-EBADMSG` for the calls that read that field. Before, the last `ACTIVE=` or `UID=` won. These files tell
-  polkit who is active.
+  as in libelogind, and one with any field set twice or a control character
+  outside quotes is `-EBADMSG`. Before, the last `ACTIVE=` or `UID=` won.
+  These files tell polkit who is active, and polkit takes some errors for
+  "active", so about such a record, or one larger than 256 KiB,
+  `sd_session_is_active()` and `sd_uid_is_on_seat()` say no,
+  `sd_session_is_remote()` yes and `sd_uid_get_state()` `offline`; every
+  other call fails.
 - **`libslinit-login`: the owner of a process outside the caller's cgroup
   namespace is no longer read from a file outside
   `/run/systemd/sessions`.** A cgroup or seat name with `..` in it is

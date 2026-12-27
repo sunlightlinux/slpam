@@ -568,8 +568,10 @@ SL_PUBLIC int sd_uid_get_state(uid_t uid, char **state)
         if (r < 0)
                 return r;
         r = sl_env_get(path, "STATE", &s, NULL);
-        if (r == -ENOENT) {
-                /* No record: the user is not logged in. */
+        if (r == -ENOENT || sl_env_refused(r)) {
+                /* No record: the user is not logged in. One that is refused
+                 * is no proof that the user is; an error would make polkitd
+                 * go by the session's ACTIVE= instead. */
                 free(s);
                 s = strdup("offline");
                 r = s ? 0 : -ENOMEM;
@@ -737,26 +739,37 @@ static int session_field(const char *session, const char *key, int empty_error, 
         return 0;
 }
 
-static int session_bool(const char *session, const char *key, int empty_error)
+/* refused: the answer for a record that is refused, the one that allows
+ * the less. An error does not: polkitd takes one for "active", since it is
+ * not 0, and gdm one for "not remote". */
+static int session_bool(const char *session, const char *key, int empty_error, int refused)
 {
-        char *s = NULL;
-        int r = session_field(session, key, empty_error, &s);
+        char path[PATH_MAX], *s = NULL;
+        int r;
 
+        r = session_file(session, path, sizeof(path));
         if (r < 0)
                 return r;
-        r = sl_parse_boolean(s);
+        r = sl_env_get(path, key, &s, NULL);
+        if (r == -ENOENT)
+                return -ENXIO;
+        if (sl_env_refused(r))
+                return refused;
+        if (r < 0)
+                return r;
+        r = s && *s ? sl_parse_boolean(s) : empty_error;
         free(s);
         return r;
 }
 
 SL_PUBLIC int sd_session_is_active(const char *session)
 {
-        return session_bool(session, "ACTIVE", -EIO);
+        return session_bool(session, "ACTIVE", -EIO, 0);
 }
 
 SL_PUBLIC int sd_session_is_remote(const char *session)
 {
-        return session_bool(session, "REMOTE", -ENODATA);
+        return session_bool(session, "REMOTE", -ENODATA, 1);
 }
 
 SL_PUBLIC int sd_session_get_state(const char *session, char **state)
@@ -936,7 +949,8 @@ SL_PUBLIC int sd_uid_is_on_seat(uid_t uid, int require_active, const char *seat)
         if (r < 0)
                 return r;
         r = sl_env_get(path, require_active ? "ACTIVE_UID" : "UIDS", &s, NULL);
-        if (r == -ENOENT)
+        /* A record that is refused puts nobody on the seat. */
+        if (r == -ENOENT || sl_env_refused(r))
                 return 0;
         if (r < 0)
                 return r;

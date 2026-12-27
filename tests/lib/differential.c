@@ -37,6 +37,8 @@
 #include <sys/uio.h>
 #include <sys/un.h>
 
+#include "polkit.h"
+
 static void *lib;
 
 static void *sym(const char *name)
@@ -483,8 +485,50 @@ static void journal_and_daemon(const char *dir)
         }
 }
 
+static void put_record(const char *path, const char *content, size_t len, bool pad)
+{
+        FILE *f;
+
+        unlink(path);
+        if (!content)
+                return;
+        f = fopen(path, "w");
+        if (!f) {
+                perror(path);
+                exit(2);
+        }
+        fwrite(content, 1, len, f);
+        for (int i = 0; pad && i < POLKIT_PAD; i++)
+                fputc('#', f);
+        fclose(f);
+}
+
+/* One line for each case of polkit.h: its name, subject.active, and how
+ * much the default allows. Writes the records in /run/systemd. */
+static void polkit_table(void)
+{
+        const struct polkit_calls calls = {
+                (int (*)(const char *, char **))sym("sd_session_get_seat"),
+                (int (*)(const char *, uid_t *))sym("sd_session_get_uid"),
+                (int (*)(uid_t, char **))sym("sd_uid_get_state"),
+                (int (*)(const char *))sym("sd_session_is_active"),
+        };
+
+        for (size_t i = 0; i < sizeof(polkit_cases) / sizeof(polkit_cases[0]); i++) {
+                const struct polkit_case *t = &polkit_cases[i];
+                bool local, active;
+
+                put_record("/run/systemd/sessions/pk", t->session, t->session_len, t->pad_session);
+                put_record("/run/systemd/users/1000", t->user, t->user_len, t->pad_user);
+                local = polkit_local(&calls, "pk");
+                active = polkit_active(&calls, "pk");
+                printf("%s %d %d\n", t->name, active, polkit_default(local, active));
+        }
+}
+
 int main(int argc, char **argv)
 {
+        bool polkit = false;
         char **sessions = NULL, **seats = NULL, **machines = NULL;
         uid_t *uids = NULL;
         bool pids = false;
@@ -499,8 +543,12 @@ int main(int argc, char **argv)
                 jdir = argv[2];
                 a += 2;
         }
+        if (argc > 1 && strcmp(argv[1], "-k") == 0) {
+                polkit = true;
+                a++;
+        }
         if (argc != a + 1) {
-                fprintf(stderr, "usage: differential [-p | -j DIR] LIBRARY\n");
+                fprintf(stderr, "usage: differential [-p | -j DIR | -k] LIBRARY\n");
                 return 2;
         }
         lib = dlopen(argv[a], RTLD_NOW | RTLD_LOCAL);
@@ -509,6 +557,10 @@ int main(int argc, char **argv)
                 return 2;
         }
 
+        if (polkit) {
+                polkit_table();
+                return 0;
+        }
         if (jdir) {
                 journal_and_daemon(jdir);
                 return 0;

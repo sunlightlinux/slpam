@@ -52,13 +52,17 @@ int sl_path(char *buf, size_t size, const char *fmt, ...)
  * ended by NULL. A key the file does not set, or sets to nothing (KEY=
  * or KEY=""), leaves *value NULL. The syntax is the env-file one logind's
  * records use: comments, quotes, backslash escapes.
- * -EINVAL for one that is not UTF-8, -EBADMSG for one with a NUL in it,
- * with a requested key set twice, or with a control character outside
- * quotes in its value: no logind writes those.
+ * The file is refused as a whole, whatever was asked for: -EINVAL when it
+ * is not UTF-8; -EBADMSG when it has a NUL in it, sets any key twice, or
+ * has a control character outside quotes in any value, which no logind
+ * writes; -EFBIG when it is larger than this library reads. To answer from
+ * the fields that look sound would mix them with the error for the others.
  * 0, -ENOENT for a missing file, or another -errno; on error nothing
  * is stored.
  */
 int sl_env_get(const char *path, ...);
+/* Whether an answer of sl_env_get() is one of those three. */
+bool sl_env_refused(int r);
 
 /* Split on whitespace: a NULL-terminated array, an empty one when s has
  * no words in it. -ENOMEM. */

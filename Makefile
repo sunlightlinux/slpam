@@ -127,11 +127,11 @@ lib: $(LIB)
 TEST_LIB     = tests/lib/test_lib
 TEST_LIB_SAN = tests/lib/test_lib_san
 
-$(TEST_LIB): tests/lib/test_lib.c $(LIB_SRCS) $(LIB_HDRS)
+$(TEST_LIB): tests/lib/test_lib.c tests/lib/polkit.h $(LIB_SRCS) $(LIB_HDRS)
 	$(CC) -O0 -g -Wall -Wextra -Wno-format-truncation -DSLLOGIN_TESTING -Iinclude -Ilib \
 		tests/lib/test_lib.c $(LIB_SRCS) -o $@ -pthread
 
-$(TEST_LIB_SAN): tests/lib/test_lib.c $(LIB_SRCS) $(LIB_HDRS)
+$(TEST_LIB_SAN): tests/lib/test_lib.c tests/lib/polkit.h $(LIB_SRCS) $(LIB_HDRS)
 	$(CC) -O1 -g -Wall -Wextra -Wno-format-truncation -DSLLOGIN_TESTING -Iinclude -Ilib \
 		-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
 		tests/lib/test_lib.c $(LIB_SRCS) -o $@ -pthread

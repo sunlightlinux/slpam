@@ -206,14 +206,17 @@ On purpose, and invisible to a program that uses the calls as documented:
   held by a pidfd (`SO_PEERPIDFD`, Linux 6.5), as in systemd since 258,
   and a peer that has been reaped is `-ESRCH`. On an older kernel the
   answer is libelogind's.
-- **A record no logind wrote is refused.** One that sets a field twice is
-  `-EBADMSG` for the calls that read that field, where libelogind takes
-  the last: a value that ran into the next line looks like this, and the
-  field may be `UID=` or `ACTIVE=`. So is a field with a control character
-  outside quotes, which slinit-logind and systemd always quote. As in
-  libelogind, a record with a NUL in it is `-EBADMSG` and one with an
-  assignment that is not UTF-8 is `-EINVAL`, for every call. The answer is
-  an error, not "active" and not "inactive".
+- **A record no logind wrote is refused, whole.** One that sets any field
+  twice is `-EBADMSG`, where libelogind takes the last: a value that ran
+  into the next line looks like this, and the field may be `UID=` or
+  `ACTIVE=`. So is one with a control character outside quotes in any
+  value, which slinit-logind and systemd always quote. As in libelogind, a
+  record with a NUL in it is `-EBADMSG` and one with an assignment that is
+  not UTF-8 is `-EINVAL`. Every call about a refused record answers the
+  error, whichever field it reads, except these, whose error a program may
+  take for a yes: `sd_session_is_active()` and `sd_uid_is_on_seat()` are
+  0, `sd_session_is_remote()` is 1 and `sd_uid_get_state()` is `offline`.
+  The next section says why.
 - **A name stays in its directory.** The kernel shows a process outside
   the caller's cgroup namespace at a path like `/../c1`; libelogind
   follows it out of `/run/systemd/sessions` to find the process's owner,
@@ -231,6 +234,41 @@ On purpose, and invisible to a program that uses the calls as documented:
   a seat that lists sessions and no uids, for which libelogind answers a
   count of uids and no array. A record
   larger than 256 KiB is refused (`-EFBIG`).
+
+## What a program makes of an error
+
+The rule for a record that libelogind would answer from and this library
+refuses: the answer is the one that leads the programs that ask to allow
+less. Mostly that is the error, but not always. Read in the sources of
+December 2026:
+
+| Program | What it does | Refused record | No record |
+|---|---|---|---|
+| polkitd, on a seat | `sd_session_get_seat() == 0` | error: not on a seat, `allow_any` | `-ENXIO`: the same |
+| polkitd, active | state of the session's user is `active`; if `sd_session_get_uid()` or `sd_uid_get_state()` fails, `sd_session_is_active()` as a boolean, so that an error is "active" | session: 0, not active; user: `offline`, not active, and the session's `ACTIVE=` is not asked | session: `-ENXIO`, active but not on a seat; user: `offline` |
+| polkitd, a session's user | `sd_session_get_uid() < 0` is an error | error: refused | the same |
+| udisks2 | `sd_uid_is_on_seat() > 0`, else the action for another seat's device | 0 | 0 |
+| NetworkManager | `sd_uid_get_sessions() > 0` | error: no session | 0 |
+| dbus-daemon, `at_console` | `sd_uid_get_seats() > 0` | error: not at the console | 0 |
+| gdm, remote | an error of `sd_session_is_remote()` is "not remote" | 1, and `sd_session_get_uid()`, asked before, already failed | `-ENXIO`: that failed too |
+| gdm, `sd_seat_can_graphical()` | below 0 starts no display | error | `-ENXIO` |
+| gdm, `sd_seat_can_tty("seat0")` | as a boolean, so that an error is "has VTs" | error: it uses VTs; nothing is allowed by it | the same |
+| mutter | `sd_session_is_active() < 0`: it asks logind for its session instead | 0: it takes the session `XDG_SESSION_ID` names, and logind decides about the devices | `-ENXIO` |
+| accountsservice | an error is a session it does not count | error | `-ENXIO` |
+| pulseaudio | an error of `sd_uid_get_sessions()` leaves the list it had | error | 0, no session |
+
+sddm and kwin ask logind over D-Bus, and upower asks polkit; none of them
+calls sd-login for this.
+
+"No record" is libelogind's answer in each case. Each call reads the
+record again. A logind renames a new record over the old one, so a reader
+finds one or the other, never none in between; but a session that ends
+between two calls of polkitd has a seat for the first and is `-ENXIO`,
+"active", for the second, here as with libelogind.
+
+`tests/lib/polkit.h` makes polkitd's calls in polkitd's order over a table
+of sound, refused and missing records. `test_lib.c` checks each decision,
+and `differential.sh` that none allows more than with libelogind.
 
 ## A finding for slinit-logind
 

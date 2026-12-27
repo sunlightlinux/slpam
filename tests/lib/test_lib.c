@@ -38,6 +38,7 @@
 #include <systemd/sd-login.h>
 
 #include "internal.h"
+#include "polkit.h"
 
 static int failures, checks;
 static char root[PATH_MAX];
@@ -263,7 +264,10 @@ static void test_env_refused(void)
                 { "ACTIVE=1\nACTIVE=1\n", 0, -EBADMSG },
                 { "ACTIVE=\nACTIVE=1\n", 0, -EBADMSG },
                 { "ACTIVE=1\nACTIVE=", 0, -EBADMSG },
-                { "ACTIVE=1\nUID=1\nUID=2\n", 0, 0 }, /* not one asked for */
+                { "ACTIVE=1\nUID=1\nUID=2\n", 0, -EBADMSG }, /* nor another */
+                { "A=\nACTIVE=1\nB=\nC=\nA=", 0, -EBADMSG },
+                { "A=1\nAA=1\nACTIVE=1\nACTIVE_UID=1\nA_=1\na=1\n", 0, 0 },
+                { "a b=1\nACTIVE=1\na b=1\n9=\n9=\n#A=\n#A=\n", 0, 0 }, /* no keys */
                 /* A control character, which logind quotes. */
                 { "ACTIVE=1\x01\n", 0, -EBADMSG },
                 { "ACTIVE=1\x7f\n", 0, -EBADMSG },
@@ -271,7 +275,8 @@ static void test_env_refused(void)
                 { "ACTIVE=\\\x01\n", 0, -EBADMSG },
                 { "ACTIVE=\"1\"\x01\n", 0, -EBADMSG },
                 { "ACTIVE=\"\x01\x7f\"\n", 0, 0 },
-                { "SERVICE=\x01\nACTIVE=1\n", 0, 0 },
+                { "SERVICE=\x01\nACTIVE=1\n", 0, -EBADMSG }, /* anywhere */
+                { "ACTIVE=1\nSERVICE=a\x01", 0, -EBADMSG },
                 { "ACTIVE=1\t\r\n", 0, 0 },
         };
 
@@ -316,12 +321,40 @@ static void test_env_refused(void)
         }
         free(big);
 
-        /* What a caller sees: an error, not an active session. */
+        /* As many keys as fit, and the last one a second time. */
+        big = malloc(max);
+        CHECK(big != NULL);
+        if (big) {
+                size_t l = (size_t)sprintf(big, "ACTIVE=1\n");
+
+                for (unsigned i = 0; l + 32 < max; i++)
+                        l += (size_t)sprintf(big + l, "K%u=\n", i);
+                fx("/env/r", big);
+                CHECK_EQ(sl_env_get(fx_path("/env/r"), "ACTIVE", &v, NULL), 0);
+                CHECK_STR(v, "1");
+                free(v), v = NULL;
+                strcpy(big + l, "K7=\n");
+                fx("/env/r", big);
+                CHECK_EQ(sl_env_get(fx_path("/env/r"), "ACTIVE", &v, NULL), -EBADMSG);
+        }
+        free(big);
+
+        /* What a caller sees: every call refuses the record, and those a
+         * program may read an error of as a yes say no. */
         fx("/run/systemd/sessions/bad1", "UID=1000\nACTIVE=0\nSTATE=online\nACTIVE=1\n");
-        CHECK_EQ(sd_session_is_active("bad1"), -EBADMSG);
-        CHECK_EQ(sd_session_is_remote("bad1"), -ENODATA);
+        CHECK_EQ(sd_session_is_active("bad1"), 0);
+        CHECK_EQ(sd_session_is_remote("bad1"), 1);
+        CHECK_EQ(sd_session_get_uid("bad1", &(uid_t){ 0 }), -EBADMSG);
+        CHECK_EQ(sd_session_get_state("bad1", &v), -EBADMSG);
+        CHECK_EQ(sd_session_get_seat("bad1", &v), -EBADMSG);
+        CHECK_EQ(sd_session_get_username("bad1", NULL), -EBADMSG);
+        CHECK_EQ(sd_session_get_extra_device_access("bad1", NULL), -EBADMSG);
         fx("/run/systemd/sessions/bad1", "UID=1000\nACTIVE=1\nSERVICE=\xff\n");
-        CHECK_EQ(sd_session_is_active("bad1"), -EINVAL);
+        CHECK_EQ(sd_session_is_active("bad1"), 0);
+        CHECK_EQ(sd_session_get_uid("bad1", &(uid_t){ 0 }), -EINVAL);
+        /* The caller's mistake is still one. */
+        CHECK_EQ(sd_session_is_active("bad-1"), -EINVAL);
+        CHECK_EQ(sd_session_is_active("bad2"), -ENXIO);
         /* DESKTOP= has no escapes of its own, as in systemd now. */
         fx("/run/systemd/sessions/bad1", "DESKTOP=\"a\\\\x41\"\n");
         CHECK_EQ(sd_session_get_desktop("bad1", &v), 0);
@@ -329,13 +362,69 @@ static void test_env_refused(void)
         free(v), v = NULL;
         fx_rm("/run/systemd/sessions/bad1");
         fx("/run/systemd/users/7", "STATE=closing\nSTATE=active\n");
-        CHECK_EQ(sd_uid_get_state(7, &v), -EBADMSG);
+        CHECK_EQ(sd_uid_get_state(7, &v), 0);
+        CHECK_STR(v, "offline");
+        free(v), v = NULL;
+        CHECK_EQ(sd_uid_get_sessions(7, 1, NULL), -EBADMSG);
+        CHECK_EQ(sd_uid_get_display(7, &v), -EBADMSG);
         fx_rm("/run/systemd/users/7");
         fx("/run/systemd/seats/bad1", "ACTIVE=c1\nACTIVE_UID=1000\nACTIVE_UID=0\n");
-        CHECK_EQ(sd_uid_is_on_seat(0, 1, "bad1"), -EBADMSG);
+        CHECK_EQ(sd_uid_is_on_seat(0, 1, "bad1"), 0);
         CHECK_EQ(sd_seat_get_active("bad1", &v, NULL), -EBADMSG);
         CHECK(v == NULL);
         fx_rm("/run/systemd/seats/bad1");
+}
+
+static void polkit_record(const char *path, const char *content, size_t len, bool pad)
+{
+        FILE *f;
+
+        if (!content) {
+                fx_rm(path);
+                return;
+        }
+        fx(path, "");
+        f = fopen(fx_path(path), "w");
+        if (!f) {
+                perror(path);
+                exit(2);
+        }
+        fwrite(content, 1, len, f);
+        for (int i = 0; pad && i < POLKIT_PAD; i++)
+                fputc('#', f);
+        fclose(f);
+}
+
+/* polkitd's decision about a session, for each kind of record. */
+static void test_polkit(void)
+{
+        static const struct polkit_calls calls = {
+                sd_session_get_seat, sd_session_get_uid, sd_uid_get_state, sd_session_is_active,
+        };
+
+        for (size_t i = 0; i < sizeof(polkit_cases) / sizeof(polkit_cases[0]); i++) {
+                const struct polkit_case *t = &polkit_cases[i];
+                bool local, active;
+
+                polkit_record("/run/systemd/sessions/pk", t->session, t->session_len, t->pad_session);
+                polkit_record("/run/systemd/users/1000", t->user, t->user_len, t->pad_user);
+                local = polkit_local(&calls, "pk");
+                active = polkit_active(&calls, "pk");
+                if (active != t->active || polkit_default(local, active) != t->allow)
+                        fprintf(stderr, "for polkit case %s:\n", t->name);
+                CHECK_EQ(active, t->active);
+                CHECK_EQ(polkit_default(local, active), t->allow);
+        }
+        fx_rm("/run/systemd/users/1000");
+
+        /* Each call reads the record again. One that goes between the two
+         * questions leaves the first answer and an error, "active" to
+         * polkitd, for the second; so it is with libelogind. */
+        fx("/run/systemd/sessions/pk", SOUND("0", "online"));
+        CHECK(polkit_local(&calls, "pk"));
+        fx_rm("/run/systemd/sessions/pk");
+        CHECK_EQ(sd_session_is_active("pk"), -ENXIO);
+        CHECK(polkit_active(&calls, "pk"));
 }
 
 static void test_parsers(void)
@@ -2119,6 +2208,7 @@ int main(void)
 
         test_env();
         test_env_refused();
+        test_polkit();
         test_parsers();
         login_fixture();
         test_pid();

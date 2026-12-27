@@ -191,22 +191,66 @@ static bool utf8_valid(const char *s)
 struct want {
         const char *key;
         char **value;
-        bool set;
 };
+
+/* The names assigned so far, each with its NUL. */
+struct names {
+        struct sb list;
+        size_t n;
+};
+
+static int names_add(struct names *k, const char *name)
+{
+        int r;
+
+        do {
+                r = sb_put(&k->list, *name);
+        } while (r >= 0 && *name++);
+        k->n++;
+        return r;
+}
+
+static int name_cmp(const void *a, const void *b)
+{
+        return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+/* Whether a name was assigned twice: 1, 0 or -ENOMEM. Sorted, since a file
+ * of this size has room for tens of thousands. */
+static int names_repeat(const struct names *k)
+{
+        const char **v, *p = k->list.s;
+        int r = 0;
+
+        if (k->n < 2)
+                return 0;
+        v = calloc(k->n, sizeof(*v));
+        if (!v)
+                return -ENOMEM;
+        for (size_t i = 0; i < k->n; i++, p += strlen(p) + 1)
+                v[i] = p;
+        qsort(v, k->n, sizeof(*v), name_cmp);
+        for (size_t i = 1; i < k->n && r == 0; i++)
+                r = strcmp(v[i - 1], v[i]) == 0;
+        free(v);
+        return r;
+}
 
 /*
  * The assignment just read, keep bytes of whose value count. One with no
  * value at all (KEY= or KEY="") is stored as NULL, like one never made.
  *
  * -EINVAL when it is not UTF-8, whatever its key, as in libelogind.
- * -EBADMSG for a wanted key that was assigned before, or whose value has a
- * control character (raw) outside quotes: slinit-logind writes neither, so
- * the file is not its record, or a value in it has run into the next line,
- * and no one of the two answers is better than the other.
+ * -EBADMSG, whatever its key too, when the value has a control character
+ * (raw) outside quotes: no logind writes one, so the file is not its
+ * record, or a value in it has run into the next line. A name assigned
+ * twice says the same; parse_env() looks for those at the end.
  */
-static int assign(struct want *w, size_t n, struct sb *key, struct sb *val, size_t keep, bool raw)
+static int assign(struct want *w, size_t n, struct names *names, struct sb *key, struct sb *val,
+                  size_t keep, bool raw)
 {
         size_t i;
+        int r;
 
         if (val->len > 0)
                 val->s[keep] = '\0';
@@ -216,19 +260,22 @@ static int assign(struct want *w, size_t n, struct sb *key, struct sb *val, size
                 return -EINVAL;
         if (!env_name_valid(key->s))
                 return 0;
+        if (raw)
+                return -EBADMSG;
+        r = names_add(names, key->s);
+        if (r < 0)
+                return r;
         for (i = 0; i < n; i++) {
                 char *c = NULL;
 
                 if (strcmp(w[i].key, key->s) != 0)
                         continue;
-                if (w[i].set || raw)
-                        return -EBADMSG;
-                w[i].set = true;
                 if (val->len > 0) {
                         c = strdup(val->s);
                         if (!c)
                                 return -ENOMEM;
                 }
+                free(*w[i].value);
                 *w[i].value = c;
         }
         return 0;
@@ -249,6 +296,7 @@ enum state {
 static int parse_env(const char *p, size_t len, struct want *w, size_t n)
 {
         struct sb key = {0}, val = {0};
+        struct names names = {0};
         enum state st = PRE_KEY;
         size_t keep = 0; /* length of val less its unquoted trailing blanks */
         bool raw = false; /* val has a control character outside quotes */
@@ -283,7 +331,7 @@ static int parse_env(const char *p, size_t len, struct want *w, size_t n)
                         break;
                 case PRE_VALUE:
                         if (c == '\n' || c == '\r') {
-                                r = assign(w, n, &key, &val, val.len, raw);
+                                r = assign(w, n, &names, &key, &val, val.len, raw);
                                 st = PRE_KEY;
                         } else if (c == '\'')
                                 st = SQUOTE;
@@ -299,7 +347,7 @@ static int parse_env(const char *p, size_t len, struct want *w, size_t n)
                         break;
                 case VALUE:
                         if (c == '\n' || c == '\r') {
-                                r = assign(w, n, &key, &val, keep, raw);
+                                r = assign(w, n, &names, &key, &val, keep, raw);
                                 st = PRE_KEY;
                         } else if (c == '\\') {
                                 /* Blanks before an escape are not trailing. */
@@ -352,10 +400,21 @@ static int parse_env(const char *p, size_t len, struct want *w, size_t n)
                 }
         }
         if (r >= 0 && st != PRE_KEY && st != KEY && st != COMMENT && st != COMMENT_ESCAPE)
-                r = assign(w, n, &key, &val, st == VALUE ? keep : val.len, raw);
+                r = assign(w, n, &names, &key, &val, st == VALUE ? keep : val.len, raw);
+        if (r >= 0) {
+                r = names_repeat(&names);
+                if (r > 0)
+                        r = -EBADMSG;
+        }
+        free(names.list.s);
         free(key.s);
         free(val.s);
         return r;
+}
+
+bool sl_env_refused(int r)
+{
+        return r == -EBADMSG || r == -EINVAL || r == -EFBIG;
 }
 
 int sl_env_get(const char *path, ...)
@@ -395,7 +454,6 @@ int sl_env_get(const char *path, ...)
         for (size_t i = 0; i < n; i++) {
                 tmp[i].key = w[i].key;
                 tmp[i].value = &got[i];
-                tmp[i].set = false;
         }
         /* A NUL would end the file early for libelogind, which refuses it. */
         r = len > 0 && memchr(buf, '\0', len) ? -EBADMSG : parse_env(buf, len, tmp, n);

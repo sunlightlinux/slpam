@@ -91,16 +91,10 @@ STATE=a \
 DESKTOP="" x ""
 EOF
 printf 'SEAT=a\\\r\nTTY="a\\\r\n"\nTYPE=a\\\nCLASS=x\nSERVICE=a  \\' > "$fx/sessions/c42"
-# Not UTF-8, or with a NUL in it: refused, but not for what is no assignment.
-n=50
-for v in '\303\251' '\377' '\303' '\200' '\300\257' '\340\200\257' '\355\240\200' '\357\277\277' \
-         '\357\267\220' '\360\237\220\247' '\364\220\200\200' '\370\210\200\200\200' 'a\0b'; do
-        printf "ACTIVE=1\nUSER=$v\nUID=1000\n" > "$fx/sessions/c$n"
-        n=$((n + 1))
-done
-printf 'US\351R=x\nACTIVE=1\n' > "$fx/sessions/c70"
+# What is no assignment may be anything.
+printf 'ACTIVE=1\nUSER=\303\251\nUID=1000\n' > "$fx/sessions/c50"
+printf 'ACTIVE=1\nUSER=\360\237\220\247\nUID=1000\n' > "$fx/sessions/c51"
 printf '# \377\n\377\nACTIVE=1\n' > "$fx/sessions/c71"
-printf '# \0\nACTIVE=1\n' > "$fx/sessions/c72"
 printf 'ACTIVE="\001\177"\n' > "$fx/sessions/c73"
 echo 'UID=7' > "$fx/sessions/.#c7tmp"
 echo 'UID=8' > "$fx/sessions/c8~"
@@ -162,31 +156,58 @@ echo 'x' > "$fx/machines/bad..name"
 # does.
 ex=$tmp/ex
 mkdir -p "$ex/sessions" "$ex/users" "$ex/seats" "$ex/machines"
-printf 'UID=1000\nUID=1002\nACTIVE=0\nACTIVE=1\nSTATE=closing\n' > "$ex/sessions/twice"
-printf 'UID=1000\nACTIVE=0\nTYPE=x\001\nCLASS=\033user\n' > "$ex/sessions/control"
 printf '%s\n' UID=1000 ACTIVE=1 'DESKTOP="a\\x41"' > "$ex/sessions/escape1"
 printf '%s\n' UID=1000 ACTIVE=1 'DESKTOP="a\\q"' > "$ex/sessions/escape2"
-printf 'ACTIVE=c1\nACTIVE=c2\nACTIVE_UID=0\nSESSIONS=c1 c2\n' > "$ex/seats/s"
 cat > "$tmp/exceptions" <<'EOF'
 < sd_session_get_desktop(escape1) = 0 "aA"
 > sd_session_get_desktop(escape1) = 0 "a\x41"
 < sd_session_get_desktop(escape2) = -22
 > sd_session_get_desktop(escape2) = 0 "a\q"
-< sd_session_get_type(control) = 0 "x?"
-< sd_session_get_class(control) = 0 "?user"
-> sd_session_get_type(control) = -74
-> sd_session_get_class(control) = -74
-< sd_session_is_active(twice) = 1
-> sd_session_is_active(twice) = -74
-< sd_session_get_uid(twice) = 0 1002
-> sd_session_get_uid(twice) = -74
-< sd_seat_get_active(s) = 0 c2 0
-< sd_seat_get_active(s, session only) = 0
-< sd_seat_get_sessions(s) = 2 n=2 [c1 c2] uids
-> sd_seat_get_active(s) = -74
-> sd_seat_get_active(s, session only) = -74
-> sd_seat_get_sessions(s) = -117 n=0
 EOF
+# Those that are refused: NAME ERROR of each.
+printf 'UID=1000\nUID=1002\nACTIVE=0\nACTIVE=1\nSTATE=closing\n' > "$ex/sessions/twice"
+printf 'UID=1000\nACTIVE=0\nTYPE=x\001\nCLASS=\033user\n' > "$ex/sessions/control"
+printf 'ACTIVE=c1\nACTIVE=c2\nACTIVE_UID=0\nSESSIONS=c1 c2\n' > "$ex/seats/s"
+printf 'STATE=active\nSTATE=online\nSESSIONS=c1\nSEATS=s\nDISPLAY=c1\n' > "$ex/users/7"
+printf 'twice -74\ncontrol -74\ns -74\n7 -74\n' > "$tmp/refused"
+# Libelogind refuses these too, as not UTF-8 or for a NUL.
+n=1
+for v in '\377' '\303' '\200' '\300\257' '\340\200\257' '\355\240\200' '\357\277\277' \
+         '\357\267\220' '\364\220\200\200' '\370\210\200\200\200'; do
+        printf "ACTIVE=1\nUSER=$v\nUID=1000\n" > "$ex/sessions/u$n"
+        echo "u$n -22" >> "$tmp/refused"
+        n=$((n + 1))
+done
+printf 'US\351R=x\nACTIVE=1\n' > "$ex/sessions/u$n"
+echo "u$n -22" >> "$tmp/refused"
+printf 'ACTIVE=1\nUSER=a\0b\nUID=1000\n' > "$ex/sessions/n1"
+printf '# \0\nACTIVE=1\n' > "$ex/sessions/n2"
+printf 'n1 -74\nn2 -74\n' >> "$tmp/refused"
+
+# Libelogind's lines on stdin: what they and this library's must differ in.
+# Every call about a refused record answers the error, but for those whose
+# error a program may take for a yes.
+refusals() {
+        awk '
+        NR == FNR { err[$1] = $2; next }
+        {
+                call = $0; sub(/ = .*/, "", call)
+                fn = call; sub(/\(.*/, "", fn)
+                n = split(substr(call, length(fn) + 2, length(call) - length(fn) - 2), arg, ", ")
+                key = fn == "sd_uid_is_on_seat" ? arg[n] : arg[1]
+                if (!(key in err) || fn == "sd_seat_can_multi_session" ||
+                    (fn == "sd_uid_is_on_seat" && arg[1] == "4294967295")) # no uid: -EINVAL
+                        next
+                ans = err[key]
+                if (fn == "sd_session_is_active" || fn == "sd_uid_is_on_seat") ans = 0
+                if (fn == "sd_session_is_remote") ans = 1
+                if (fn == "sd_uid_get_state") ans = "0 offline"
+                else if (fn == "sd_uid_get_display") ans = ans " "
+                if (call ~ /^sd_seat_get_sessions\([^,]*\)$/) ans = ans " n=0"
+                if ($0 != call " = " ans)
+                        print "< " $0 "\n> " call " = " ans
+        }' "$tmp/refused" -
+}
 
 run() {
         unshare -rm sh -c 'mount --bind "$1" /run/systemd && exec "$2" "$3"' sh "${2:-$fx}" "$tmp/differential" "$1"
@@ -214,14 +235,33 @@ for mode in run runj; do
                 status=1
         fi
 done
-run "$elogind" "$ex" | tr '\001\033' '??' | sort > "$tmp/elogind.ex"
+run "$elogind" "$ex" 2> /dev/null | tr '\001\033' '??' | sort > "$tmp/elogind.ex"
 run "$ours" "$ex" | tr '\001\033' '??' | sort > "$tmp/ours.ex"
 diff "$tmp/elogind.ex" "$tmp/ours.ex" | grep '^[<>]' | sort > "$tmp/found"
-sort "$tmp/exceptions" > "$tmp/expected"
+refusals < "$tmp/elogind.ex" | sort - "$tmp/exceptions" > "$tmp/expected"
 if diff -u "$tmp/expected" "$tmp/found"; then
         echo "differential (exceptions): differs from libelogind in the $(wc -l < "$tmp/expected") lines it should"
 else
         echo "differential (exceptions): not the differences expected (above: - expected, + found)" >&2
+        status=1
+fi
+
+# What polkitd would decide (polkit.h): never that a session is active, nor
+# a default that allows more, where libelogind has it decide otherwise.
+runk() {
+        rm -rf "$tmp/k"
+        mkdir -p "$tmp/k/sessions" "$tmp/k/users" "$tmp/k/seats" "$tmp/k/machines"
+        unshare -rm sh -c 'mount --bind "$1" /run/systemd && exec "$2" -k "$3"' sh "$tmp/k" "$tmp/differential" "$1"
+}
+runk "$elogind" > "$tmp/elogind.k" 2> /dev/null
+runk "$ours" > "$tmp/ours.k"
+if paste -d ' ' "$tmp/elogind.k" "$tmp/ours.k" | awk '
+        $1 != $4 || NF != 6 { print "not one case: " $0; bad = 1; next }
+        $5 > $2 || $6 > $3 { print $1 ": active, allowed " $2, $3 " with libelogind, " $5, $6 " here"; bad = 1 }
+        $5 < $2 || $6 < $3 { less++ }
+        END { if (!NR) bad = 1; if (!bad) print "differential (polkit): " NR " cases, none allows more, " less + 0 " less"; exit bad }'
+then :; else
+        echo "differential (polkit): allows more than with libelogind" >&2
         status=1
 fi
 exit $status
