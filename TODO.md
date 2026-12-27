@@ -15,8 +15,11 @@ module closes. docs/DESIGN.md records the contract.
 
 Since done on Sunlight: console and ssh logins go through pam-base's
 `system-login`, and a demo VM ran SDDM, GDM and LightDM sessions (see the
-README's Status). What remains is a test suite that covers a display
-manager and a console login on a real VT (section 8).
+README's Status). On 2026-12-27, with 1.17.2, a user logged in at SDDM's
+greeter on a laptop, and ssh, a console login and SDDM's greeter were
+tried on the VM, all by hand (README, Status). What remains is a test
+suite that covers a display manager and a console login on a real VT
+(section 8).
 
 ## 5. The rest of elogind parity
 
@@ -53,6 +56,20 @@ and both are done in the packages on slpkgs' `next` branch:
 `pam_dumb_runtime_dir.so` line and [sddm 0.21.0_3](https://github.com/sunlightlinux/slpkgs/blob/21a8fc38ba87061cb9328e69643749ba6e5f66a6/srcpkgs/sddm/template) names `pam_slinit.so`
 in `sddm-greeter`. Since 2026-11-29, on slpkgs' `next`, the gdm,
 lightdm and xdm stacks name it too.
+
+On 2026-12-27 `slpam-audit` 1.17.2 found no error, warning or note on
+that VM and on a laptop. 1.17.0 and 1.17.1 warned there about a libpam
+under the dynamic linker's name (fixed in 1.17.2), which the suites had
+not shown; `tests/audit/libpam.sh` has the case now. Seen on the laptop and fixed
+in slpkgs: a session started by SDDM had no desktop, because SDDM sets
+`XDG_SESSION_DESKTOP` only in a build against systemd;
+[sddm 0.21.0_7](https://github.com/sunlightlinux/slpkgs/blob/next-2026-12-27-981482536d50/srcpkgs/sddm/patches/xdg-session-desktop.patch)
+sets it.
+
+Not tried on an installed system: the D-Bus path with the Varlink socket
+taken away, a logout and a second login through a display manager,
+suspend and the screen lock under a session the module opened, GDM and
+LightDM with 1.17.x.
 
 ## 6. Distro side — a separate piece of work
 
@@ -110,7 +127,8 @@ module is. The plan is in sldocs:
   `pw_dir`, and a `HOME` from the record would point elsewhere. Revisit
   only together with an NSS module for the records.
 - **The display manager itself** (its stacks, its VT switch) is still not
-  run by any test; the daemon's half of the hand-off is.
+  run by any test; the daemon's half of the hand-off is. By hand it was
+  run on 2026-12-27 (README, Status).
 
 ## Testing notes
 

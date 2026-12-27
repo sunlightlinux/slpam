@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Documentation
+
+- **README and TODO cite the logins of 2026-12-27.** They named only a
+  demo VM's sessions of November 2026. With 1.17.2, by hand: ssh, a
+  console login and SDDM's greeter on that VM, and a user's login at
+  SDDM's greeter on a laptop. TODO lists what was not tried on an
+  installed system.
+
 ## 1.17.2 — 2026-12-27
 
 A patch release for Void and Sunlight: `slpam-audit` warned about a

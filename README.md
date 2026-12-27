@@ -146,8 +146,28 @@ longer needed; a demo VM ran SDDM, GDM and LightDM sessions without it.
 `libelogind.so.0` from `libslinit-login` and replaces the `libelogind`
 package, and conflicts with the older builds of the packages that also
 use sd-bus, which are rebuilt against basu. `slpam-audit` on a demo VM (November 2026)
-found no error or warning; no test suite covers a display manager or a
-console login on a real VT.
+found no error or warning.
+
+On 2026-12-27 the 1.17.2 packages were tried by hand on two installed
+systems, once each:
+
+- a demo VM, with slinit 4.24.2: an ssh login and a console login on a
+  VT (`login -f`, started by hand) each got a session of class `user`,
+  released at logout, the console's on `seat0` with its VT number; SDDM,
+  restarted, got a session of class `greeter` for its greeter;
+- a laptop, with slinit 4.25.0: a user's login at SDDM's greeter into
+  Plasma on Wayland got one active session of class `user` on `seat0`,
+  in a cgroup of its own, with the `XDG_*` variables set.
+
+`slpam-audit` found no error, warning or note on either, and the journal
+of the laptop's boot had no line from the module. The laptop's session
+had no desktop: SDDM sets `XDG_SESSION_DESKTOP` only in a build against
+systemd. [sddm 0.21.0_7](https://github.com/sunlightlinux/slpkgs/blob/next-2026-12-27-981482536d50/srcpkgs/sddm/patches/xdg-session-desktop.patch)
+on slpkgs' `next` sets it; with that package a session SDDM started on
+the VM had `Desktop=KDE`.
+
+These are single runs by hand: no test suite covers a display manager or
+a console login on a real VT.
 [TODO.md](TODO.md) lists what remains;
 the [plan for dropping the elogind
 package](https://github.com/sunlightlinux/sldocs/blob/e87265b7c88cda95b234eb1d42c7e9faa19f2916/plans/slpam-dropping-the-elogind-package.md)
