@@ -195,7 +195,7 @@ TEST_SRCS = tests/test_context.c src/context.c src/osc.c src/area.c src/options.
             src/json.c src/userrecord.c
 
 $(TEST): $(TEST_SRCS) $(HDRS) tools/migrate.h tools/pamconf.h
-	$(CC) -O0 -g -Wall -Wextra -Isrc $(TEST_SRCS) -o $@
+	$(CC) -O0 -g -Wall -Wextra -DSLPAM_USERDB_ROOT='"."' -Isrc $(TEST_SRCS) -o $@
 
 # The JSON reader for user records, on its own: it shares nothing with the
 # files above. Not in the module's SRCS until something there reads a record.
@@ -254,7 +254,7 @@ TEST_SAN = tests/test_context_san
 
 $(TEST_SAN): $(TEST_SRCS) $(HDRS) tools/migrate.h tools/pamconf.h
 	$(CC) -O1 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all \
-		-fno-omit-frame-pointer -Isrc $(TEST_SRCS) -o $@
+		-fno-omit-frame-pointer -DSLPAM_USERDB_ROOT='"."' -Isrc $(TEST_SRCS) -o $@
 
 test-san: $(TEST_SAN) $(TEST_JSON_SAN) $(TEST_VARLINK_SAN) $(TEST_UNIXSOCK_SAN) $(AUDIT_SAN)
 	./$(TEST_SAN)

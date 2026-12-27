@@ -12,8 +12,9 @@ and `tools/migrate.c` — directly: the session-description table,
 argument parsing, capability names, resource-limit spellings, the OSC
 3008 sequences, the area directories, the session types, classes and
 desktops the daemon accepts, the older class a daemon without systemd
-v256's gets, user records (fields, `perMachine`, what is refused), the
-socket path read out of the bus address, and the line rewrite behind
+v256's gets, user records (fields, `perMachine`, what is refused, and the
+files they are read from, under a temporary directory), the socket path
+read out of the bus address, and the line rewrite behind
 `slpam-audit --migrate`. `tests/test_json.c` does the same for
 `json.c`, with a case for every refusal its header lists.
 `tests/test_varlink.c` checks `varlinkmsg.c`: the `io.systemd.Login`

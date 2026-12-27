@@ -3,12 +3,17 @@
 #define _GNU_SOURCE
 
 #include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/prctl.h>
+#include <sys/random.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 
 #include "area.h"
 #include "caps.h"
@@ -175,6 +180,10 @@ static void test_caps(void)
 {
         const uint64_t all = (UINT64_C(1) << 41) - 1;
 
+        /* Every capability this kernel has a bit for in the bounding set, set or not, and no other. */
+        for (int i = 0; i < 64; i++)
+                expect_int("caps all", slpam_caps_all() >> i & 1, prctl(PR_CAPBSET_READ, (unsigned long) i, 0, 0, 0) >= 0);
+
         expect_int("cap CAP_CHOWN", slpam_cap_from_name("CAP_CHOWN"), 0);
         expect_int("cap cap_wake_alarm", slpam_cap_from_name("cap_wake_alarm"), 35);
         expect_int("cap Cap_Checkpoint_Restore", slpam_cap_from_name("Cap_Checkpoint_Restore"), 40);
@@ -232,6 +241,15 @@ static void test_caps(void)
                 slpam_caps_parse(longword, all, &c, count_cap_warning, &w);
                 expect_int("caps long word warned", w.n, 1);
                 expect_mask("caps long word", c, SLPAM_CAPS_UNSET);
+                /* At the size of the buffer it is copied to, and around it. */
+                for (size_t n = 62; n <= 66; n++) {
+                        longword[n] = '\0';
+                        w.n = 0;
+                        slpam_caps_parse(longword, all, &c, count_cap_warning, &w);
+                        expect_int("caps long word warned", w.n, 1);
+                        expect_int("caps long word cut", (long) strlen(w.last), n < 64 ? (long) n : 63);
+                        longword[n] = 'A';
+                }
         }
         {
                 const char *argv[] = { "default-capability-ambient-set=CAP_WAKE_ALARM",
@@ -294,6 +312,7 @@ static void test_resources(void)
                 { "16E", 0, 0 }, { "15.99999E", 0, 0 }, { "15E", 1, 15ULL << 60 },
                 { "+5M", 1, 5ULL << 20 }, { "+-5M", 0, 0 },
                 { "18446744073709551615.5K", 0, 0 }, { "18446744073709551615.5", 0, 0 },
+                { "15E 1023P", 1, (15ULL << 60) + (1023ULL << 50) }, { "15E 1024P", 0, 0 }, { "3 4", 0, 0 },
                 { "17179869183.5G", 0, 0 }, { "17179869182.5G", 1, (17179869182ULL << 30) + (1ULL << 29) },
         };
         for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
@@ -316,6 +335,9 @@ static void test_resources(void)
                 { "55.55\xe2\x80\xb0", -EINVAL }, { "1000\xe2\x80\xb0", 10000 },
                 { "1001\xe2\x80\xb0", -ERANGE }, { "5555\xe2\x80\xb1", 5555 },
                 { "5.5\xe2\x80\xb1", -EINVAL }, { "10000\xe2\x80\xb1", 10000 },
+                { "10001\xe2\x80\xb1", -ERANGE }, { "100.01%", -ERANGE },
+                /* 1 and 0.04 in 32 bits. */
+                { "4294967297%", -ERANGE }, { "42949673%", -ERANGE },
         };
         for (size_t i = 0; i < sizeof(pm) / sizeof(pm[0]); i++)
                 expect_int(pm[i].in, slpam_parse_permyriad(pm[i].in), pm[i].want);
@@ -330,6 +352,9 @@ static void test_resources(void)
                 { "infinity", 1, UINT64_MAX }, { " infinity ", 1, UINT64_MAX }, { "infinityx", 0, 0 },
                 { "-5s", 0, 0 }, { "+5", 1, 5000000 }, { "+-5", 0, 0 }, { "", 0, 0 }, { " ", 0, 0 }, { "5x", 0, 0 },
                 { "18446744073709551615", 0, 0 }, { "100000000000y", 0, 0 },
+                { "9223372036854775807us", 1, INT64_MAX }, { "9223372036854775808us", 0, 0 },
+                { "584541y", 1, 584541 * 31557600000000ULL }, { "584542y", 0, 0 }, { "584541y 2y", 0, 0 },
+                { "584541y 1y .01y", 1, 58454201 * 315576000000ULL }, { "584541y 1y .9y", 0, 0 },
         };
         for (size_t i = 0; i < sizeof(secs) / sizeof(secs[0]); i++) {
                 uint64_t v = 7;
@@ -454,6 +479,104 @@ static void test_osc(void)
                    ";pid=1;type=session\033\\");
 }
 
+/*
+ * area.c draws a random name between looking for a directory and making it:
+ * where another login can get in between.
+ */
+static const char *made_meanwhile;
+static struct stat meanwhile;
+
+ssize_t getrandom(void *buf, size_t len, unsigned flags)
+{
+        if (made_meanwhile != NULL) {
+                if (mkdir(made_meanwhile, 0750) < 0 || stat(made_meanwhile, &meanwhile) < 0)
+                        printf("FAIL cannot make %s: %s\n", made_meanwhile, strerror(errno)), failures++;
+                made_meanwhile = NULL;
+        }
+        return syscall(SYS_getrandom, buf, len, flags);
+}
+
+/* A name that is taken when a directory is renamed to it, and never there when it is looked for. */
+static const char *never_there;
+static int looks;
+
+int openat(int dir, const char *path, int flags, ...)
+{
+        va_list ap;
+        mode_t mode;
+
+        va_start(ap, flags);
+        mode = (flags & O_CREAT) != 0 ? va_arg(ap, mode_t) : 0;
+        va_end(ap);
+        if (never_there != NULL && strcmp(path, never_there) == 0) {
+                looks++;
+                errno = ENOENT;
+                return -1;
+        }
+        return (int) syscall(SYS_openat, dir, path, flags, mode);
+}
+
+/* Directories a user could have put there, two logins at once, and one that cannot be handed over. */
+static void test_area_runtime(void)
+{
+        char dir[] = "/tmp/slpam-areas-XXXXXX", *got = NULL;
+        const uid_t other = geteuid() == 0 ? 65534 : geteuid();
+        struct stat st;
+
+        if (mkdtemp(dir) == NULL || chdir(dir) < 0) {
+                printf("FAIL no directory for areas: %s\n", strerror(errno));
+                failures++;
+                return;
+        }
+        expect_int("fixture", system("mkdir -p a/there b/Areas/there c d && ln -s there a/Areas &&"
+                                     " ln -s there b/Areas/work && touch b/Areas/file"), 0);
+        expect_int("Areas is a symlink to a directory", slpam_area_runtime("a", "work", getuid(), getgid(), &got),
+                   -ENOTDIR);
+        expect_int("an area is a symlink to a directory", slpam_area_runtime("b", "work", getuid(), getgid(), &got),
+                   -ENOTDIR);
+        expect_int("an area is a file", slpam_area_runtime("b", "file", getuid(), getgid(), &got), -ENOTDIR);
+        expect_int("no runtime directory", slpam_area_runtime("nope", "work", getuid(), getgid(), &got), -ENOENT);
+        expect_int("nothing made through the symlinks", rmdir("a/there") == 0 && rmdir("b/Areas/there") == 0, 1);
+
+        made_meanwhile = "c/Areas";
+        expect_int("another login makes Areas", slpam_area_runtime("c", "work", getuid(), getgid(), &got), 0);
+        free(got);
+        got = NULL;
+        expect_int("the other's is the one used", stat("c/Areas", &st) == 0 && st.st_ino == meanwhile.st_ino &&
+                                                 (st.st_mode & 07777) == 0750, 1);
+
+        never_there = "Areas";
+        alarm(10);
+        expect_int("Areas comes and goes", slpam_area_runtime("c", "work", getuid(), getgid(), &got), -EEXIST);
+        alarm(0);
+        never_there = NULL;
+        expect_int("a name that comes and goes is given up", looks > 1 && looks < 20, 1);
+
+        expect_int("a runtime directory's owner", slpam_area_runtime("d", "work", other, getgid(), &got), 0);
+        free(got);
+        got = NULL;
+        expect_int("Areas is theirs", stat("d/Areas", &st) == 0 && st.st_uid == other && (st.st_mode & 07777) == 0755,
+                   1);
+        expect_int("the area is theirs", stat("d/Areas/work", &st) == 0 && st.st_uid == other &&
+                                         (st.st_mode & 07777) == 0755, 1);
+
+        /* Without root a directory cannot be given away. */
+        expect_int("fixture", geteuid() != 0 || (chmod(".", 0777) == 0 && seteuid(65534) == 0), 1);
+        expect_int("fixture", mkdir("e", 0755), 0);
+        expect_int("a directory that cannot be handed over", slpam_area_runtime("e", "work", 65533, getgid(), &got),
+                   -EPERM);
+        expect_int("fixture", seteuid(getuid()), 0);
+        (void) prctl(PR_SET_DUMPABLE, 1);
+        expect_int("nothing left of it, nor of any", system("test -z \"$(ls -A e; find . -name '.#*')\""), 0);
+        expect_int("the directory", chdir("/"), 0);
+        {
+                char cmd[64];
+
+                snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
+                expect_int("the directory", system(cmd), 0);
+        }
+}
+
 static void test_area(void)
 {
         static const struct { const char *in; bool want; } names[] = {
@@ -467,6 +590,10 @@ static void test_area(void)
         memset(longname, 'a', sizeof(longname) - 1);
         longname[sizeof(longname) - 1] = '\0';
         expect_int("area name longer than NAME_MAX", slpam_area_name_ok(longname), false);
+        longname[256] = '\0';
+        expect_int("area name of 256 bytes", slpam_area_name_ok(longname), false);
+        longname[255] = '\0';
+        expect_int("area name of 255 bytes", slpam_area_name_ok(longname), true);
         for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
                 expect_int(names[i].in != NULL ? names[i].in : "area name (null)",
                            slpam_area_name_ok(names[i].in), names[i].want);
@@ -595,10 +722,13 @@ static void test_bus_unix_socket(void)
                 { "unix:path=", NULL, false },
                 { "tcp:host=localhost,port=1", NULL, false },
                 { "unixexec:path=/bin/sh", NULL, false },
+                { "vsock:path=/run/s", NULL, false },
+                { "unixpath=/run/s", NULL, false },
+                { "tcpx:path=/run/s", NULL, false },
                 { "unix:runtime=yes", NULL, false },
                 { NULL, NULL, false },
         };
-        char out[108], tiny[4];
+        char out[108], tiny[4], name[5], address[32];
         bool abstract = false;
 
         for (size_t i = 0; i < SLPAM_TEST_N(cases); i++) {
@@ -612,6 +742,14 @@ static void test_bus_unix_socket(void)
         }
         if (slpam_bus_unix_socket("unix:path=/long", tiny, sizeof(tiny), &abstract))
                 printf("FAIL a name that does not fit was accepted\n"), failures++;
+        memset(name, 'n', sizeof(tiny));
+        name[sizeof(tiny)] = '\0';
+        snprintf(address, sizeof(address), "unix:path=%s", name);
+        if (slpam_bus_unix_socket(address, tiny, sizeof(tiny), &abstract))
+                printf("FAIL a name with no room for its NUL was accepted\n"), failures++;
+        address[strlen(address) - 1] = '\0';
+        if (!slpam_bus_unix_socket(address, tiny, sizeof(tiny), &abstract) || strlen(tiny) != sizeof(tiny) - 1)
+                printf("FAIL a name that just fits was refused\n"), failures++;
 }
 
 static int record_warnings;
@@ -855,6 +993,7 @@ static void test_user_record(void)
                         { "\"uid\":1001," SECTION("null"), SLPAM_RECORD_NOT_USED },
                         { "\"uid\":1001," SECTION("-1"), SLPAM_RECORD_RESTRICTS },
                         { "\"uid\":\"1000\"," SECTION("1000"), SLPAM_RECORD_APPLIES },
+                        { "\"uid\":\"1000\"," SECTION("null"), SLPAM_RECORD_APPLIES },
                         { "\"uid\":\"1000\"," SECTION("1001"), SLPAM_RECORD_RESTRICTS },
                         { BINDING("1000"), SLPAM_RECORD_APPLIES },
                         { BINDING("1001"), SLPAM_RECORD_RESTRICTS },
@@ -1029,6 +1168,283 @@ static void test_user_record(void)
                                slpam_rlimit_resource(6) == RLIMIT_NOFILE && slpam_rlimit_name(16) == NULL);
         EXPECT("C is installed", slpam_locale_installed("C") && !slpam_locale_installed("../x"));
         EXPECT("a zone name that leaves the tree", !slpam_time_zone_installed("../../etc/passwd"));
+}
+
+/* One field at a time, at the edges of what is taken: kept without a warning, or left out with one. */
+static void test_user_record_fields(void)
+{
+        enum { UMASK = 1, ENV = 2, EMAIL = 4, ZONE = 8, LANG = 16, NICE = 32, LIMITS = 64, CAPS = 128 };
+        static const struct {
+                const char *field;
+                int given;
+                int warnings;
+        } fields[] = {
+                { "\"emailAddress\":\"a b\"", EMAIL, 0 },
+                { "\"emailAddress\":\"\"", 0, 1 },
+                { "\"emailAddress\":\"a\\u001fb\"", 0, 1 },
+                { "\"emailAddress\":\"a\\u007fb\"", 0, 1 },
+                { "\"emailAddress\":\"a'b\"", 0, 1 },
+                { "\"emailAddress\":\"a\\\\b\"", 0, 1 },
+                { "\"perMachine\":[{\"matchHostname\":\"box\",\"emailAddress\":\"a@b\"}]", 0, 0 },
+                { "\"timeZone\":\"Etc/GMT+1\"", ZONE, 0 },
+                { "\"timeZone\":\"a_b-c.d/...\"", ZONE, 0 },
+                { "\"timeZone\":\"\"", 0, 1 },
+                { "\"timeZone\":\"/UTC\"", 0, 1 },
+                { "\"timeZone\":\"Etc//UTC\"", 0, 1 },
+                { "\"timeZone\":\"Etc/\"", 0, 1 },
+                { "\"timeZone\":\"./UTC\"", 0, 1 },
+                { "\"timeZone\":\"Etc/../UTC\"", 0, 1 },
+                { "\"timeZone\":\"Etc/UTC:\"", 0, 1 },
+                { "\"timeZone\":\"Etc/U C\"", 0, 1 },
+                { "\"environment\":[\"a_Z9=\\tx\"]", ENV, 0 },
+                { "\"environment\":[\"A=\\u001f\"]", ENV, 1 },
+                { "\"environment\":[\"A=\\u007f\"]", ENV, 1 },
+                { "\"environment\":[\"A-B=x\"]", ENV, 1 },
+                { "\"environment\":[\"A B=x\"]", ENV, 1 },
+                { "\"environment\":\"A=x\"", 0, 1 },
+                { "\"preferredLanguage\":\"...\"", LANG, 0 },
+                { "\"preferredLanguage\":\".\"", 0, 1 },
+                { "\"preferredLanguage\":\"..\"", 0, 1 },
+                { "\"preferredLanguage\":\"\"", 0, 1 },
+                { "\"niceLevel\":-20", NICE, 0 },
+                { "\"niceLevel\":19", NICE, 0 },
+                { "\"niceLevel\":-21", 0, 1 },
+                { "\"niceLevel\":20", 0, 1 },
+                { "\"resourceLimits\":{\"RLIMIT_CPU\":{\"cur\":7,\"max\":7}}", LIMITS, 0 },
+                { "\"resourceLimits\":{\"RLIMIT_CPU\":{\"cur\":null,\"max\":null}}", LIMITS, 0 },
+                { "\"resourceLimits\":{\"RLIMIT_CPU\":{\"cur\":8,\"max\":7}}", 0, 1 },
+                { "\"resourceLimits\":{\"RLIMIT_CPU\":{\"cur\":null,\"max\":7}}", 0, 1 },
+                { "\"resourceLimits\":{\"RLIMIT_CPU\":7}", 0, 1 },
+                { "\"resourceLimits\":7", 0, 1 },
+                { "\"resourceLimits\":[{\"cur\":7,\"max\":7}]", 0, 1 },
+                { "\"capabilityBoundingSet\":{\"0\":\"CAP_CHOWN\"}", 0, 1 },
+                { "\"capabilityBoundingSet\":7", 0, 1 },
+                { "\"capabilityBoundingSet\":[\"62\"]", CAPS, 0 },
+                { "\"capabilityBoundingSet\":[\"63\"]", CAPS, 1 },
+                /* A section can take back these as well. */
+                { "\"capabilityBoundingSet\":[]," "\"resourceLimits\":{\"RLIMIT_CPU\":{\"cur\":7,\"max\":7}},"
+                  "\"niceLevel\":5,\"perMachine\":[{\"matchHostname\":\"box\",\"capabilityBoundingSet\":null,"
+                  "\"resourceLimits\":null,\"niceLevel\":null}]", 0, 0 },
+                /* What may match is a string, or one in an array. */
+                { "\"perMachine\":[{\"matchHostname\":{\"x\":\"box\"},\"umask\":63}]", 0, 0 },
+                { "\"perMachine\":[{\"matchHostname\":[[\"box\"]],\"umask\":63}]", 0, 0 },
+                { "\"perMachine\":[{\"matchHostname\":\"BOX\",\"umask\":63}]", 0, 0 },
+                { "\"perMachine\":[{\"umask\":63}]", 0, 0 },
+                { "\"perMachine\":{\"matchHostname\":\"box\",\"umask\":63}", 0, 1 },
+                /* An ID that differs in its last digit, or goes on after it. */
+                { "\"perMachine\":[{\"matchMachineId\":\"0123456789abcdef0123456789abcdee\",\"umask\":63}]", 0, 0 },
+                { "\"perMachine\":[{\"matchMachineId\":\"0123456789abcdef0123456789abcdef0\",\"umask\":63}]", 0, 0 },
+        };
+        struct slpam_user_record r;
+        char json[512], zone[257];
+
+        for (size_t i = 0; i < SLPAM_TEST_N(fields); i++) {
+                int given;
+
+                snprintf(json, sizeof(json), "{\"userName\":\"alice\",%s}", fields[i].field);
+                if (parse_record(json, "0123456789abcdef0123456789abcdef", "box", &r) != 0) {
+                        EXPECT(fields[i].field, false);
+                        continue;
+                }
+                given = (r.have_umask ? UMASK : 0) | (r.environment != NULL ? ENV : 0) |
+                        (r.email_address != NULL ? EMAIL : 0) | (r.time_zone != NULL ? ZONE : 0) |
+                        (r.languages != NULL ? LANG : 0) | (r.have_nice ? NICE : 0) |
+                        (r.capability_bounding_set != SLPAM_CAPS_UNSET ? CAPS : 0);
+                for (int k = 0; k < SLPAM_RLIMIT_COUNT; k++)
+                        given |= r.have_rlimit[k] ? LIMITS : 0;
+                EXPECT(fields[i].field, given == fields[i].given && record_warnings == fields[i].warnings);
+                if (given == ENV)
+                        EXPECT(fields[i].field, (r.environment[0] == NULL) == (fields[i].warnings == 1));
+                slpam_user_record_free(&r);
+        }
+        for (size_t n = 255; n <= 256; n++) {
+                memset(zone, 'a', n);
+                zone[n] = '\0';
+                snprintf(json, sizeof(json), "{\"userName\":\"alice\",\"timeZone\":\"%s\"}", zone);
+                EXPECT("a long time zone", parse_record(json, NULL, NULL, &r) == 0);
+                EXPECT("a long time zone: 255 bytes at most", (r.time_zone != NULL) == (n == 255));
+                slpam_user_record_free(&r);
+        }
+        /* No host name: that it is not another's is not known. */
+        EXPECT("no host name", parse_record(
+                "{\"userName\":\"alice\",\"perMachine\":[{\"matchNotHostname\":\"other\",\"umask\":63},"
+                "{\"matchHostname\":\"box\",\"umask\":63}]}", NULL, NULL, &r) == 0 && !r.have_umask);
+        slpam_user_record_free(&r);
+}
+
+/* userName and realm against the name PAM has. */
+static void test_user_record_names(void)
+{
+        static const struct { const char *user, *json; bool want; } names[] = {
+                { "alice@example.org", "{\"userName\":\"alice\",\"realm\":\"example.org\",\"uid\":1000}", true },
+                { "alice.example.org", "{\"userName\":\"alice\",\"realm\":\"example.org\",\"uid\":1000}", false },
+                { "alice@example.org2", "{\"userName\":\"alice\",\"realm\":\"example.org\",\"uid\":1000}", false },
+                { "alice2", "{\"userName\":\"alice\",\"realm\":\"example.org\",\"uid\":1000}", false },
+                { "alice@", "{\"userName\":\"alice\",\"realm\":\"\",\"uid\":1000}", false },
+                { "alice@", "{\"userName\":\"alice\",\"uid\":1000}", false },
+                { "@example.org", "{\"userName\":\"\",\"realm\":\"example.org\",\"uid\":1000}", false },
+                { "alice", "{\"userName\":\"Alice\",\"uid\":1000}", false },
+        };
+
+        for (size_t i = 0; i < SLPAM_TEST_N(names); i++) {
+                struct slpam_user_record r;
+                int e = slpam_user_record_parse(names[i].json, strlen(names[i].json), names[i].user, NULL, NULL, &r,
+                                                NULL, NULL, NULL, 0);
+
+                EXPECT(names[i].user, e == (names[i].want ? 0 : -EINVAL));
+                if (e == 0)
+                        slpam_user_record_free(&r);
+        }
+}
+
+/* The file a record or the machine ID is in: `size` bytes, the text and then spaces. */
+static void put_file(const char *path, const char *text, size_t size, mode_t mode)
+{
+        FILE *f = fopen(path, "w");
+        size_t n = strlen(text);
+
+        if (f == NULL || (size > n ? fprintf(f, "%s%*s", text, (int) (size - n), "") : fputs(text, f)) < 0 ||
+            fclose(f) != 0 || chmod(path, mode) < 0) {
+                printf("FAIL cannot write %s: %s\n", path, strerror(errno));
+                failures++;
+        }
+}
+
+static int load_record(const char *user, struct slpam_user_record *r)
+{
+        char *path = NULL;
+        int e;
+
+        alarm(10);      /* a FIFO opened to wait for its writer would hold a login */
+        e = slpam_user_record_load(user, r, &path, NULL, NULL, NULL, 0);
+        alarm(0);
+        EXPECT("load: the path is told of any file there is", (path != NULL) == (e != -ENOENT));
+        free(path);
+        return e;
+}
+
+static bool loads(const char *user, int want, bool with_umask)
+{
+        struct slpam_user_record r;
+        int e = load_record(user, &r);
+        bool ok = e == want && (e != 0 || r.have_umask == with_umask);
+
+        if (e == 0)
+                slpam_user_record_free(&r);
+        return ok;
+}
+
+/* The files themselves: the tests' root for them is the working directory. */
+static void test_user_record_files(void)
+{
+#define ALICE "{\"userName\":\"alice\",\"umask\":63}"
+#define FIRST "etc/userdb/alice.user"
+#define LAST "usr/lib/userdb/alice.user"
+        static const char *const dirs[] = { "etc", "etc/userdb", "usr", "usr/lib", "usr/lib/userdb" };
+        static const char *const left[] = { "outside.user", LAST, "etc/machine-id" };
+        char dir[] = "/tmp/slpam-userdb-XXXXXX", name[300], file[320], json[400];
+        const char *whole = "0123456789abcdef0123456789abcdef\n";
+
+        if (mkdtemp(dir) == NULL || chdir(dir) < 0) {
+                printf("FAIL no directory for records: %s\n", strerror(errno));
+                failures++;
+                return;
+        }
+        for (size_t i = 0; i < SLPAM_TEST_N(dirs); i++)
+                EXPECT(dirs[i], mkdir(dirs[i], 0755) == 0);
+        EXPECT("load: none", loads("alice", -ENOENT, false));
+        put_file(LAST, ALICE, 0, 0644);
+        EXPECT("load: the last directory", loads("alice", 0, true));
+
+        /* Whose the file is, and who else may write it. */
+        put_file(FIRST, ALICE, 0, 0644);
+        EXPECT("load: ours", loads("alice", 0, true));
+        for (mode_t bit = 1; bit <= 04000; bit <<= 1) {
+                put_file(FIRST, ALICE, 0, 0600 | bit);
+                EXPECT("load: writable by the group or by others",
+                       loads("alice", bit == 020 || bit == 02 ? -EPERM : 0, true));
+        }
+        if (geteuid() == 0) {
+                EXPECT("load", chown(FIRST, 65534, 0) == 0 && chmod(FIRST, 0644) == 0);
+                EXPECT("load: another user's", loads("alice", -EPERM, false));
+                EXPECT("load", chown(FIRST, 0, 0) == 0 && chmod(dir, 0755) == 0 && seteuid(65534) == 0);
+                EXPECT("load: root's, read by a user", loads("alice", 0, true));
+                /* Changing the user takes the second away, and LeakSanitizer needs it. */
+                EXPECT("load", seteuid(0) == 0 && prctl(PR_SET_DUMPABLE, 1) == 0);
+        }
+
+        put_file(FIRST, ALICE, 1 << 20, 0644);
+        EXPECT("load: 1 MiB", loads("alice", 0, true));
+        put_file(FIRST, ALICE, (1 << 20) + 1, 0644);
+        EXPECT("load: more than 1 MiB", loads("alice", -E2BIG, false));
+        /* Not read to find that out: it would not fit in memory. */
+        EXPECT("load: a very large file", truncate(FIRST, (off_t) 1 << 40) < 0 || loads("alice", -E2BIG, false));
+        /* One that is there and cannot be used hides those further down: they are not its fallback. */
+        EXPECT("load", unlink(FIRST) == 0 && mkfifo(FIRST, 0644) == 0);
+        EXPECT("load: a FIFO", loads("alice", -EINVAL, false));
+        EXPECT("load", unlink(FIRST) == 0 && mkdir(FIRST, 0755) == 0);
+        EXPECT("load: a directory", loads("alice", -EINVAL, false));
+        EXPECT("load", rmdir(FIRST) == 0 && symlink("alice.user", FIRST) == 0);
+        EXPECT("load: a link to itself", loads("alice", -ELOOP, false));
+        EXPECT("load", unlink(FIRST) == 0);
+
+        /* A user name is a file name, or there is no record. */
+        put_file("outside.user", "{\"userName\":\"../../outside\"}", 0, 0644);
+        EXPECT("load: a name with a slash", loads("../../outside", -ENOENT, false));
+        for (size_t n = 250; n <= 251; n++) {
+                memset(name, 'a', n);
+                name[n] = '\0';
+                snprintf(file, sizeof(file), "etc/userdb/%s.user", name);
+                snprintf(json, sizeof(json), "{\"userName\":\"%s\"}", name);
+                if (n == 250)
+                        put_file(file, json, 0, 0644);
+                EXPECT("load: a long name", loads(name, n == 250 ? 0 : -ENOENT, false));
+                (void) unlink(file);
+        }
+
+        /* Which machine this is. */
+        put_file(LAST, "{\"userName\":\"alice\",\"perMachine\":[{\"matchMachineId\":"
+                       "\"0123456789abcdef0123456789abcdef\",\"umask\":63}]}", 0, 0644);
+        EXPECT("machine id: none", loads("alice", 0, false));
+        put_file("etc/machine-id", whole, 0, 0644);
+        EXPECT("machine id", loads("alice", 0, true));
+        /* Cut short. */
+        put_file("etc/machine-id", "0123456789abcdef0123456789abcde", 0, 0644);
+        EXPECT("machine id: a digit short", loads("alice", 0, false));
+        put_file(LAST, "{\"userName\":\"alice\",\"perMachine\":[{\"matchNotMachineId\":"
+                       "\"0123456789abcdef0123456789abcdef\",\"umask\":63}]}", 0, 0644);
+        put_file("etc/machine-id", "fedcba9876543210fedcba9876543210\n", 0, 0644);
+        EXPECT("machine id: another", loads("alice", 0, true));
+        put_file("etc/machine-id", "uninitialized, says the installer\n", 0, 0644);
+        EXPECT("machine id: words", loads("alice", 0, false));
+
+        for (size_t i = 0; i < SLPAM_TEST_N(left); i++)
+                EXPECT(left[i], unlink(left[i]) == 0);
+        for (size_t i = SLPAM_TEST_N(dirs); i > 0; i--)
+                EXPECT(dirs[i - 1], rmdir(dirs[i - 1]) == 0);
+        EXPECT("the directory", chdir("/") == 0 && rmdir(dir) == 0);
+#undef ALICE
+#undef FIRST
+#undef LAST
+}
+
+/* What $TZ and $LANG are only set to when it is installed. */
+static void test_installed(void)
+{
+        EXPECT("no locale", !slpam_locale_installed(NULL) && !slpam_locale_installed(""));
+#ifdef __GLIBC__ /* musl takes any name for a locale it has. */
+        EXPECT("not a locale here", !slpam_locale_installed("xx_XX.UTF-8"));
+#endif
+        EXPECT("no zone", !slpam_time_zone_installed(NULL) && !slpam_time_zone_installed("Not/There"));
+        if (access("/usr/share/zoneinfo/UTC", R_OK) == 0) {
+                EXPECT("UTC", slpam_time_zone_installed("UTC"));
+                EXPECT("UTC, the long way", !slpam_time_zone_installed("../zoneinfo/UTC"));
+        }
+        /* In the same directory, and not a zone. */
+        EXPECT("a list of zones", !slpam_time_zone_installed("zone.tab") &&
+                                  !slpam_time_zone_installed("iso3166.tab") &&
+                                  !slpam_time_zone_installed("tzdata.zi"));
+        EXPECT("a directory of zones", !slpam_time_zone_installed("Europe"));
 }
 
 static void test_class_fallback(void)
@@ -1251,6 +1667,7 @@ int main(void)
         static const struct { const char *in; uint32_t want; } vtnrs[] = {
                 { "1", 1 }, { "63", 63 }, { "", 0 }, { NULL, 0 }, { "3abc", 0 },
                 { "-1", 0 }, { " 2", 0 }, { "4294967295", 4294967295u }, { "4294967296", 0 },
+                { "4294967297", 0 }, { "18446744073709551617", 0 }, { "1:", 0 },
         };
         for (size_t i = 0; i < sizeof(vtnrs) / sizeof(vtnrs[0]); i++)
                 if (slpam_parse_vtnr(vtnrs[i].in) != vtnrs[i].want) {
@@ -1279,6 +1696,7 @@ int main(void)
                 { "comm with ') '", "9 (a) b) c) S 1 9 9 1026 9 0", 2 },
                 { "no controlling tty", "5 (Xorg) S 1 5 5 0 -1 0", 0 },
                 { "a pty is not a VT", "5 (Xvnc) S 1 5 5 34816 5 0", 0 },
+                { "nor is the fourth", "5 (Xvnc) S 1 5 5 34819 5 0", 0 },
                 { "tty0 is not a VT number", "5 (X) S 1 5 5 1024 5 0", 0 },
                 { "ttyS0 is not a VT", "5 (X) S 1 5 5 1088 5 0", 0 },
                 { "truncated", "5 (X) S 1", 0 },
@@ -1297,9 +1715,14 @@ int main(void)
         test_resources();
         test_osc();
         test_area();
+        test_area_runtime();
         test_migrate();
         test_daemon_accepts();
         test_user_record();
+        test_user_record_fields();
+        test_user_record_names();
+        test_user_record_files();
+        test_installed();
         test_class_fallback();
         test_bus_unix_socket();
         test_escape();
