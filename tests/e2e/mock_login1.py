@@ -28,6 +28,7 @@ MODE is how CreateSession answers:
     badidexisting  as badid, for a session that already existed
     norelease   as ok, but ReleaseSession is refused
     silent      never answers CreateSession
+    othersignature  makes a session, and answers without the session fd
     nomem       as ok, but ReleaseSession answers that memory ran out
     nomemgone   the same, with the session released
 
@@ -200,7 +201,8 @@ class Manager(dbus.service.Object):
         if MODE == "denied":
             raise Error("org.freedesktop.DBus.Error.AccessDenied", "no")
 
-    @dbus.service.method(IFACE, in_signature="uhsssssussbssta(sv)", out_signature="soshusub")
+    @dbus.service.method(IFACE, in_signature="uhsssssussbssta(sv)",
+                         out_signature="sosusub" if MODE == "othersignature" else "soshusub")
     def CreateSessionWithPIDFD(self, uid, pidfd, service, typ, cls, desktop, seat, vtnr, tty,
                                display, remote, ruser, rhost, flags, props):
         record("CreateSessionWithPIDFD", uid=int(uid), leader=pid_of(pidfd), service=str(service),
@@ -211,7 +213,8 @@ class Manager(dbus.service.Object):
         if MODE in ("old", "oldnoprops"):
             raise Error("org.freedesktop.DBus.Error.UnknownMethod", "no such method")
         self.refuse(props, str(cls))
-        return self.reply(int(uid), str(tty))
+        reply = self.reply(int(uid), str(tty))
+        return reply[:3] + reply[4:] if MODE == "othersignature" else reply
 
     @dbus.service.method(IFACE, in_signature="uusssssussbssa(sv)", out_signature="soshusub")
     def CreateSession(self, uid, pid, service, typ, cls, desktop, seat, vtnr, tty, display,

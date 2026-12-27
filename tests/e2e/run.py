@@ -3161,6 +3161,26 @@ class RefusedCapabilities(Case):
                 self.assertEqual(refused in r.log, logged, r.log)
 
 
+class UnreadableReply(Case):
+    """A CreateSession reply over D-Bus that dbus_message_get_args() does not take apart."""
+
+    each = FailedCalls.each
+
+    def test_a_reply_of_another_signature_is_left_alone(self):
+        # It does not say whether the session was there before.
+        r = self.login(mode="othersignature", capture_log=True)
+        self.assertNotEqual(r.opened, PAM_SUCCESS)
+        self.assertIn("cannot parse the CreateSession reply", r.log)
+        self.assertEqual(r.called("ReleaseSession"), [])
+
+    def test_an_id_that_means_another_session_is_never_sent(self):
+        for bad in ("self", "auto", ""):
+            released = []
+            self.each("dbus_message_get_args", lambda r: released.extend(r.called("ReleaseSession")),
+                      mode="badid", mock_env={"MOCK_ID": bad})
+            self.assertEqual(released, [], "session id %r" % bad)
+
+
 class RefusedRelease(Case):
     """ReleaseSession answered with an error: it was sent, and is not sent again."""
 
