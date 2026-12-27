@@ -2,6 +2,7 @@
 
 #define _GNU_SOURCE
 
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -292,6 +293,145 @@ static void count_limit_warning(void *userdata, const char *key, const char *val
 
         w->n++;
         snprintf(w->last, sizeof(w->last), "%s=%s", key, value);
+}
+
+/*
+ * The kernel's side of src/caps.c, for sets no test process has: the rules
+ * of capabilities(7), PR_CAPBSET_* and PR_CAP_AMBIENT for one process.
+ */
+static struct {
+        bool on, no_capset;             /* a security module or a filter that refuses capset() */
+        uint64_t bounding, effective, permitted, inheritable, ambient;
+} kernel;
+
+#define SETPCAP 8
+
+int prctl(int op, ...)
+{
+        unsigned long a[4];
+        va_list ap;
+
+        va_start(ap, op);
+        for (int i = 0; i < 4; i++)
+                a[i] = va_arg(ap, unsigned long);
+        va_end(ap);
+        if (kernel.on && (op == PR_CAPBSET_READ || op == PR_CAPBSET_DROP || op == PR_CAP_AMBIENT)) {
+                unsigned long c = op == PR_CAP_AMBIENT ? a[1] : a[0];
+
+                if (c > 63 || !(slpam_caps_all() & BIT(c))) {
+                        errno = EINVAL;
+                        return -1;
+                }
+                if (op == PR_CAPBSET_READ)
+                        return (kernel.bounding & BIT(c)) != 0;
+                if (op == PR_CAP_AMBIENT && a[0] == PR_CAP_AMBIENT_IS_SET)
+                        return (kernel.ambient & BIT(c)) != 0;
+                if (op == PR_CAPBSET_DROP ? !(kernel.effective & BIT(SETPCAP))
+                                          : a[0] == PR_CAP_AMBIENT_RAISE &&
+                                            !(kernel.permitted & kernel.inheritable & BIT(c))) {
+                        errno = EPERM;
+                        return -1;
+                }
+                if (op == PR_CAPBSET_DROP)
+                        kernel.bounding &= ~BIT(c);
+                else if (a[0] == PR_CAP_AMBIENT_RAISE)
+                        kernel.ambient |= BIT(c);
+                else
+                        kernel.ambient &= ~BIT(c);
+                return 0;
+        }
+        return ((int (*)(int, ...)) dlsym(RTLD_NEXT, "prctl"))(op, a[0], a[1], a[2], a[3]);
+}
+
+long syscall(long nr, ...)
+{
+        long a[6];
+        va_list ap;
+
+        va_start(ap, nr);
+        for (int i = 0; i < 6; i++)
+                a[i] = va_arg(ap, long);
+        va_end(ap);
+        if (kernel.on && nr == SYS_capget) {
+                uint32_t *d = (uint32_t *) a[1];
+
+                for (int i = 0; i < 2; i++) {
+                        d[3 * i] = (uint32_t) (kernel.effective >> 32 * i);
+                        d[3 * i + 1] = (uint32_t) (kernel.permitted >> 32 * i);
+                        d[3 * i + 2] = (uint32_t) (kernel.inheritable >> 32 * i);
+                }
+                return 0;
+        }
+        if (kernel.on && nr == SYS_capset) {
+                const uint32_t *d = (const uint32_t *) a[1];
+                uint64_t effective = d[0] | (uint64_t) d[3] << 32, permitted = d[1] | (uint64_t) d[4] << 32;
+                uint64_t inheritable = d[2] | (uint64_t) d[5] << 32;
+
+                if (kernel.no_capset || (permitted & ~kernel.permitted) != 0 || (effective & ~permitted) != 0 ||
+                    (inheritable & ~(kernel.inheritable | kernel.bounding)) != 0 ||
+                    (!(kernel.effective & BIT(SETPCAP)) &&
+                     (inheritable & ~(kernel.inheritable | kernel.permitted)) != 0)) {
+                        errno = EPERM;
+                        return -1;
+                }
+                kernel.effective = effective;
+                kernel.permitted = permitted;
+                kernel.inheritable = inheritable;
+                kernel.ambient &= permitted & inheritable;
+                return 0;
+        }
+        return ((long (*)(long, ...)) dlsym(RTLD_NEXT, "syscall"))(nr, a[0], a[1], a[2], a[3], a[4], a[5]);
+}
+
+static void test_caps_applied(void)
+{
+        const uint64_t all = slpam_caps_all(), last = all ^ all >> 1;
+        const uint64_t setpcap = BIT(SETPCAP);
+
+        kernel.on = true;
+
+        /* The last capability the kernel knows is dropped, raised and lowered as any other. */
+        kernel.bounding = kernel.effective = kernel.permitted = all;
+        kernel.inheritable = kernel.ambient = 0;
+        expect_int("caps ambient", slpam_caps_apply_ambient(last | BIT(5)), 0);
+        expect_mask("caps ambient", kernel.ambient, last | BIT(5));
+        expect_mask("caps ambient read", slpam_caps_ambient(), last | BIT(5));
+        expect_int("caps ambient lowered", slpam_caps_apply_ambient(BIT(5)), 0);
+        expect_mask("caps ambient lowered", kernel.ambient, BIT(5));
+        kernel.inheritable |= last;
+        expect_int("caps drop", slpam_caps_drop_bounding(all & ~(last | BIT(5))), 0);
+        expect_mask("caps drop", kernel.bounding, all & ~(last | BIT(5)));
+        expect_mask("caps drop, inheritable", kernel.inheritable, 0);
+        expect_mask("caps drop, ambient", kernel.ambient, 0);
+        expect_mask("caps drop, permitted", kernel.permitted, all);
+        expect_mask("caps drop, effective", kernel.effective, all);
+
+        /* What is not in the bounding set is left out, and does not cost the rest. */
+        kernel.effective = kernel.permitted = all & ~setpcap;
+        kernel.bounding = all & ~BIT(3);
+        expect_int("caps ambient, one not in the bounding set", slpam_caps_apply_ambient(BIT(3) | BIT(5)), 0);
+        expect_mask("caps ambient, one not in the bounding set", kernel.ambient, BIT(5));
+
+        /* CAP_SETPCAP that is only permitted is borrowed, and given back. */
+        kernel.bounding = kernel.permitted = all;
+        kernel.effective = BIT(5);
+        expect_int("caps drop, borrowed", slpam_caps_drop_bounding(all & ~BIT(3)), 0);
+        expect_mask("caps drop, borrowed", kernel.bounding, all & ~BIT(3));
+        expect_mask("caps drop, borrowed, effective", kernel.effective, BIT(5));
+
+        /* Not permitted either: a refusal is told, but not for what was not there. */
+        kernel.effective = kernel.permitted = BIT(5);
+        expect_int("caps drop, gone already", slpam_caps_drop_bounding(all & ~BIT(3)), 0);
+        expect_int("caps drop, refused", slpam_caps_drop_bounding(all & ~BIT(4)), -EPERM);
+        expect_mask("caps drop, refused", kernel.bounding, all & ~BIT(3));
+
+        /* Out of the bounding set, but still inheritable. */
+        kernel.effective = kernel.permitted = kernel.bounding = kernel.inheritable = all;
+        kernel.no_capset = true;
+        expect_int("caps drop, inheritable refused", slpam_caps_drop_bounding(all & ~BIT(3)), -EPERM);
+        expect_mask("caps drop, inheritable refused", kernel.bounding, all & ~BIT(3));
+
+        kernel.on = false;
 }
 
 static void test_resources(void)
@@ -1712,6 +1852,7 @@ int main(void)
 
         test_options();
         test_caps();
+        test_caps_applied();
         test_resources();
         test_osc();
         test_area();
