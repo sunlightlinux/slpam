@@ -3134,6 +3134,33 @@ class MarkerFaults(Case):
         self.each("open", check, on_pty=True)
 
 
+class RefusedCapabilities(Case):
+    """An ambient set some of which the kernel refuses: what is logged, and what comes of the rest."""
+
+    def test_the_first_refusal_is_logged(self):
+        if os.geteuid() != 0:
+            self.skipTest("changing capability sets needs root")
+        chown, kill, setpcap = 0, 5, 8
+        base = self.login().caps
+        if not all(base["CapBnd"] >> b & 1 for b in (chown, kill, setpcap)):
+            self.skipTest("the bounding set is reduced already")
+        self.assertEqual(base["CapInh"], 0)
+        refused = "cannot set the ambient capabilities, ignoring: Operation not permitted"
+        # What the process is like, the line's set, the sets that come of it, and whether it is logged.
+        for data, line, inh, amb, logged in (
+                (["unpermit=0"], "0,5", 1 << kill, 1 << kill, True),
+                (["unpermit=0", "unpermit=8"], "0,5", 1 << kill, 1 << kill, True),
+                (["securebits=64"], "5", 1 << kill, 0, True),
+                # Ambient already: there is nothing to raise, and so to refuse.
+                (["ambient=5", "securebits=64"], "5", 1 << kill, 1 << kill, False),
+                ([], "0,5", 1 << chown | 1 << kill, 1 << chown | 1 << kill, False)):
+            with self.subTest(data=data, line=line):
+                r = self.login(options="default-capability-ambient-set=" + line, data=data, capture_log=True)
+                self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+                self.assertEqual("%#x %#x" % (r.caps["CapInh"], r.caps["CapAmb"]), "%#x %#x" % (inh, amb))
+                self.assertEqual(refused in r.log, logged, r.log)
+
+
 class RefusedRelease(Case):
     """ReleaseSession answered with an error: it was sent, and is not sent again."""
 

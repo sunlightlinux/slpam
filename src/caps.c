@@ -259,8 +259,10 @@ int slpam_caps_apply_ambient(uint64_t set)
         if (r < 0)
                 return e != 0 ? e : r;
         /*
-         * Ambient needs permitted. One that is not would have the kernel
-         * refuse the whole inheritable set, the others with it.
+         * Ambient needs permitted. Without CAP_SETPCAP one that is not
+         * would have the kernel refuse the whole inheritable set, the
+         * others with it; with it the kernel takes any the bounding set
+         * has, but one that cannot be ambient is of no use there.
          */
         if ((raise & ~s.permitted) != 0 && e == 0)
                 e = -EPERM;

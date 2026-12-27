@@ -20,6 +20,13 @@ capability of a set (the process lacks it, or `CAP_SETPCAP`), the rest of
 the set is now applied, so such a login can have other ambient and
 inheritable capabilities than before.
 
+For `default-capability-ambient-set=` in a process that is not permitted
+one of the capabilities the line names: all the others are now ambient,
+where the first refusal ended it, and without `CAP_SETPCAP` they are now
+inheritable too, where none was. The one that is not permitted is no longer
+made inheritable, as it was with `CAP_SETPCAP`. A login program that runs as
+root with every capability is not affected.
+
 A stack with two `pam_slinit.so` lines can end stricter than before, also
 one that worked: a user record's umask bits and limits hold at the second
 line too, over what a module between the two loosened. With umask 077 in
