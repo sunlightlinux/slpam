@@ -337,12 +337,15 @@ static int open_in_root(const char *path, int flags)
 
 static int stat_in_root(const char *path, struct stat *st)
 {
-        int fd = open_in_root(path, O_PATH), r;
+        int fd = open_in_root(path, O_PATH), r, saved;
 
         if (fd < 0)
                 return -1;
         r = fstat(fd, st);
+        /* close() may set errno, and the caller asks for fstat()'s. */
+        saved = errno;
         close(fd);
+        errno = saved;
         return r;
 }
 
