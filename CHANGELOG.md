@@ -2,13 +2,19 @@
 
 ## Unreleased
 
+## 1.17.1 — 2026-12-27
+
+A patch release for those who build the package: one test of 1.17.0
+failed where the build runs in a user namespace. Nothing installed
+changes.
+
 ### Fixed
 
 - `make test` passes in a user namespace that maps the build user alone,
   as a package build does. The case of an area directory that cannot be
   handed to another user expected `EPERM`; the kernel answers `EINVAL`
   there, for a uid with no mapping. The module refused in both; only the
-  test was wrong. (In 1.17.0; found building the package.)
+  test was wrong. (Found building the 1.17.0 package.)
 
 ## 1.17.0 — 2026-12-27
 

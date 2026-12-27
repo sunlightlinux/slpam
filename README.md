@@ -19,7 +19,7 @@ make through libelogind, from slinit-logind's records, so that
 
 | Project | Details |
 |---|---|
-| **Latest release** | v1.17.0 (2026-12-27) — see [CHANGELOG.md](CHANGELOG.md) |
+| **Latest release** | v1.17.1 (2026-12-27) — see [CHANGELOG.md](CHANGELOG.md) |
 | **Works with** | slinit-logind 3.16+, or elogind — see [Compatibility](#compatibility) for what each version gives |
 | **Requires** | `libpam` and `libdbus-1` (`pam-devel`, `dbus-devel` to build); the built module needs exactly libc, libdbus-1 and libpam |
 | **License** | [Apache 2.0](LICENSE), except the functions `slpam-audit` ported from Linux-PAM (`tools/pamconf.c`) and OpenSSH (`tools/sshconf.c`), under their own licences ([NOTICE](NOTICE)) |
