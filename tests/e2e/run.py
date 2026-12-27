@@ -3123,6 +3123,17 @@ class FailedCalls(Case):
             self.each(call, self.released, mode="badid", mock_env={"MOCK_ID": "c-7"})
 
 
+class MarkerFaults(Case):
+    each = FailedCalls.each
+
+    def test_a_terminal_that_cannot_be_opened_again_is_let_go(self):
+        def check(r):
+            self.assertEqual((r.opened, r.closed), (PAM_SUCCESS, PAM_SUCCESS))
+            self.assertEqual(r.fds[2], r.fds[0], "fds before, open and closed: %s" % r.fds)
+
+        self.each("open", check, on_pty=True)
+
+
 class RefusedRelease(Case):
     """ReleaseSession answered with an error: it was sent, and is not sent again."""
 

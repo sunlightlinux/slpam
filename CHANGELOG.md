@@ -200,6 +200,8 @@ For packagers: `CPPFLAGS` and `LDFLAGS` now reach all three outputs, and
   handle. A retry after a failed open is also held to the stricter values
   when the line has no arguments or the application set `PAM_SERVICE`
   again, which the module cannot tell from a later line.
+- When the terminal could not be opened again for the session-end marker,
+  the descriptor kept for it stayed open until `pam_end()`.
 - With no session opened by the first of two lines, each wrote a
   session-start marker to the terminal and only one was ended.
 - `slpam-audit --root` followed links in the directory part of an sshd

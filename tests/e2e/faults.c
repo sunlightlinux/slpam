@@ -37,7 +37,7 @@ static bool fails(const char *name)
         calls++;
         if (calls < atoi(at) || (calls > atoi(at) && getenv("FAULT_ON") == NULL))
                 return false;
-        fd = open(log, O_WRONLY | O_APPEND | O_CLOEXEC);
+        fd = openat(AT_FDCWD, log, O_WRONLY | O_APPEND | O_CLOEXEC);
         if (fd >= 0) {
                 dprintf(fd, "%s\n", name);
                 close(fd);
@@ -62,6 +62,14 @@ WRAP(char *, strndup, (const char *s, size_t n), (s, n), NULL)
 WRAP(FILE *, open_memstream, (char **p, size_t *n), (p, n), NULL)
 WRAP(int, socket, (int domain, int type, int protocol), (domain, type, protocol), -1)
 WRAP(int, fcntl, (int fd, int cmd, long arg), (fd, cmd, arg), -1)
+
+/* The module creates no file this way, so there is no mode to pass on. */
+int __real_open(const char *path, int flags, ...);
+int __wrap_open(const char *path, int flags, ...);
+int __wrap_open(const char *path, int flags, ...)
+{
+        return fails("open") ? -1 : __real_open(path, flags);
+}
 
 /* The pointer is undefined after a failure, and here not one to free. */
 static int format_into(char **p, const char *format, va_list ap)

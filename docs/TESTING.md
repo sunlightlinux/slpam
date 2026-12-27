@@ -159,15 +159,15 @@ six cores, and 474 under valgrind.
 
 `make e2e-faults` builds a copy of the module in which `tests/e2e/faults.c`
 stands between it and the calls that fail for want of memory or of a file
-descriptor: allocations, sockets, libdbus's messages, `pam_set_data()` and
-`pam_putenv()`. On eleven ways through the module, a user record included,
-it fails the first such call the module makes, then in another login the
-second, and so on to the last; then the same with every call after it
-failing too. That is some 2200 logins under ASan and UBSan, five minutes on
-a machine busy with other work. None may crash, be reported by the
-sanitizers or leave a descriptor open. With one call failing, a login that
-fails must also have released its session at the mock daemon. It is not
-part of `make e2e`, whose `FailedCalls` cases have the places where that
+descriptor: allocations, sockets, `open()`, libdbus's messages,
+`pam_set_data()` and `pam_putenv()`. On eleven ways through the module, a
+user record included, it fails the first such call the module makes, then in
+another login the second, and so on to the last; then the same with every
+call after it failing too. That is some 2400 logins under ASan and UBSan,
+five minutes on a machine busy with other work. None may crash, be reported
+by the sanitizers or leave a descriptor open. With one call failing, no
+session may be left at the mock daemon either, whether the login failed or
+was closed, and whatever the close returned. It is not part of `make e2e`, whose `FailedCalls` cases have the places where that
 went wrong once. A reply that never arrives is not covered: the module
 cannot release a session whose id it was not told, and that one ends with
 the login process.

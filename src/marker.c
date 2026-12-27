@@ -166,9 +166,7 @@ void slpam_marker_close(pam_handle_t *handle, const struct slpam_options *o)
         if (fd < 0) {
                 if (o->debug)
                         pam_syslog(handle, LOG_DEBUG, "cannot reopen the terminal: %s", strerror(errno));
-                return;
-        }
-        if (isatty(fd)) {
+        } else if (isatty(fd)) {
                 seq = slpam_osc_close(id);
                 if (seq != NULL) {
                         if (write_all(fd, seq) < 0 && o->debug)
@@ -177,8 +175,9 @@ void slpam_marker_close(pam_handle_t *handle, const struct slpam_options *o)
                         free(seq);
                 }
         }
-        close(fd);
-        /* One end per start: a second close (or a second module line) writes nothing. */
+        if (fd >= 0)
+                close(fd);
+        /* One end per start: a second close (or a second module line) writes nothing. Closes the pinned fd. */
         (void) pam_set_data(handle, SLPAM_DATA_OSC_FD, NULL, NULL);
         (void) pam_set_data(handle, SLPAM_DATA_OSC_ID, NULL, NULL);
 }
