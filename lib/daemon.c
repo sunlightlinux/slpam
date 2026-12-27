@@ -465,9 +465,9 @@ SL_PUBLIC int sd_is_mq(int fd, const char *path)
  * was sent before. Unprivileged, the kernel caps it (net.core.wmem_max). */
 #define NOTIFY_SNDBUF (8 * 1024 * 1024)
 
-/* How long a vsock peer may take to read a message and close, or to make
- * room for one. systemd waits for as long as it takes; a host that never
- * closes would then hold up the guest's service for good. */
+/* How long a message to a vsock peer may take, from connecting until the
+ * peer has read it and closed. systemd waits for as long as it takes; a
+ * host that never closes would then hold up the guest's service for good. */
 #ifdef SLLOGIN_TESTING
 uint64_t sl_vsock_timeout = 10 * 1000000ULL;
 #else
@@ -568,6 +568,15 @@ int sl_notify_address(const char *e, struct sl_notify_addr *ret)
         return 0;
 }
 
+/* Microseconds on the monotonic clock. */
+static uint64_t now_usec(void)
+{
+        struct timespec now = { 0 };
+
+        (void)clock_gettime(CLOCK_MONOTONIC, &now);
+        return (uint64_t)now.tv_sec * 1000000 + (uint64_t)now.tv_nsec / 1000;
+}
+
 /*
  * Waits for events (or an error or hangup) on fd: 1, 0 once timeout
  * microseconds have passed (UINT64_MAX: never), -errno. An interrupted
@@ -611,6 +620,31 @@ static bool vsock_unsupported(int e)
                e == EPROTONOSUPPORT || e == EAFNOSUPPORT || e == EPFNOSUPPORT;
 }
 
+/* What is left of timeout microseconds that began at start. */
+static uint64_t time_left(uint64_t start, uint64_t timeout)
+{
+        uint64_t gone = now_usec() - start;
+
+        return gone < timeout ? timeout - gone : 0;
+}
+
+/* Sets a socket option that is a time limit to what is left. */
+static int vsock_limit(int fd, int level, int option, uint64_t start, uint64_t timeout)
+{
+        uint64_t left = time_left(start, timeout);
+        struct timeval tv;
+
+        /* Zero would be the default, or no limit. */
+        if (left == 0)
+                left = 1;
+        /* The kernel gives up connecting after two seconds by itself. */
+        if (level == AF_VSOCK && left > 2 * 1000000ULL)
+                return 0;
+        tv.tv_sec = (time_t)(left / 1000000);
+        tv.tv_usec = (suseconds_t)(left % 1000000);
+        return setsockopt(fd, level, option, &tv, sizeof(tv)) < 0 ? -errno : 0;
+}
+
 /*
  * state to a vsock address, as systemd sends it: for a host to learn that
  * its guest is up. A datagram, or where the hypervisor has none (QEMU) and
@@ -619,11 +653,13 @@ static bool vsock_unsupported(int e)
  * process goes away next. Neither credentials nor descriptors can travel;
  * the receiver knows the sender by its CID, and by a port below 1024 that
  * it is privileged.
+ *
+ * All of it takes no longer than timeout microseconds. -ETIMEDOUT does not
+ * say that the peer has not read the message, only that it has not closed.
  */
-static int vsock_send(const struct sl_notify_addr *a, const char *state)
+static int vsock_send(const struct sl_notify_addr *a, const char *state, uint64_t timeout)
 {
-        const struct timeval tv = { .tv_sec = (time_t)(sl_vsock_timeout / 1000000),
-                                    .tv_usec = (suseconds_t)(sl_vsock_timeout % 1000000) };
+        const uint64_t start = now_usec();
         struct sl_sockaddr_vm from = { .family = AF_VSOCK, .cid = SL_VSOCK_ANY, .port = 1023 };
         int type = a->type ? a->type : SOCK_DGRAM, fd, r;
         size_t len = strlen(state), sent = 0;
@@ -649,16 +685,23 @@ static int vsock_send(const struct sl_notify_addr *a, const char *state)
         while (r == -EADDRINUSE && --from.port > 0);
         if (r < 0 && r != -EACCES && r != -EPERM)
                 goto out;
-        if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) < 0) {
-                r = -errno;
-                goto out;
-        }
-        /* The kernel gives up connecting after two seconds. */
-        if (type != SOCK_DGRAM && connect(fd, &a->u.sa, a->len) < 0) {
-                r = -errno;
-                goto out;
+        if (type != SOCK_DGRAM) {
+                r = vsock_limit(fd, AF_VSOCK, SL_VSOCK_CONNECT_TIMEOUT, start, timeout);
+                if (r < 0)
+                        goto out;
+                if (connect(fd, &a->u.sa, a->len) < 0) {
+                        r = -errno;
+                        goto out;
+                }
         }
         do {
+                if (sent > 0 && time_left(start, timeout) == 0) {
+                        r = -ETIMEDOUT;
+                        goto out;
+                }
+                r = vsock_limit(fd, SOL_SOCKET, SO_SNDTIMEO, start, timeout);
+                if (r < 0)
+                        goto out;
                 n = type == SOCK_DGRAM ?
                         sendto(fd, state, len, MSG_NOSIGNAL, &a->u.sa, a->len) :
                         send(fd, state + sent, len - sent, MSG_NOSIGNAL);
@@ -680,7 +723,7 @@ static int vsock_send(const struct sl_notify_addr *a, const char *state)
                 r = -errno;
                 goto out;
         }
-        r = wait_fd(fd, POLLIN, sl_vsock_timeout, &revents);
+        r = wait_fd(fd, POLLIN, time_left(start, timeout), &revents);
         if (r <= 0) {
                 r = r < 0 ? r : -ETIMEDOUT;
                 goto out;
@@ -692,8 +735,9 @@ out:
         return r;
 }
 
-SL_PUBLIC int sd_pid_notify_with_fds(pid_t pid, int unset_environment, const char *state,
-                                     const int *fds, unsigned n_fds)
+/* sd_pid_notify_with_fds(); timeout is for a vsock address. */
+static int notify(pid_t pid, int unset_environment, const char *state, const int *fds,
+                  unsigned n_fds, uint64_t timeout)
 {
         const char *e;
         struct sl_notify_addr addr;
@@ -724,7 +768,7 @@ SL_PUBLIC int sd_pid_notify_with_fds(pid_t pid, int unset_environment, const cha
         if (r < 0)
                 goto out;
         if (addr.u.sa.sa_family == AF_VSOCK) {
-                r = vsock_send(&addr, state);
+                r = vsock_send(&addr, state, timeout);
                 goto out;
         }
 
@@ -818,6 +862,12 @@ out:
         return r;
 }
 
+SL_PUBLIC int sd_pid_notify_with_fds(pid_t pid, int unset_environment, const char *state,
+                                     const int *fds, unsigned n_fds)
+{
+        return notify(pid, unset_environment, state, fds, n_fds, sl_vsock_timeout);
+}
+
 SL_PUBLIC int sd_pid_notify(pid_t pid, int unset_environment, const char *state)
 {
         return sd_pid_notify_with_fds(pid, unset_environment, state, NULL, 0);
@@ -899,7 +949,8 @@ SL_PUBLIC int sd_pid_notify_barrier(pid_t pid, int unset_environment, uint64_t t
                         unsetenv("NOTIFY_SOCKET");
                 return r;
         }
-        r = sd_pid_notify_with_fds(pid, unset_environment, "BARRIER=1", &pipefd[1], 1);
+        r = notify(pid, unset_environment, "BARRIER=1", &pipefd[1], 1,
+                   timeout < sl_vsock_timeout ? timeout : sl_vsock_timeout);
         close(pipefd[1]);
         if (r <= 0) {
                 close(pipefd[0]);

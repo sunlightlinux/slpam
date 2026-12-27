@@ -1731,6 +1731,7 @@ int socket(int domain, int type, int protocol)
 struct vsock_host {
         int fd;
         bool answer, hold; /* send a byte back; do not close */
+        bool slow;         /* read 64 KiB each 20 ms */
         char buf[256];
         size_t len;
         unsigned port;
@@ -1753,7 +1754,14 @@ static void *vsock_host_thread(void *arg)
         if (h->conn < 0)
                 return NULL;
         h->port = peer.port;
-        while (h->len < sizeof(h->buf) - 1 &&
+        while (h->slow) {
+                char chunk[65536];
+
+                usleep(20 * 1000);
+                if (recv(h->conn, chunk, sizeof(chunk), 0) <= 0)
+                        break;
+        }
+        while (!h->slow && h->len < sizeof(h->buf) - 1 &&
                (n = recv(h->conn, h->buf + h->len, sizeof(h->buf) - 1 - h->len, 0)) > 0)
                 h->len += (size_t)n;
         h->buf[h->len] = '\0';
@@ -1762,6 +1770,27 @@ static void *vsock_host_thread(void *arg)
         if (!h->hold)
                 close(h->conn);
         return NULL;
+}
+
+static uint64_t msec(void)
+{
+        struct timespec t;
+
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000;
+}
+
+/* Takes a port the library would send from, as root. A notification that
+ * timed out leaves a reset on its way to the port it came from, and the
+ * kernel gives that to the next socket connecting from there. */
+static int vsock_take(unsigned port)
+{
+        const struct sl_sockaddr_vm sa = { .family = AF_VSOCK, .cid = SL_VSOCK_ANY, .port = port };
+        int fd = socket(AF_VSOCK, SOCK_STREAM | SOCK_CLOEXEC, 0);
+
+        if (fd >= 0)
+                (void)bind(fd, (const struct sockaddr *)&sa, sizeof(sa));
+        return fd;
 }
 
 /* Over the kernel's loopback (CID 1), which is a module of its own. */
@@ -1835,6 +1864,42 @@ static void vsock_type(int type, const char *prefix)
         close(h.conn);
         sl_vsock_timeout = saved;
 
+        /* The caller of the barrier may want to wait for less. */
+        uint64_t t = msec();
+        int taken[2] = { vsock_take(1023), -1 };
+
+        CHECK_EQ(pthread_create(&th, NULL, vsock_host_thread, &h), 0);
+        CHECK_EQ(sd_notify_barrier(0, 100 * 1000), -ETIMEDOUT);
+        CHECK(msec() - t < 2000);
+        pthread_join(th, NULL);
+        close(h.conn);
+        h.hold = false;
+
+        /* The limit is for the message, not for each part of it sent. */
+        if (type == SOCK_STREAM) {
+                const size_t len = 8 * 1024 * 1024;
+                char *big = malloc(len + 1);
+
+                CHECK(big != NULL);
+                if (big) {
+                        memset(big, 'x', len);
+                        big[len] = '\0';
+                        h.slow = true;
+                        taken[1] = vsock_take(1022);
+                        sl_vsock_timeout = 200 * 1000;
+                        t = msec();
+                        CHECK_EQ(pthread_create(&th, NULL, vsock_host_thread, &h), 0);
+                        CHECK_EQ(sd_notify(0, big), -ETIMEDOUT);
+                        CHECK(msec() - t < 1000);
+                        pthread_join(th, NULL);
+                        sl_vsock_timeout = saved;
+                        h.slow = false;
+                }
+                free(big);
+        }
+
+        close(taken[0]);
+        close(taken[1]);
         close(h.fd);
         CHECK(sd_notify(1, "READY=1") < 0); /* nobody listening */
         CHECK(getenv("NOTIFY_SOCKET") == NULL);

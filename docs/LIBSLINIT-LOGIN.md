@@ -190,10 +190,15 @@ On purpose, and invisible to a program that uses the calls as documented:
   It is sent from a port below 1024 when the caller may bind one. Only
   the text travels: descriptors and another process's pid are dropped, and
   the call still answers 1, as systemd's does. On a connection the call
-  returns once the host has read the message and closed; a host that has
-  not after 10 seconds is `-ETIMEDOUT`, where systemd waits on, and one
-  that sends something back is `-EPROTO`. An address of no kind known is
-  `-EINVAL`, libelogind's error, where systemd now says `-EPROTO`.
+  returns once the host has read the message and closed. Connecting,
+  sending and that wait take no longer than 10 seconds together, or than
+  the timeout given to `sd_notify_barrier()` if that is less; then the
+  answer is `-ETIMEDOUT`, where systemd waits on. It does not mean that
+  the message was not delivered: a host that is slow to read or to close
+  may still get it, so a caller that sends it again should allow for
+  that. A host that sends something back is `-EPROTO`. An address of no
+  kind known is `-EINVAL`, libelogind's error, where systemd now says
+  `-EPROTO`.
 - **`LISTEN_PIDFDID` is checked**, and unset with the other `LISTEN_*`
   variables, as in systemd since 259. slinit sets it next to
   `LISTEN_PID` where the kernel has pidfs (Linux 6.9). When it names

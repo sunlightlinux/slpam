@@ -90,8 +90,9 @@ For packagers: `CPPFLAGS` and `LDFLAGS` now reach all three outputs, and
 - `libslinit-login`: `sd_notify()` and its relatives send to an `AF_VSOCK`
   `NOTIFY_SOCKET` (`vsock:CID:PORT`, `vsock-stream:`, `vsock-dgram:`,
   `vsock-seqpacket:`), by which a virtual machine tells its host that it
-  is up. A host that does not close within 10 seconds is `-ETIMEDOUT`;
-  systemd waits without a limit. Descriptors are not sent over it.
+  is up. A host that has not read it and closed within 10 seconds, or the
+  timeout of `sd_notify_barrier()` if shorter, is `-ETIMEDOUT`, though it
+  may still get the message; systemd waits without a limit. Descriptors are not sent over it.
 - `libslinit-login`: `sd_journal_stream_fd_with_namespace()`, `-ENOSYS`
   like `sd_journal_stream_fd()`, so that a program linked against systemd
   256 or newer loads. The library has 103 symbols.

@@ -35,7 +35,7 @@ extern const char *sl_fdinfo_dir;
 /* Called by the sd_pidfd_* calls between answering for the pid and
  * checking that the pidfd still refers to it, when set. */
 extern void (*sl_pidfd_hook)(pid_t pid);
-/* How long a notification waits for a vsock peer, in microseconds. */
+/* How long a notification to a vsock peer may take, in microseconds. */
 extern uint64_t sl_vsock_timeout;
 #else
 #define sl_root ""
@@ -120,6 +120,9 @@ struct sl_sockaddr_vm {
 #define SL_CID_LOCAL      1U
 #define SL_CID_HOST       2U
 #define SL_VSOCK_ANY      UINT32_MAX /* any CID, any port */
+/* SO_VM_SOCKETS_CONNECT_TIMEOUT, whose number goes by the size of the
+ * struct timeval it takes, as in <linux/vm_sockets.h>. */
+#define SL_VSOCK_CONNECT_TIMEOUT (sizeof(time_t) > sizeof(long) ? 8 : 6)
 
 struct sl_notify_addr {
         union {
