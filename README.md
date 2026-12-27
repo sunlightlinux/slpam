@@ -51,7 +51,7 @@ files; there is no userdbd).
 
 ```sh
 make                 # src/pam_slinit.so, tools/slpam-audit, lib/libslinit-login.so.0
-make check           # the built object: two symbols, NODELETE, three libraries
+make check           # the module (two symbols, NODELETE, three libraries), slpam-audit (PIE, RELRO, NOW)
 make check-lib       # the library: its 103 symbols and versions (libelogind's 80, 23 newer), libc only
 sudo make install    # module, slpam-audit, libslinit-login, the manual pages, NOTICE
 ```

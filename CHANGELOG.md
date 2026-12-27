@@ -255,6 +255,9 @@ reach all three outputs.
 - A `_FORTIFY_SOURCE` level set in `CPPFLAGS` is the one built with. The
   default `CFLAGS` set level 2 after it, with a warning for each file, and
   the build stopped under `-Werror`.
+- `LDFLAGS=-no-pie` built a `slpam-audit` that is not position
+  independent. `make check` now checks `slpam-audit` too (PIE, RELRO,
+  `BIND_NOW`).
 - `make install` installs the pkg-config file 0644, whatever the umask is.
 - `make test-audit` failed as root with BusyBox's `setpriv`, which cannot
   change the user; those cases are skipped there.

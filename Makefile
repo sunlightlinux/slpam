@@ -104,10 +104,11 @@ $(MODULE): $(SRCS) $(HDRS) src/pam_slinit.sym Makefile
 # an argument it calls unknown is one the module ignores.
 
 # Its own link flags: the module's LDFLAGS make a shared object. Of
-# LDFLAGS it gets what the caller passed (USER_LDFLAGS).
+# LDFLAGS it gets what the caller passed (USER_LDFLAGS), before its own
+# -pie and -z flags: the last one wins.
 $(AUDIT): $(AUDIT_SRCS) $(HDRS) tools/migrate.h tools/pamconf.h tools/pammod.h tools/pamstack.h tools/sshconf.h Makefile
 	$(CC) $(CPPFLAGS) $(filter-out -fPIC -fvisibility=hidden,$(CFLAGS)) -fPIE $(AUDIT_SRCS) -o $@ \
-		-pie $(USER_LDFLAGS) -Wl,-z,relro,-z,now
+		$(USER_LDFLAGS) -pie -Wl,-z,relro,-z,now
 
 audit: $(AUDIT)
 
@@ -361,9 +362,11 @@ integration:
 #    module loads and PAM finds no entry point;
 #  - NODELETE and BIND_NOW: a packager's LDFLAGS once replaced the
 #    module's own, and nothing complained;
+#  - slpam-audit's hardening: a caller's LDFLAGS=-no-pie once undid its
+#    position independence;
 #  - the three libraries: the module exists so that libsystemd and
 #    libelogind are not among them. musl's libc is libc.musl-<arch>.so.1.
-check: $(MODULE)
+check: $(MODULE) $(AUDIT)
 	@got=$$(nm -D --defined-only $(MODULE) | awk '$$2=="T"{print $$3}' | sort | tr '\n' ' '); \
 	want="pam_sm_close_session pam_sm_open_session "; \
 	if [ "$$got" != "$$want" ]; then \
@@ -383,6 +386,17 @@ check: $(MODULE)
 		echo "needs '$$got', want '$$want'" >&2; exit 1; \
 	fi; \
 	echo "needs exactly: $$got"
+	@type=$$(readelf -h $(AUDIT) | awk '$$1=="Type:"{print $$2}'); \
+	if [ "$$type" != DYN ]; then \
+		echo "$(AUDIT) is not position independent (ELF type $$type)" >&2; exit 1; \
+	fi; \
+	flags=$$(readelf -d $(AUDIT) | awk '/FLAGS/{$$1=$$2=""; print}' | tr '\n' ' '); \
+	case " $$flags " in *" NOW "*) ;; \
+		*) echo "$(AUDIT) is not linked NOW (flags:$$flags)" >&2; exit 1 ;; esac; \
+	if ! readelf -lW $(AUDIT) | grep -q GNU_RELRO; then \
+		echo "$(AUDIT) has no RELRO segment" >&2; exit 1; \
+	fi; \
+	echo "$(AUDIT): PIE RELRO NOW"
 
 install: $(MODULE) $(AUDIT) $(LIB)
 	install -Dm755 $(MODULE) $(DESTDIR)$(SECURITYDIR)/pam_slinit.so

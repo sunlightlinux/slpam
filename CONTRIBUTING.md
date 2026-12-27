@@ -31,7 +31,7 @@ So:
 
 ```sh
 make          # builds src/pam_slinit.so, tools/slpam-audit, lib/libslinit-login.so.0
-make check    # asserts what the built object is: symbols, link flags, libraries
+make check    # asserts what is built: symbols, link flags, libraries
 make test     # the rules that need neither PAM nor a bus
 make e2e      # the module in a PAM application, against a mock slinit-logind
 ```

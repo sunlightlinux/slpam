@@ -54,5 +54,16 @@ elif [ "$(grep -c -- '-D_FORTIFY_SOURCE=2' "$tmp/log")" != 3 ]; then
 	fail "the default build does not pass _FORTIFY_SOURCE=2 on its three compile lines"
 fi
 
+# Position independence is slpam-audit's hardening, and an LDFLAGS may not
+# take it away; `make check` is what says so.
+if ! build LDFLAGS=-no-pie; then
+	cat "$tmp/log" >&2
+	fail "LDFLAGS=-no-pie: the build failed"
+elif ! "$MAKE" CC="$CC" MODULE="$tmp/pam_slinit.so" AUDIT="$tmp/slpam-audit" \
+	LDFLAGS=-no-pie check >"$tmp/log" 2>&1; then
+	grep -v '^ ' "$tmp/log" >&2
+	fail "LDFLAGS=-no-pie: make check"
+fi
+
 [ "$failed" = 0 ] && echo "flags: all cases pass"
 exit "$failed"
