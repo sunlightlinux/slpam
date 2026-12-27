@@ -493,11 +493,11 @@ class Case(unittest.TestCase):
         return login
 
     def released(self, r):
-        """The daemon has no session left of a login that failed, or that closed well."""
+        """The daemon has no session left of a login, whether it failed or was closed."""
         if r.opened != PAM_SUCCESS:
             self.assertEqual(r.left, [], "a failed login left its session registered\n" + r.log)
             self.assertNotIn("XDG_SESSION_ID", r.env)
-        elif r.closed == PAM_SUCCESS:
+        else:
             self.assertEqual(r.left, [], "a session was closed and is still registered\n" + r.log)
 
     def bad_ids(self, release, **how):
@@ -3175,6 +3175,17 @@ class Descriptors(Case):
         self.assertGreater(r.seconds, 24, "gave up before the deadline")
         self.assertLess(r.seconds, 45)
         self.assertEqual(len(set(r.fds)), 1, "fds leaked: %s" % r.fds)
+
+
+class LogoutFaults(Case):
+    """The connection a logout releases its session over."""
+
+    each = FailedCalls.each
+
+    def test_memory_runs_out_for_the_connection(self):
+        for call in ("dbus_connection_open_private", "dbus_connection_send_with_reply_and_block",
+                     "dbus_message_new_method_call", "dbus_message_get_args", "dbus_bus_set_unique_name"):
+            self.each(call, self.released)
 
 
 @unittest.skipUnless(os.environ.get("SLPAM_E2E_FAULTS") == "1", "make e2e-faults only")

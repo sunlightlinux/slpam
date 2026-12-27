@@ -68,9 +68,11 @@ static void __attribute__((format(printf, 3, 4))) bus_error(pam_handle_t *handle
  * included. So the handshake is driven here, one bounded
  * dbus_connection_read_write() at a time, and Hello is an ordinary call
  * with what is left of the deadline.
+ *
+ * *no_memory is set when that is why it failed.
  */
 static bool bus_register(pam_handle_t *handle, DBusConnection *conn, long long deadline, int timeout_ms,
-                         bool quiet)
+                         bool quiet, bool *no_memory)
 {
         DBusMessage *m, *reply;
         DBusError err;
@@ -97,6 +99,7 @@ static bool bus_register(pam_handle_t *handle, DBusConnection *conn, long long d
                 left = 1;
         m = dbus_message_new_method_call(DBUS_SERVICE_DBUS, DBUS_PATH_DBUS, DBUS_INTERFACE_DBUS, "Hello");
         if (m == NULL) {
+                *no_memory = true;
                 bus_error(handle, quiet, "out of memory registering on the system bus");
                 return false;
         }
@@ -104,6 +107,7 @@ static bool bus_register(pam_handle_t *handle, DBusConnection *conn, long long d
         reply = dbus_connection_send_with_reply_and_block(conn, m, (int) left, &err);
         dbus_message_unref(m);
         if (reply == NULL || !dbus_message_get_args(reply, &err, DBUS_TYPE_STRING, &name, DBUS_TYPE_INVALID)) {
+                *no_memory = !dbus_error_is_set(&err) || dbus_error_has_name(&err, DBUS_ERROR_NO_MEMORY);
                 bus_error(handle, quiet, "cannot register on the system bus: %s",
                           dbus_error_is_set(&err) ? err.message : "out of memory");
                 dbus_error_free(&err);
@@ -113,6 +117,7 @@ static bool bus_register(pam_handle_t *handle, DBusConnection *conn, long long d
         }
         /* libdbus copies it; the connection now knows who it is, as after dbus_bus_register(). */
         if (!dbus_bus_set_unique_name(conn, name)) {
+                *no_memory = true;
                 bus_error(handle, quiet, "out of memory registering on the system bus");
                 dbus_message_unref(reply);
                 return false;
@@ -212,9 +217,9 @@ static bool bus_accepting(pam_handle_t *handle, long long deadline, int timeout_
         return ok;
 }
 
-DBusConnection *slpam_bus_open(pam_handle_t *handle, int timeout_ms, bool quiet)
+static DBusConnection *bus_connect(pam_handle_t *handle, long long deadline, int timeout_ms, bool quiet,
+                                   bool *no_memory)
 {
-        const long long deadline = now_ms() + timeout_ms;
         DBusError err;
         DBusConnection *conn;
 
@@ -223,17 +228,30 @@ DBusConnection *slpam_bus_open(pam_handle_t *handle, int timeout_ms, bool quiet)
         dbus_error_init(&err);
         conn = dbus_connection_open_private(SLPAM_SYSTEM_BUS_ADDRESS, &err);
         if (conn == NULL) {
+                *no_memory = dbus_error_has_name(&err, DBUS_ERROR_NO_MEMORY);
                 bus_error(handle, quiet, "cannot connect to the system bus: %s", err.message);
                 dbus_error_free(&err);
                 return NULL;
         }
         /* libdbus's default is to _exit() the process on disconnect. */
         dbus_connection_set_exit_on_disconnect(conn, FALSE);
-        if (!bus_register(handle, conn, deadline, timeout_ms, quiet)) {
+        if (!bus_register(handle, conn, deadline, timeout_ms, quiet, no_memory)) {
                 dbus_connection_close(conn);
                 dbus_connection_unref(conn);
                 return NULL;
         }
+        return conn;
+}
+
+DBusConnection *slpam_bus_open(pam_handle_t *handle, int timeout_ms, bool quiet)
+{
+        const long long deadline = now_ms() + timeout_ms;
+        bool no_memory = false;
+        DBusConnection *conn = bus_connect(handle, deadline, timeout_ms, quiet, &no_memory);
+
+        /* By the same deadline: a session a logout does not release lasts as long as the process. */
+        if (conn == NULL && no_memory)
+                conn = bus_connect(handle, deadline, timeout_ms, quiet, &no_memory);
         return conn;
 }
 
